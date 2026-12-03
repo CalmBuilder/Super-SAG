@@ -53,3 +53,6 @@ dist-bench/
 
 # Local upstream synchronization notes
 /changelog/
+
+# Local reference material
+/pros/

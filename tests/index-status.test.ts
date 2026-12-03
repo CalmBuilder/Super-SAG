@@ -369,7 +369,7 @@ it('文件编码异常与监听配额不足同时发生时，索引详情仍显�
  });
  app=mount(IndexDetails,{target:document.body,props:{roots:[{path:'/notes',name:'Notes',status:'partial',count:1,error}],onClose:vi.fn(),onPauseChange:vi.fn()}});
  const summary=()=>document.querySelector('.index-root .small.muted:nth-of-type(3)')?.textContent;
- await vi.waitFor(()=>expect(summary()).toContain('重启 SAG 后台服务'));
+ await vi.waitFor(()=>expect(summary()).toContain('重启 Super-SAG 后台服务'));
  expect(summary()).not.toContain('重建索引');
 });
 

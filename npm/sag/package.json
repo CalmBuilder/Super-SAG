@@ -1,7 +1,7 @@
 {
   "name": "super-sag",
   "version": "0.1.0",
-  "description": "Search local project files with SAG. Desktop app optional.",
+  "description": "Search local project files with Super-SAG. Desktop app optional.",
   "private": true,
   "bin": { "super-sag": "bin/sag.cjs" },
   "files": ["bin/", "native/", "README.md"],

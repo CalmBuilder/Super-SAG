@@ -30,7 +30,7 @@ $uninstallRoots = @(
 )
 foreach ($registryRoot in $uninstallRoots) {
     $existing = @(Get-ItemProperty -Path $registryRoot -ErrorAction SilentlyContinue | Where-Object {
-        ($_.PSObject.Properties['DisplayName'] -and $_.DisplayName -match '^SAG[ -]?Wiki(?:\s|$)') -or
+        ($_.PSObject.Properties['DisplayName'] -and $_.DisplayName -match '^(?:Super-SAG(?:[ -]|$)|SAG)') -or
         $_.PSChildName -in @('com.supersag.desktop', 'Super-SAG', 'sag-desktop')
     })
     if ($existing.Count -gt 0) {
@@ -44,7 +44,7 @@ if (-not $SkipDesktop) {
     $profileDirectory = [Environment]::GetFolderPath('UserProfile')
     foreach ($relative in @('.local\bin\sag.exe', '.claude\skills\sag', '.agents\skills\sag', '.config\opencode\skills\sag')) {
         if (Test-Path -LiteralPath (Join-Path $profileDirectory $relative)) {
-            throw 'Desktop smoke testing requires a clean SAG CLI/Skills profile; existing files have not been changed.'
+            throw 'Desktop smoke testing requires a clean Super-SAG CLI/Skills profile; existing files have not been changed.'
         }
     }
 }
@@ -97,7 +97,7 @@ try {
         }
     } finally { $clipperArchive.Dispose() }
     $cliVersion = (& $cliPath --version | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $cliVersion -ne "sag $Version") {
+    if ($LASTEXITCODE -ne 0 -or $cliVersion -ne "super-sag $Version") {
         throw "Installed CLI version check failed: $cliVersion"
     }
     $identity = & $cliPath --build-info | ConvertFrom-Json

@@ -28,8 +28,8 @@ it('每个模型独立保存提示词、工具选择和调用次数',async()=>{
  await vi.waitFor(()=>expect(query('系统提示词')).not.toBeNull());
  expect(document.querySelector('.model-profile-settings')?.contains(query('配置问答模型'))).toBe(true);
  expect(query<HTMLInputElement>('每轮工具调用上限').value).toBe('20');
- expect(query('启用 SAG 内置工具').getAttribute('aria-checked')).toBe('true');
- query('启用 SAG 内置工具').click();await tick();
+ expect(query('启用 Super-SAG 内置工具').getAttribute('aria-checked')).toBe('true');
+ query('启用 Super-SAG 内置工具').click();await tick();
  await input('系统提示词','第一个模型的提示词');
  button('模型设置').click();await tick();button('问答设置').click();await tick();
  expect(query<HTMLTextAreaElement>('系统提示词').value).toBe('第一个模型的提示词');
@@ -38,7 +38,7 @@ it('每个模型独立保存提示词、工具选择和调用次数',async()=>{
  await vi.waitFor(()=>expect(document.querySelector('[data-value="second"]')).not.toBeNull());
  document.querySelector('[role=option][data-value="second"]')!.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerType:'mouse'}));
  await tick();expect(query<HTMLInputElement>('系统提示词').value).toBe('');expect(query('绑定 DeepWiki').getAttribute('aria-checked')).toBe('false');
- expect(query('启用 SAG 内置工具').getAttribute('aria-checked')).toBe('true');
+ expect(query('启用 Super-SAG 内置工具').getAttribute('aria-checked')).toBe('true');
  query('绑定 DeepWiki').click();await tick();query('DeepWiki 的工具列表').click();await tick();query('启用 DeepWiki / read_wiki_structure').click();await tick();
  await input('系统提示词','第二个模型的提示词');await input('每轮工具调用上限','5');await submit();
  const settings=onSave.mock.calls[0][0];expect(settings.max_tool_calls).toBe(5);
@@ -82,18 +82,18 @@ it('模型工具列表默认折叠，切换模型后保持折叠，并保留独�
 it('SAG 内置 MCP 默认有六个工具，可按模型单独选择并保存',async()=>{
  const onSave=vi.fn().mockResolvedValue(undefined);
  app=mount(SettingsPanel,{target:document.body,props:{value,initial:'answer',onClose:()=>{},onSave}});
- await vi.waitFor(()=>expect(query('SAG 的工具列表')).not.toBeNull());
- expect(query('SAG 的工具列表').getAttribute('aria-expanded')).toBe('false');
- query('SAG 的工具列表').click();await tick();
- for(const name of ['search','list','read','grep','getTime','calculate'])expect(query(`启用 SAG / ${name}`).getAttribute('aria-checked')).toBe('true');
- query('启用 SAG / search').click();await tick();
- expect(query('启用 SAG / read').getAttribute('aria-checked')).toBe('true');
+ await vi.waitFor(()=>expect(query('Super-SAG 的工具列表')).not.toBeNull());
+ expect(query('Super-SAG 的工具列表').getAttribute('aria-expanded')).toBe('false');
+ query('Super-SAG 的工具列表').click();await tick();
+ for(const name of ['search','list','read','grep','getTime','calculate'])expect(query(`启用 Super-SAG / ${name}`).getAttribute('aria-checked')).toBe('true');
+ query('启用 Super-SAG / search').click();await tick();
+ expect(query('启用 Super-SAG / read').getAttribute('aria-checked')).toBe('true');
  const select=query('配置问答模型');select.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
  await vi.waitFor(()=>expect(document.querySelector('[data-value="second"]')).not.toBeNull());
  document.querySelector('[role=option][data-value="second"]')!.dispatchEvent(new PointerEvent('pointerup',{bubbles:true,pointerType:'mouse'}));await tick();
- expect(query('SAG 的工具列表').getAttribute('aria-expanded')).toBe('false');
- query('SAG 的工具列表').click();await tick();
- expect(query('启用 SAG / search').getAttribute('aria-checked')).toBe('true');
+ expect(query('Super-SAG 的工具列表').getAttribute('aria-expanded')).toBe('false');
+ query('Super-SAG 的工具列表').click();await tick();
+ expect(query('启用 Super-SAG / search').getAttribute('aria-checked')).toBe('true');
  await submit();
  expect(onSave.mock.calls[0][0].model_profiles.first.mcp_tools['builtin:sag']).toEqual(['list','read','grep','getTime','calculate']);
  expect(onSave.mock.calls[0][0].model_profiles.second.mcp_tools['builtin:sag']).toBeUndefined();
@@ -116,16 +116,16 @@ it('MCP 连接配置与工具选择位于同一卡片，工具列表仍可折叠
 it('旧模型配置默认开启 SAG2，关闭后重新打开仍保持关闭',async()=>{
  const onSave=vi.fn().mockResolvedValue(undefined);
  app=mount(SettingsPanel,{target:document.body,props:{value:{...value,model_profiles:{first:{system_prompt:'原有提示词',mcp_servers:['wiki']}}},initial:'answer',onClose:()=>{},onSave}});
- await vi.waitFor(()=>expect(query('启用 SAG 内置工具')).not.toBeNull());
- expect(query('启用 SAG 内置工具').getAttribute('aria-checked')).toBe('true');
- query('启用 SAG 内置工具').click();await tick();await submit();
+ await vi.waitFor(()=>expect(query('启用 Super-SAG 内置工具')).not.toBeNull());
+ expect(query('启用 Super-SAG 内置工具').getAttribute('aria-checked')).toBe('true');
+ query('启用 Super-SAG 内置工具').click();await tick();await submit();
  const saved=onSave.mock.calls[0][0];
  expect(saved.model_profiles.first.sag2_enabled).toBe(false);
  expect(saved.model_profiles.first.mcp_servers).toEqual(['wiki']);
  await unmount(app);app=undefined;
  app=mount(SettingsPanel,{target:document.body,props:{value:saved,initial:'answer',onClose:()=>{},onSave}});
- await vi.waitFor(()=>expect(query('启用 SAG 内置工具')).not.toBeNull());
- expect(query('启用 SAG 内置工具').getAttribute('aria-checked')).toBe('false');
+ await vi.waitFor(()=>expect(query('启用 Super-SAG 内置工具')).not.toBeNull());
+ expect(query('启用 Super-SAG 内置工具').getAttribute('aria-checked')).toBe('false');
 });
 it('模型设置中可添加和测试 MCP，并立即绑定工具后一起保存',async()=>{
  const onSave=vi.fn().mockResolvedValue(undefined);api.mockResolvedValue(tools);

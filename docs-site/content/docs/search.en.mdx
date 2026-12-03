@@ -28,6 +28,8 @@ The desktop search icon plays a short random animation when idle or when you hov
 
 Results are grouped by file. Select a result to read its source. The Back button at the top left of the reader returns to the results list in a narrow window or to the search summary in a two-column layout. Open related passages to choose a match within that file, or use match navigation to move through the source. The document actions menu lets you open the document or reveal it in its folder.
 
+When quick search matches a question in an imported agent chat, select the result to open the reply from the same turn if it is indexed.
+
 Edit the query in the input above and submit it to search again. Use the top-left Back button to clear the query and view recent searches.
 
 The active match emphasizes its entire source paragraph. Markdown uses a dark background with light text in the light theme; HTML outlines the paragraph while preserving the source text and background colors to maintain contrast. Markdown previews use the selected passage's source position, so semantic results remain highlighted even when they do not contain the original search words. Find-in-document still locates the words you enter and uses the corresponding paragraph marker style.
@@ -45,7 +47,7 @@ Find-in-document preserves word-sensitive lowercase matching when compatibility 
 
 - Drag the divider between the results and source text to resize the list. Switching files with the mouse or keyboard automatically scrolls to the currently selected passage highlight.
 - Use find-in-document, related passages and focus mode in the reader header to inspect matches.
-- Large documents show the target passage first and display other content as you scroll nearby. Use find-in-document to locate words throughout the file. Large documents opened from the sidebar use the same [large document reader](/en/docs/files#read-large-documents). In narrow windows, use Back to return to the results.
+- Large documents show the target passage first and display other content as you scroll nearby. Use find-in-document to locate words throughout the file. In narrow windows, use Back to return to the results.
 
 ## Deep search
 
@@ -58,6 +60,12 @@ How does this project handle login and permissions?
 SAG2 retrieves candidate passages, uses Jev to assess evidence relevance, expands the search when needed, and returns relevant sources. This is useful for questions spanning multiple files.
 
 ![Semantic results highlight the selected source passage](/images/product-search-semantic-en.png)
+
+Short Markdown and HTML tables are indexed as a whole when they fit. Longer tables are split between rows. Each passage includes the header and keeps merged HTML cells aligned with their data columns. This also applies to tables preserved when importing Excel and PDF files. In Q&A, opening a table-row citation highlights the cited data row.
+
+Markdown display formulas are searchable as intact passages. A multiline formula stays in one passage even when it exceeds the usual passage length.
+
+After upgrading, Markdown and HTML indexes rebuild in the background; their search results can be incomplete until rebuilding finishes. Older versions cannot open the upgraded index directly. To retain a rollback option, back up the app data before upgrading and restore that backup when returning to an older version.
 
 ## Comparing search modes
 

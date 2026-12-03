@@ -96,7 +96,7 @@ fn desktop_bootstrap_backs_up_a_modified_older_managed_cli() {
     let home = tempfile::tempdir().unwrap();
     let source = home.path().join("bundled-cli");
     let bin = home.path().join(".local/bin");
-    let target = bin.join("sag");
+    let target = bin.join("super-sag");
     let bootstrap = || {
         let result = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "desktop_bootstrap_updates_a_renamed_command_and_respects_uninstall"])
@@ -118,7 +118,7 @@ fn desktop_bootstrap_backs_up_a_modified_older_managed_cli() {
     assert_eq!(fs::read_to_string(&target).unwrap(), "new desktop CLI");
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(&record).unwrap()).unwrap()["version"], env!("CARGO_PKG_VERSION"));
     let backups = || fs::read_dir(&bin).unwrap().map(|entry| entry.unwrap().path())
-        .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("sag.backup-"))
+        .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("super-sag.backup-"))
         .collect::<Vec<_>>();
     assert_eq!(backups().len(), 1);
     assert_eq!(fs::read_to_string(&backups()[0]).unwrap(), "modified old command");

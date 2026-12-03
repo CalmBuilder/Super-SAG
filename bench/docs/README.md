@@ -6,9 +6,8 @@ models, update services or MCP servers are accessed. Search timings, index runs
 and graph edges illustrate UI states; they are not performance or backend test
 results. Browser-extension screenshots are maintained separately.
 
-The current refresh targets the 0.2.3 UI: a folder-only sidebar and conversation
-history on the Q&A home. These screenshots follow this branch, not necessarily
-the latest released installer. The About screen reads the package version.
+These screenshots follow the current working tree, not necessarily the latest
+released installer. The About screen reads the package version.
 
 From the repository root, install the locked application dependencies and make
 Playwright available after `npm ci` (or set `PLAYWRIGHT_MODULE` to an existing
@@ -35,11 +34,11 @@ Refresh the matching bilingual MDX instructions whenever navigation or controls
 change. Preserve extension screenshots, branding, community QR codes and
 benchmark charts unless their owning features change.
 
-`node bench/docs/large-reader.cjs` captures the bilingual read-first large
-Markdown view with its paged outline and full-document find controls. The
+`node bench/docs/large-reader.cjs` captures the bilingual large Markdown example
+in View mode, including the shared outline and top-right Edit button. The
 `large-reader` fixture is a generated project handbook, never a private book.
-The script also checks that no editor is mounted and at most 12 content pieces
-are attached. These synthetic screenshots are separate from real-file/native
+The script checks that the toolbar and editing are disabled in View mode and that
+the Fold and Chat controls do not overlap. These synthetic screenshots are separate from real-file/native
 performance acceptance.
 
 `node bench/docs/fold.cjs` refreshes folding and processing-progress screenshots. It also
