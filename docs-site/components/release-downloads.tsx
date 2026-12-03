@@ -11,6 +11,7 @@ const copy = {
     intro: (version: string) => <>Installers for <strong>{version}</strong> are available below.</>,
     system: 'System', architecture: 'Architecture', download: 'Download', size: 'Size',
     dmg: 'Download DMG', installer: 'Download installer',
+    unnotarized: 'The macOS test builds use ad-hoc signatures and are not notarized. Gatekeeper rejects them by default.',
   },
   zh: {
     unavailable: '暂时无法读取下载信息。',
@@ -19,6 +20,7 @@ const copy = {
     intro: (version: string) => <>当前提供 <strong>{version}</strong> 安装包。</>,
     system: '系统', architecture: '架构', download: '下载', size: '大小',
     dmg: '下载 DMG', installer: '下载安装器',
+    unnotarized: 'macOS 测试包仅使用临时签名，未经公证；Gatekeeper 默认会拒绝打开。',
   },
   ja: {
     unavailable: 'ダウンロード情報を取得できませんでした。',
@@ -27,6 +29,7 @@ const copy = {
     intro: (version: string) => <><strong>{version}</strong> のインストーラーをダウンロードできます。</>,
     system: 'OS', architecture: 'アーキテクチャ', download: 'ダウンロード', size: 'サイズ',
     dmg: 'DMG をダウンロード', installer: 'インストーラーをダウンロード',
+    unnotarized: 'macOS テスト版はアドホック署名のみで公証されておらず、Gatekeeper はデフォルトで開くことを拒否します。',
   },
   'zh-TW': {
     unavailable: '暫時無法取得下載資訊。', loading: '正在讀取最新版本… ',
@@ -34,6 +37,7 @@ const copy = {
     intro: (version: string) => <>目前提供 <strong>{version}</strong> 安裝程式。</>,
     system: '系統', architecture: '架構', download: '下載', size: '大小',
     dmg: '下載 DMG', installer: '下載安裝程式',
+    unnotarized: 'macOS 測試版僅使用臨時簽章，未經公證；Gatekeeper 預設會拒絕開啟。',
   },
   ko: {
     unavailable: '다운로드 정보를 가져올 수 없습니다. ', loading: '최신 버전을 불러오는 중… ',
@@ -41,6 +45,7 @@ const copy = {
     intro: (version: string) => <>아래에서 <strong>{version}</strong> 설치 프로그램을 다운로드할 수 있습니다.</>,
     system: '운영 체제', architecture: '아키텍처', download: '다운로드', size: '크기',
     dmg: 'DMG 다운로드', installer: '설치 프로그램 다운로드',
+    unnotarized: 'macOS 테스트 빌드는 임시 서명만 사용하고 공증되지 않아 Gatekeeper가 기본적으로 실행을 차단합니다.',
   },
   es: {
     unavailable: 'No se pudo obtener la información de descarga. ', loading: 'Cargando la versión más reciente… ',
@@ -48,6 +53,7 @@ const copy = {
     intro: (version: string) => <>Aquí puedes descargar los instaladores de <strong>{version}</strong>.</>,
     system: 'Sistema', architecture: 'Arquitectura', download: 'Descarga', size: 'Tamaño',
     dmg: 'Descargar DMG', installer: 'Descargar instalador',
+    unnotarized: 'Las versiones de prueba de macOS usan firmas temporales y no están notarizadas; Gatekeeper las rechaza de forma predeterminada.',
   },
 };
 
@@ -88,5 +94,6 @@ export function ReleaseDownloads({language}: {language: keyof typeof copy}) {
         <tr><td>Windows</td><td>x64</td><td><a href={downloads.windows.url}>{labels.installer}</a></td><td>{downloads.windows.size}</td></tr>
       </tbody>
     </table>
+    {downloads.macos.unnotarized || downloads.macosIntel?.unnotarized ? <p>{labels.unnotarized}</p> : null}
   </>;
 }

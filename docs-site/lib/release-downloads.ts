@@ -1,10 +1,11 @@
 export const latestReleaseUrl = 'https://github.com/CalmBuilder/Super-SAG/releases/latest';
 export const latestReleaseApi = 'https://api.github.com/repos/CalmBuilder/Super-SAG/releases/latest';
+type Installer = {url: string; size: string; unnotarized?: boolean};
 export type DesktopDownloads = {
   version: string;
-  macos: {url: string; size: string};
-  macosIntel?: {url: string; size: string};
-  windows: {url: string; size: string};
+  macos: Installer;
+  macosIntel?: Installer;
+  windows: Installer;
 };
 
 function record(value: unknown): Record<string, unknown> {
@@ -19,15 +20,19 @@ export function parseDesktopDownloads(value: unknown): DesktopDownloads {
   if (!Array.isArray(release.assets)) throw new Error('Missing release assets');
   const version = release.tag_name.slice(1);
   const assets = release.assets.map(record);
-  function installer(suffix: string) {
-    const name = `Super-SAG-${version}-${suffix}`;
-    const matches = assets.filter(asset => asset.name === name);
-    if (matches.length !== 1) throw new Error('Missing or duplicate installer');
-    const asset = matches[0];
+  function installer(suffix: string, testSuffix?: string): Installer {
+    const names = [suffix, ...(testSuffix ? [testSuffix] : [])].map(item => `Super-SAG-${version}-${item}`);
+    const groups = names.map(name => assets.filter(asset => asset.name === name));
+    if (groups.some(group => group.length > 1)) throw new Error('Missing or duplicate installer');
+    const selected = groups.findIndex(group => group.length === 1);
+    if (selected < 0) throw new Error('Missing or duplicate installer');
+    const name = names[selected];
+    const asset = groups[selected][0];
     const url = `https://github.com/CalmBuilder/Super-SAG/releases/download/v${version}/${name}`;
     if (asset.state !== 'uploaded' || asset.browser_download_url !== url || typeof asset.size !== 'number' || !Number.isSafeInteger(asset.size) || asset.size <= 0) throw new Error('Invalid installer metadata');
-    return {url, size: `${(asset.size / 1_000_000).toFixed(1)}MB`};
+    return {url, size: `${(asset.size / 1_000_000).toFixed(1)}MB`, ...(selected > 0 ? {unnotarized: true} : {})};
   }
-  const macosIntel = assets.some(asset => asset.name === `Super-SAG-${version}-macOS-x86_64.dmg`) ? installer('macOS-x86_64.dmg') : undefined;
-  return {version, ...(macosIntel ? {macosIntel} : {}), macos: installer('macOS-arm64.dmg'), windows: installer('Windows-x64-setup.exe')};
+  const macosIntel = assets.some(asset => [`Super-SAG-${version}-macOS-x86_64.dmg`, `Super-SAG-${version}-macOS-x86_64-unsigned-test.dmg`].includes(String(asset.name)))
+    ? installer('macOS-x86_64.dmg', 'macOS-x86_64-unsigned-test.dmg') : undefined;
+  return {version, ...(macosIntel ? {macosIntel} : {}), macos: installer('macOS-arm64.dmg', 'macOS-arm64-unsigned-test.dmg'), windows: installer('Windows-x64-setup.exe')};
 }

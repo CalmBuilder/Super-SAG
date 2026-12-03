@@ -35,3 +35,39 @@ test('shows Intel downloads only when the published release actually includes th
  assert.equal(parseDesktopDownloads(release).macosIntel.size,'16.0MB');
  assert.ok(parseDesktopDownloads(release).macosIntel.url.endsWith(name));
 });
+
+test('shows published unnotarized Mac test packages and identifies their status', () => {
+ const release = fixture();
+ for (const asset of release.assets.filter(item => item.name.endsWith('macOS-arm64.dmg'))) {
+  asset.name = asset.name.replace('macOS-arm64.dmg', 'macOS-arm64-unsigned-test.dmg');
+  asset.browser_download_url = asset.browser_download_url.replace('macOS-arm64.dmg', 'macOS-arm64-unsigned-test.dmg');
+ }
+ const name = 'Super-SAG-0.2.0-macOS-x86_64-unsigned-test.dmg';
+ release.assets.push({name,state:'uploaded',size:16000000,browser_download_url:`https://github.com/CalmBuilder/Super-SAG/releases/download/v0.2.0/${name}`});
+ const result = parseDesktopDownloads(release);
+ assert.equal(result.macos.unnotarized, true);
+ assert.equal(result.macosIntel.unnotarized, true);
+ assert.ok(result.macos.url.endsWith('-unsigned-test.dmg'));
+ assert.ok(result.macosIntel.url.endsWith('-unsigned-test.dmg'));
+});
+
+test('prefers the standard Mac installer when a test build also exists', () => {
+ const release = fixture();
+ const name = 'Super-SAG-0.2.0-macOS-arm64-unsigned-test.dmg';
+ release.assets.push({name,state:'uploaded',size:16000000,browser_download_url:`https://github.com/CalmBuilder/Super-SAG/releases/download/v0.2.0/${name}`});
+ const result = parseDesktopDownloads(release);
+ assert.equal(result.macos.unnotarized, undefined);
+ assert.ok(result.macos.url.endsWith('macOS-arm64.dmg'));
+});
+
+test('rejects duplicate or noncanonical unnotarized test assets', () => {
+ const release = fixture();
+ const asset = release.assets[0];
+ asset.name = asset.name.replace('macOS-arm64.dmg', 'macOS-arm64-unsigned-test.dmg');
+ asset.browser_download_url = asset.browser_download_url.replace('macOS-arm64.dmg', 'macOS-arm64-unsigned-test.dmg');
+ release.assets.push({...asset});
+ assert.throws(() => parseDesktopDownloads(release));
+ release.assets.pop();
+ asset.browser_download_url = 'https://example.com/installer.dmg';
+ assert.throws(() => parseDesktopDownloads(release));
+});
