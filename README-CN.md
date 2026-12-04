@@ -8,7 +8,7 @@ Super-SAG 提供桌面、CLI 和浏览器访问方式，共用本地知识库。
 
 内置文档解析支持 CHM 帮助文件，以及 PDF、Office 和 EPUB 等格式。
 
-从 [Super-SAG v0.1.0](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.0) 下载 Windows x64 安装包和 macOS Apple Silicon / Intel 测试包。Windows 安装包未签名；macOS 测试包仅使用临时签名，未经公证。
+从 [Super-SAG 最新正式版](https://github.com/CalmBuilder/Super-SAG/releases/latest) 下载 Windows x64 安装包和 macOS Apple Silicon / Intel 测试包。Windows 安装包未签名；macOS 测试包仅使用临时签名，未经公证。
 
 ## 文档
 

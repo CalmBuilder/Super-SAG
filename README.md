@@ -8,7 +8,7 @@ Super-SAG provides desktop, CLI and browser access to a shared knowledge base. A
 
 The built-in document parser supports CHM help files alongside PDF, Office and EPUB documents.
 
-Download the Windows x64 installer and macOS Apple Silicon / Intel test installers from [Super-SAG v0.1.0](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.0). Windows is unsigned; the macOS builds are ad-hoc signed and not notarized.
+Download the Windows x64 installer and macOS Apple Silicon / Intel test installers from [the latest Super-SAG release](https://github.com/CalmBuilder/Super-SAG/releases/latest). Windows is unsigned; the macOS builds are ad-hoc signed and not notarized.
 
 ## Documentation
 
