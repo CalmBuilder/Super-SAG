@@ -7,6 +7,7 @@ src-tauri/target/
 !*.example
 
 .cache/
+/.local/super-sag-web/
 
 releases/
 /release-artifacts/
@@ -56,3 +57,4 @@ dist-bench/
 
 # Local reference material
 /pros/
+/docs/testfiles/

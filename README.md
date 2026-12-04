@@ -21,6 +21,7 @@ Desktop and CLI builds share the same service and local knowledge base. The web 
 
 ### Web/B/S quick start
 
+To run the local web development service from source, install Rust, run `npm ci`, and then run `./app.sh`. It listens on `0.0.0.0:8167` by default. Use `./app.sh status` for the browser addresses and `./app.sh code` for the access code. Its data is separate from desktop data by default. See the [Web service guide](docs-site/content/docs/remote-access.en.mdx#run-the-local-web-development-service-from-source).
 
 The Web version is not a separately deployed frontend: the host running `super-sag` owns the background service, index, settings, and knowledge-base data, while the CLI serves the embedded browser assets. The desktop window is optional; the host service must remain running.
 

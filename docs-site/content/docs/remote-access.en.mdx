@@ -87,6 +87,22 @@ With a fresh Linux configuration, open the web address directly. To require a co
 
 Open the local address shown by `super-sag api status` on the host, or the LAN address on another device on the same network. Enter the access code if the sign-in page appears. Run `super-sag api web stop` to turn off the web service.
 
+## Run the local web development service from source
+
+On Linux, install the Rust toolchain and run `npm ci` in the repository root. Then run:
+
+```sh
+./app.sh              # build if the development CLI is missing, then start
+./app.sh status       # show local and LAN addresses
+./app.sh code         # show the web access code
+./app.sh restart      # restart using the existing build
+./app.sh stop         # stop the web service and the selected backend
+```
+
+The default listener is `0.0.0.0:8167`. Open a local or LAN address shown by `status` in your browser. To change the listener with `SAG_WEB_HOST` or `SAG_WEB_PORT`, stop the service first, then start it with the new environment variables; if the API is enabled for the shared data directory, stop it as well. When running in a virtual machine, the host-to-guest network and firewall must also allow the connection. A new data directory starts with a web access code enabled; existing configurations keep their setting.
+
+This entry point defaults to `.local/super-sag-web/` in the repository, separate from existing desktop data. Set `SAG_DATA_DIR` to choose another data directory, and use the same environment variable for every start, stop, status, and code command. Stop shuts down the entire backend for that directory, disconnecting any other clients sharing it. After updating source, stop the service, then run `./app.sh build` and `./app.sh start`; restart does not rebuild. This development service has no hot reload and does not configure autostart.
+
 ## Access via a public IP address or domain
 
 If a public IP is mapped to a private IP, save the full address your browser opens with `super-sag api web external-url` on the host.
