@@ -43,7 +43,7 @@ jobs:
         shell: bash
         run: |
           npm install --global --prefix "$RUNNER_TEMP/sag-cli" releases/npm/*.tgz
-          python3 tests/http-api-e2e.py --binary "$RUNNER_TEMP/sag-cli/bin/sag"
+          python3 tests/http-api-e2e.py --binary "$RUNNER_TEMP/sag-cli/bin/super-sag"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-${{ matrix.distro }}-${{ matrix.arch }}
