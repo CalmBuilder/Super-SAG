@@ -1,4 +1,5 @@
 // The host sets this flag on its own HTML. The documentation fixture still uses Tauri mocks.
+import type {ChatImage} from './types';
 export const web = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-sag-web');
 
 export function requestId():string {
@@ -46,7 +47,8 @@ export function disconnectWeb(){
 function headers(){const values:Record<string,string>={'X-Sag-Tab':tab};if(code)values.Authorization=`Bearer ${code}`;return values;}
 
 function sendWebOperation(payload:unknown){
-  return fetch('/web/operation',{method:'POST',headers:{...headers(),'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const keepalive=!!payload&&typeof payload==='object'&&'operation' in payload&&payload.operation==='discard_chat_images';
+  return fetch('/web/operation',{method:'POST',headers:{...headers(),'Content-Type':'application/json'},body:JSON.stringify(payload),keepalive});
 }
 
 export async function webRequest<T>(payload:unknown):Promise<T>{
@@ -82,6 +84,14 @@ export async function uploadWebFile(folder:string,path:string,file:File,signal:A
   const query=new URLSearchParams({folder,path});
   const result=await fetch(`/web/upload?${query}`,{method:'POST',headers:{...headers(),'Content-Type':'application/octet-stream'},body:file,signal});
   await webResponse<null>(result,version);
+}
+
+export async function uploadWebChatImage(file:File):Promise<ChatImage>{
+  if(accessCodeChange)await accessCodeChange;
+  const version=sessionVersion;
+  const query=new URLSearchParams({name:file.name||'photo'});
+  const result=await fetch(`/web/chat-image?${query}`,{method:'POST',headers:{...headers(),'Content-Type':'application/octet-stream'},body:file});
+  return webResponse<ChatImage>(result,version);
 }
 
 async function webResponse<T>(result:Response,version:number,waitForCodeChange=true):Promise<T>{

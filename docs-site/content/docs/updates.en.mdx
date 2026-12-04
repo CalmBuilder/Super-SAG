@@ -7,7 +7,17 @@ description: "Major features and improvements by version."
 
 Major changes by version. See the feature guides for instructions and the [Installation page](/en/docs/installation) for downloads.
 
-<span data-docs-changelog-sha="9214fa0b18a0317cd7fedb243bf75816d965ed82c6ee06ab6fd651ba3188d1d6" aria-hidden="true" />
+<span data-docs-changelog-sha="b1d68772a198aee27f2f20af1f8142507960dc22d7082e179722a7aa020b217e" aria-hidden="true" />
+
+## 0.1.2
+
+- **Remove and restore files**: Desktop, web and CLI can remove individual files from the knowledge base while keeping originals; restore them in file settings or with `super-sag add` on the original path.
+- **CHM documents**: Built-in parsing indexes CHM help files with their hierarchy and text, without downloading a conversion component.
+- **Photo parsing and questions**: Use a vision-capable model to parse photos; desktop and web questions support pasted, dropped or selected photos, up to four per turn. Discarded drafts are cleaned up and web uploads check image dimensions.
+- **PDF OCR**: Windows can use system OCR for a limited number of scanned pages when applicable; mixed PDFs can enhance only pages that need recognition.
+- **Search and indexing**: Adds fast local search, search over partially indexed folders, more text and code extensions, and faster fixed-string and regular-expression matching.
+- **MCP and code search**: Adds a local stdio server, text matching and folder pagination; code is indexed with symbol boundaries and identifier subtokens.
+- **Upgrade compatibility**: Older versions cannot directly read the upgraded index; restore a pre-upgrade data backup before rolling back.
 
 ## 0.1.1
 

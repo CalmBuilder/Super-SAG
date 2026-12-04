@@ -4,7 +4,7 @@
   "description": "Search local project files with Super-SAG. Desktop app optional.",
   "private": true,
   "bin": { "super-sag": "bin/sag.cjs" },
-  "files": ["bin/", "native/", "README.md"],
+  "files": ["bin/", "native/", "licenses/", "README.md"],
   "engines": { "node": ">=18" },
   "publishConfig": { "access": "public", "registry": "https://registry.npmjs.org/" }
 }

@@ -6,6 +6,8 @@
 
 Super-SAG 提供桌面、CLI 和浏览器访问方式，共用本地知识库。可添加文件夹并索引、搜索文档，配置模型进行问答，并通过 CLI 或 API 接入 Agent。
 
+内置文档解析支持 CHM 帮助文件，以及 PDF、Office 和 EPUB 等格式。
+
 从 [Super-SAG v0.1.0](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.0) 下载 Windows x64 安装包和 macOS Apple Silicon / Intel 测试包。Windows 安装包未签名；macOS 测试包仅使用临时签名，未经公证。
 
 ## 文档
@@ -18,6 +20,7 @@ Super-SAG 提供桌面、CLI 和浏览器访问方式，共用本地知识库。
 桌面端与 CLI 共用服务和本地知识库。网页服务可以配置监听局域网，访问时使用主机的实际 IP 地址。
 
 ### Web/B/S 快速启动
+
 
 当前 Web 版不是需要单独部署的前端项目：运行 `super-sag` 的主机同时承担后台服务、索引、配置和知识库数据，CLI 内置并提供浏览器页面。桌面窗口可以不启动，主机上的后台服务必须保持运行。
 

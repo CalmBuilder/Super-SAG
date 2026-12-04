@@ -36,6 +36,19 @@ test('build identity covers changes in the deferred-resource build helper',t=>{
  const before=identity();writeFileSync(helper,'second');assert.notEqual(identity(),before);
 });
 
+test('build identity and Cargo rebuild tracking include the vendored CHM library',t=>{
+ const root=mkdtempSync(join(tmpdir(),'sag-chm-identity-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
+ for(const name of ['protocol','cli','core/vendor/libchm/src'])mkdirSync(join(root,name),{recursive:true});
+ writeFileSync(join(root,'cli/Cargo.toml'),'[package]\nname = "sag-cli"\nversion = "0.3.0"\n');
+ const source=join(root,'core/vendor/libchm/src/lib.rs');writeFileSync(source,'first');
+ const executable=join(root,process.platform==='win32'?'identity.exe':'identity');
+ const compiled=spawnSync('rustc',['--edition=2021',resolve('protocol/build.rs'),'-o',executable],{encoding:'utf8',env:{...process.env,CARGO_MANIFEST_DIR:join(root,'protocol')}});
+ assert.equal(compiled.status,0,compiled.stderr);
+ const build=()=>{const result=spawnSync(executable,[],{encoding:'utf8',env:{...process.env,TARGET:'aarch64-apple-darwin',PROFILE:'release'}});assert.equal(result.status,0,result.stderr);return result.stdout;};
+ const before=build();assert.ok(before.includes(`cargo:rerun-if-changed=${join(root,'core/vendor/libchm')}`));
+ writeFileSync(source,'second');assert.notEqual(build().match(/SAG_BUILD_ID=(.+)/)[1],before.match(/SAG_BUILD_ID=(.+)/)[1]);
+});
+
 test('resource-copy policy preserves the original release configuration in the real Rust build helper',t=>{
  const root=mkdtempSync(join(tmpdir(),'sag-resource-policy-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const binary=join(root,process.platform==='win32'?'policy.exe':'policy');

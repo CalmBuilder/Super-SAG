@@ -58,3 +58,8 @@ states demonstrate availability and failure retention, not measured parser resul
 `node bench/docs/office-text.cjs` captures the default-off DOCX/PPTX text-only
 setting in both languages. The fixture checks the actual switch state; it does
 not parse Office files or measure memory.
+
+`node bench/docs/photo-index-settings.cjs` captures the bilingual chat home,
+file and folder index settings, photo model selection and Windows OCR switch.
+The fixture uses a Windows browser identity to display the Windows-only option;
+it does not perform OCR or connect to a model.

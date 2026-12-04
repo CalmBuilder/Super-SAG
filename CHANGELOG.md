@@ -1,5 +1,25 @@
 # 更新日志 / Changelog
 
+## 0.1.2
+
+- **文件移除与恢复**：桌面、网页和 CLI 可从知识库移除单个文件并保留原文件；可在文件设置中恢复，或用 `super-sag add` 恢复原路径。
+- **CHM 文档**：内置解析 CHM 帮助文件，保留目录层级与文本内容，无需下载转换组件。
+- **照片解析与问答**：可使用支持图片的模型解析照片；桌面和网页问答支持粘贴、拖入或选择照片，每轮最多四张。移除未发送的照片会清理草稿副本，网页上传时检查图片尺寸。
+- **PDF OCR**：Windows 可在适用条件下使用系统 OCR 处理少量扫描页；混合 PDF 可仅增强需要识别的页面。
+- **搜索与索引**：支持快速本地检索、部分索引目录搜索、更多文本和代码扩展名，以及更快的固定文本和正则匹配。
+- **MCP 与代码检索**：增加本地 stdio 服务、文本匹配工具和目录分页；代码按符号切分并支持标识符子词检索。
+- **升级兼容**：索引升级后旧版不能直接读取；如需回退，请恢复升级前的数据备份。
+
+### English
+
+- **Remove and restore files**: Desktop, web and CLI can remove individual files from the knowledge base while keeping originals; restore them in file settings or with `super-sag add` on the original path.
+- **CHM documents**: Built-in parsing indexes CHM help files with their hierarchy and text, without downloading a conversion component.
+- **Photo parsing and questions**: Use a vision-capable model to parse photos; desktop and web questions support pasted, dropped or selected photos, up to four per turn. Discarded drafts are cleaned up and web uploads check image dimensions.
+- **PDF OCR**: Windows can use system OCR for a limited number of scanned pages when applicable; mixed PDFs can enhance only pages that need recognition.
+- **Search and indexing**: Adds fast local search, search over partially indexed folders, more text and code extensions, and faster fixed-string and regular-expression matching.
+- **MCP and code search**: Adds a local stdio server, text matching and folder pagination; code is indexed with symbol boundaries and identifier subtokens.
+- **Upgrade compatibility**: Older versions cannot directly read the upgraded index; restore a pre-upgrade data backup before rolling back.
+
 ## 0.1.1
 
 - **表格与公式检索**：按完整行检索长表格并保留表头，支持定位表格引用；多行公式保持完整。升级后会重建 Markdown 和 HTML 索引，回退旧版前需恢复升级前的数据备份。

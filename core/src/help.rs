@@ -321,12 +321,12 @@ mod tests {
     async fn help_finds_bilingual_release_notes_by_version() {
         let index = OnceCell::new();
         for (locale, question, notes_locale) in [
-            ("zh-CN", "0.1.1 更新了什么？", "zh-CN"),
-            ("en", "What changed in 0.1.1?", "en"),
-            ("zh-TW", "Super-SAG 0.1.1 有什麼更新？", "en"),
-            ("ja", "Super-SAG 0.1.1 では何が変わりましたか？", "en"),
-            ("ko", "Super-SAG v0.1.1에서 무엇이 바뀌었나요?", "en"),
-            ("es", "¿Qué cambió en Super-SAG 0.1.1?", "en"),
+            ("zh-CN", "0.1.2 更新了什么？", "zh-CN"),
+            ("en", "What changed in 0.1.2?", "en"),
+            ("zh-TW", "Super-SAG 0.1.2 有什麼更新？", "en"),
+            ("ja", "Super-SAG 0.1.2 では何が変わりましたか？", "en"),
+            ("ko", "Super-SAG v0.1.2에서 무엇이 바뀌었나요?", "en"),
+            ("es", "¿Qué cambió en Super-SAG 0.1.2?", "en"),
         ] {
             let settings = Settings {
                 language: locale.into(),
@@ -345,15 +345,15 @@ mod tests {
             let release_notes = document(&path).unwrap();
             let evidence = output.results.iter().map(|result| {
                 assert_eq!(result.path, path);
-                assert!(result.heading.ends_with(" / 0.1.1"));
+                assert!(result.heading.ends_with(" / 0.1.2"));
                 assert_eq!(result.hash, release_notes.hash);
                 result.content.as_str()
             }).collect::<Vec<_>>().join("\n");
-            let (_, section) = release_notes.body.split_once("\n## 0.1.1\n").unwrap();
+            let (_, section) = release_notes.body.split_once("\n## 0.1.2\n").unwrap();
             let labels: Vec<_> = section.lines().take_while(|line| !line.starts_with("## "))
                 .filter_map(|line| line.strip_prefix("- **")?.split_once("**").map(|(label, _)| label))
                 .collect();
-            assert_eq!(labels.len(), 5);
+            assert_eq!(labels.len(), 7);
             for label in labels {
                 assert!(evidence.contains(label), "{question}: {label}");
             }

@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {prepareQpdf} from './prepare-qpdf.mjs';
 import {preparePdfium} from './prepare-pdfium.mjs';
 import {buildWebAssets} from './build-web-assets.mjs';
+import {copyCliNotices} from './package-third-party.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const run = (command, args, cwd = root) => {
@@ -38,6 +39,7 @@ const output = join(root, 'releases/npm');
 const packageDir = join(output, 'sag');
 rmSync(packageDir, {recursive: true, force: true});
 mkdirSync(join(packageDir, 'bin'), {recursive: true});
+copyCliNotices(root, packageDir);
 copyFileSync(join(root, 'npm/sag/bin/sag.cjs'), join(packageDir, 'bin/sag.cjs'));
 chmodSync(join(packageDir, 'bin/sag.cjs'), 0o755);
 const supported = Object.entries(targets)

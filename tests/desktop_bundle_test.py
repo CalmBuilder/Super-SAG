@@ -19,6 +19,8 @@ class DesktopBundleTests(unittest.TestCase):
         resources = BUNDLE / 'Contents/Resources'
         self.assertTrue((BUNDLE / 'Contents/MacOS/sag-desktop').is_file())
         self.assertTrue((resources / 'bin/sag').is_file())
+        self.assertEqual((resources / 'licenses/LIBCHM.txt').read_bytes(),
+                         (ROOT / 'core/vendor/libchm/LICENSE').read_bytes())
         self.assertFalse((resources / 'docling-component').exists(), 'Document dependencies must be installed on demand')
         forbidden = {'site-packages', '__pycache__', 'models', 'python', 'docling-component',
                      'ffmpeg', 'ffmpeg.exe', 'ffprobe', 'ffprobe.exe'}

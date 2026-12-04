@@ -38,6 +38,7 @@ fn main() {
         "core/src",
         "core/assets",
         "core/native",
+        "core/vendor/libchm",
         "core/build.rs",
         "core/build_help.rs",
         "core/assistant-pages.txt",

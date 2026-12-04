@@ -6,6 +6,8 @@ English · [简体中文](README-CN.md)
 
 Super-SAG provides desktop, CLI and browser access to a shared knowledge base. Add folders to index and search documents, configure models for questions, and use the CLI or API with agents.
 
+The built-in document parser supports CHM help files alongside PDF, Office and EPUB documents.
+
 Download the Windows x64 installer and macOS Apple Silicon / Intel test installers from [Super-SAG v0.1.0](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.0). Windows is unsigned; the macOS builds are ad-hoc signed and not notarized.
 
 ## Documentation
@@ -18,6 +20,7 @@ Download the Windows x64 installer and macOS Apple Silicon / Intel test installe
 Desktop and CLI builds share the same service and local knowledge base. The web service can be configured to listen on a local network address; connect using the host's actual IP address.
 
 ### Web/B/S quick start
+
 
 The Web version is not a separately deployed frontend: the host running `super-sag` owns the background service, index, settings, and knowledge-base data, while the CLI serves the embedded browser assets. The desktop window is optional; the host service must remain running.
 

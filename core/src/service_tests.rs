@@ -474,7 +474,81 @@ fn query(id: &str) -> Query {
         conversation_id: None,
         replace_from: None,
         page: None,
+        images: vec![],
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn regenerating_a_photo_turn_preserves_original_photo_even_if_other_ids_are_supplied() {
+    let (dir, client, server) = start().await;
+    let (url, model) = model_server(false, Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0))).await;
+    configure(&client, url, false).await;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let data = dir.path().join("data");
+    let original = crate::chat_image::store(&data, "original.png", "png", png.get_ref()).unwrap();
+    let draft = crate::chat_image::store(&data, "draft.png", "png", png.get_ref()).unwrap();
+    let mut request = query("original-photo");
+    request.images = vec![original.id.clone()];
+    let Output::Query(first) = call(&client, Operation::RunQuery { query: request }).await else { panic!("query") };
+    let mut retry = query("retry-photo");
+    retry.conversation_id = Some(first.conversation.unwrap().id);
+    retry.question.clear();
+    retry.replace_from = Some(0);
+    retry.images = vec![draft.id];
+    let Output::Query(retried) = call(&client, Operation::RunQuery { query: retry }).await else { panic!("query") };
+    let messages = retried.conversation.unwrap().messages;
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].status, "complete");
+    assert_eq!(messages[0].images.len(), 1);
+    assert_eq!(messages[0].images[0].id, original.id);
+    model.abort();
+    stop(&client, server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn discard_drafts_removes_only_unreferenced_photos_even_during_an_answer() {
+    let (dir, client, server) = start().await;
+    let hold = Arc::new(AtomicBool::new(true));
+    let arrived = Arc::new(AtomicUsize::new(0));
+    let (url, model) = model_server(false, hold.clone(), arrived.clone()).await;
+    configure(&client, url, false).await;
+    let data = dir.path().join("data");
+    let png = include_bytes!("../assets/image-probe.png");
+    let sent = crate::chat_image::store(&data, "sent.png", "png", png).unwrap();
+    let draft = crate::chat_image::store(&data, "draft.png", "png", png).unwrap();
+    crate::chat_image::resolve(&data, &[draft.id.clone()], &Default::default(), &|| false).unwrap();
+    let mut request = query("protect-photo"); request.images = vec![sent.id.clone()];
+    let caller = client.clone();
+    let answer = tokio::spawn(async move { caller.call(Operation::RunQuery { query: request }, Duration::from_secs(10)).await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while arrived.load(Ordering::SeqCst) == 0 { tokio::time::sleep(Duration::from_millis(5)).await; }
+    }).await.unwrap();
+    let caller = client.clone(); let ids = vec![sent.id.clone(), draft.id.clone()];
+    let mut discard = tokio::spawn(async move { caller.call(Operation::DiscardChatImages { ids }, Duration::from_secs(10)).await });
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut discard).await.is_err());
+    assert!(Path::new(&sent.path).exists() && Path::new(&draft.path).exists());
+    hold.store(false, Ordering::SeqCst);
+    let Output::Query(output) = answer.await.unwrap().unwrap() else { panic!("query") };
+    discard.await.unwrap().unwrap();
+    assert!(Path::new(&sent.path).exists());
+    assert!(!Path::new(&draft.path).exists());
+    let stem = draft.id.split('.').next().unwrap();
+    assert!(!data.join("chat-images").join(format!("{stem}.json")).exists());
+    assert!(!data.join("chat-images").join(format!("{stem}.preview.png")).exists());
+    // Also test on case-sensitive hosts: a differently cased history id
+    // must protect the real lower-case filename used on Windows.
+    let mut messages = output.conversation.unwrap().messages;
+    messages[0].images[0].id = sent.id.to_ascii_uppercase();
+    call(&client, Operation::ReplaceMessages { id:"protect-photo".into(), messages }).await;
+    call(&client, Operation::DiscardChatImages { ids:vec![sent.id.clone()] }).await;
+    assert!(Path::new(&sent.path).exists());
+    call(&client, Operation::EditConversation { id:"protect-photo".into(), title:None, deleted:Some(true) }).await;
+    call(&client, Operation::DiscardChatImages { ids:vec![sent.id.clone()] }).await;
+    call(&client, Operation::DiscardChatImages { ids:vec![sent.id.to_ascii_uppercase()] }).await;
+    assert!(Path::new(&sent.path).exists());
+    assert!(client.call(Operation::DiscardChatImages { ids:vec!["../private.png".into()] }, Duration::from_secs(5)).await.is_err());
+    model.abort(); stop(&client, server).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1483,7 +1557,7 @@ async fn save_note_writes_an_anchored_file_and_tracks_source_changes() {
         created_at: Some(1_761_370_800_000), question: "权限在哪里校验？".into(), answer: "在 guard 里 [1]，再提一次 [1]。".into(),
         reasoning: String::new(), reasoning_blocks: vec![], evidence: vec![candidate], model: "test".into(),
         scope: vec![root.to_string_lossy().into_owned()], references: vec![], status: "complete".into(), error: None,
-        retrieval_question: "权限在哪里校验？".into(), tool_calls: vec![], context: None, note_path: None,
+        retrieval_question: "权限在哪里校验？".into(), tool_calls: vec![], context: None, images: vec![], image_data: vec![], note_path: None,
     };
     let conversation = sag_protocol::types::Conversation { id: "c1".into(), title: "t".into(), messages: vec![message], updated: 0, deleted: false };
     // Seed the conversation directly; RunQuery would need a model.
@@ -1638,6 +1712,50 @@ async fn mineru_settings_keep_provider_secrets_separate_and_validate_before_savi
     assert!(!crate::mineru::has_key(&data,&settings.mineru).unwrap());
     assert!(crate::mineru::has_key(&data,&MineruConfig::default()).unwrap());
     stop(&client,server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_ocr_preference_round_trips_and_old_clients_keep_it() {
+    let (_dir, client, server) = start().await;
+    let Output::Settings(mut settings) = call(&client, Operation::GetSettings).await else {
+        panic!("settings")
+    };
+    assert_eq!(settings.local_ocr, None);
+    settings.local_ocr = Some(LocalOcr::Off);
+    call(
+        &client,
+        Operation::SaveSettings {
+            settings: settings.clone(),
+            answer_key: String::new(),
+            jev_key: String::new(),
+            mineru_key: String::new(),
+            mcp_credentials: None,
+        },
+    )
+    .await;
+    let Output::Settings(saved) = call(&client, Operation::GetSettings).await else {
+        panic!("settings")
+    };
+    assert_eq!(saved.local_ocr, Some(LocalOcr::Off));
+
+    // An older client omits the field; saving unrelated settings must not reset it.
+    settings.local_ocr = None;
+    call(
+        &client,
+        Operation::SaveSettings {
+            settings: settings.clone(),
+            answer_key: String::new(),
+            jev_key: String::new(),
+            mineru_key: String::new(),
+            mcp_credentials: None,
+        },
+    )
+    .await;
+    let Output::Settings(saved) = call(&client, Operation::GetSettings).await else {
+        panic!("settings")
+    };
+    assert_eq!(saved.local_ocr, Some(LocalOcr::Off));
+    stop(&client, server).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

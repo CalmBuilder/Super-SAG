@@ -23,7 +23,7 @@ Supply directories either with one positional argument or with `--path`, not bot
 
 The semantic query must be a nonempty, specific natural-language question of at most 2000 characters. Start with 3–5 results and narrow the question or directory before increasing the limit.
 
-`add`, `remove`, `list`, `check`, `status`, `config`, `service`, `share`, `download`, `share-history`, `cancel-share`, `install`, `uninstall` and `help` are command names. Use `--` to search those literal words or a query beginning with `-`:
+`add`, `remove`, `list`, `check`, `status`, `config`, `service`, `api`, `mcp`, `share`, `download`, `share-history`, `cancel-share`, `install`, `uninstall` and `help` are command names. Use `--` to search those literal words or a query beginning with `-`:
 
 ```bash
 super-sag -- status src
@@ -31,6 +31,10 @@ super-sag -F -c -- '-TODO' src
 ```
 
 Search flags generally do not apply to subcommands. `--timeout` also controls how long `super-sag add` waits for indexing and is accepted after the subcommand; see [setup](setup.md#directory-and-status-commands). Use `super-sag check --json` for JSON checks. `share-history --json` returns local share records without credentials. Sharing, downloading and cancellation do not support `--json`; their syntax and output are in [setup](setup.md#sharing-and-downloading).
+
+## Fast and deep search
+
+The default `--mode deep` uses the configured JEV decision model. `--fast` or `--mode fast` searches the local FTS5 index without JEV. Both require CLI access and an indexed, ready scope. `--hops 0..=2` overrides the expansion depth for deep retrieval. See `super-sag --help` for the installed version's options.
 
 ## Fixed strings and regular expressions
 
