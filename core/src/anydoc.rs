@@ -7,6 +7,8 @@
 //! Docling component when that is installed.
 #[path = "office_text.rs"]
 mod office_text;
+#[path = "excel_rows.rs"]
+mod excel_rows;
 use crate::process_supervisor::{Failure, FailureKind};
 use anyhow::Result;
 use std::{fs, path::Path, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::Duration};
@@ -35,6 +37,9 @@ pub fn handles(path: &Path) -> bool {
 }
 pub fn handles_extension(extension: &str) -> bool {
     EXTENSIONS.iter().any(|known| known.eq_ignore_ascii_case(extension))
+}
+pub(crate) fn is_excel(path: &Path) -> bool {
+    anydoc::Format::from_path(path) == Some(anydoc::Format::Excel)
 }
 /// Whether only the built-in converter can read this source, so a failure is
 /// final rather than a reason to try Docling (which cannot read CHM).
@@ -72,6 +77,15 @@ pub fn convert(source: &Path, output: &Path, cancel: impl Fn() -> bool) -> Resul
     convert_with_runtime(source, output, &Default::default(), cancel)
 }
 pub fn convert_with_runtime(source: &Path, output: &Path, runtime: &sag_protocol::runtime::RuntimeSettings, cancel: impl Fn() -> bool) -> Result<Outcome> {
+    convert_document(source, output, runtime, false, cancel)
+}
+
+pub(crate) fn convert_with_settings(source: &Path, output: &Path, settings: &sag_protocol::types::Settings, cancel: impl Fn() -> bool) -> Result<Outcome> {
+    let include_rows = settings.index_hidden_excel_rows == Some(true) && is_excel(source);
+    convert_document(source, output, &settings.runtime, include_rows, cancel)
+}
+
+fn convert_document(source: &Path, output: &Path, runtime: &sag_protocol::runtime::RuntimeSettings, include_rows: bool, cancel: impl Fn() -> bool) -> Result<Outcome> {
     if cancel() {
         return Err(Failure::new(FailureKind::Cancelled, "已停止转换，未发布输出").into());
     }
@@ -103,20 +117,35 @@ pub fn convert_with_runtime(source: &Path, output: &Path, runtime: &sag_protocol
         }
     }
     let (tx, rx) = std::sync::mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_worker = stop.clone();
+    let started = std::time::Instant::now();
+    let timeout = Duration::from_secs(runtime.anydoc_timeout_secs);
     std::thread::Builder::new()
         .name("anydoc".into())
         .spawn(move || {
-            let _ = tx.send(anydoc::to_markdown_bytes(&bytes, format));
+            let bytes = if include_rows && format == Some(anydoc::Format::Excel) {
+                excel_rows::reveal(bytes, &|| {
+                    if stop_worker.load(Ordering::Relaxed) || started.elapsed() >= timeout {
+                        return Err(Failure::new(FailureKind::Cancelled, "已停止转换，未发布输出").into());
+                    }
+                    Ok(())
+                })
+            } else {
+                Ok(bytes)
+            };
+            let _ = tx.send(bytes.map(|bytes| anydoc::to_markdown_bytes(&bytes, format)));
         })?;
-    let started = std::time::Instant::now();
     let result = loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(result) => break result,
+            Ok(result) => break result?,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 if cancel() {
+                    stop.store(true, Ordering::Relaxed);
                     return Err(Failure::new(FailureKind::Cancelled, "已停止转换，未发布输出").into());
                 }
-                if started.elapsed() >= Duration::from_secs(runtime.anydoc_timeout_secs) {
+                if started.elapsed() >= timeout {
+                    stop.store(true, Ordering::Relaxed);
                     return Err(Failure::new(FailureKind::Timeout, format!("内置转换超过 {} 秒时间限制", runtime.anydoc_timeout_secs)).into());
                 }
             }

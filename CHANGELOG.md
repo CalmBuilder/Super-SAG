@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+## 0.1.3
+
+- **Excel 筛选数据索引**：在「设置 → 文件设置 → 索引文件类型」中开启「筛选数据是否索引」，即可检索 `.xlsx`、`.xlsm`、`.xls` 和 `.xlsb` 中被筛选或手动隐藏的行。默认关闭，隐藏列和隐藏工作表仍会跳过。
+- **自动更新已有索引**：切换选项并保存后，已有 Excel 会重新处理。重建期间先撤下旧结果，避免搜索或问答继续引用不符合新设置的行。
+- **Excel 问答引用**：问答的精确查找可以读取已索引的 Excel，并引用包含所用数值的表格行。
+
+### English
+
+- **Excel filtered rows**: Turn on **Index filtered Excel rows** under **Settings → File settings → File types to index** to search filtered and manually hidden rows in `.xlsx`, `.xlsm`, `.xls`, and `.xlsb` files. The option defaults to off. Hidden columns and worksheets are still skipped.
+- **Automatic reindexing**: Saving a change reprocesses existing Excel files. Previous results are withdrawn during reindexing so search and Q&A use the new setting.
+- **Excel citations in Q&A**: Exact lookups can find indexed Excel content and cite the table rows that contain the relevant values.
+
 ## 0.1.2
 
 - **文件移除与恢复**：桌面、网页和 CLI 可从知识库移除单个文件并保留原文件；可在文件设置中恢复，或用 `super-sag add` 恢复原路径。

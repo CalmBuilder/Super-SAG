@@ -899,7 +899,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
  }
  async function chooseHistory(c:Conversation){if(conversation?.id===c.id||askBusy||cancellingAsk||!await protect())return;nextDocumentReadRequest();editingMessage=null;await stop('ask');chatScrollKey++;view='ask';draft=null;conversation=c;helpMode=isAssistantConversation(c);pending=null;references=[];ask='';resetDraftPhotos();mention=false;source=null;error='';}
  function setReasoning(value:ReasoningEffort|null){if(!settings)return;const model=settings.answer.model;const profile=settings.model_profiles?.[model]??{system_prompt:'',sag2_enabled:true,mcp_servers:[],mcp_tools:{}};settings={...settings,model_profiles:{...settings.model_profiles,[model]:{...profile,reasoning_effort:value}}};}
- async function saveReasoning(){if(!settings)return;try{await api('save_settings',{settings,answerKey:'',jevKey:'',mcpCredentials:{}})}catch(e){notify($t('思考强度保存失败：{value0}',{value0:$t(String(e))}))}}
+ async function saveReasoning(){if(!settings)return;try{await api('save_settings',{settings:{...settings,index_hidden_excel_rows:undefined},answerKey:'',jevKey:'',mcpCredentials:{}})}catch(e){notify($t('思考强度保存失败：{value0}',{value0:$t(String(e))}))}}
  async function saveSettings(value:Settings,a:string,j:string,credentials:Record<string,McpCredentials>={},mineruKey=''){
   const moving=!web&&JSON.stringify(value.conversion_storage??{mode:'library'})!==JSON.stringify(settings?.conversion_storage??{mode:'library'});
   if(moving&&dirty&&draft?.source_path&&!await save())throw new Error($t('请先保存当前转换文档'));

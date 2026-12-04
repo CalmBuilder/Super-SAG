@@ -433,6 +433,10 @@ pub struct Settings {
     /// Windows system OCR fallback for sparse scanned PDF pages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_ocr: Option<LocalOcr>,
+    /// Include filtered and manually hidden Excel rows. Missing means off when
+    /// reading settings, and leave the saved choice alone on an older client's save.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index_hidden_excel_rows: Option<bool>,
     pub updates: UpdateSettings,
     pub convert_other_formats: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -485,6 +489,7 @@ impl Default for Settings {
             document_parser_pdf_prompt: String::new(),
             document_parser_image_prompt: String::new(),
             local_ocr: None,
+            index_hidden_excel_rows: None,
             updates: UpdateSettings::default(),
             convert_other_formats: false,
             conversion_formats: None,

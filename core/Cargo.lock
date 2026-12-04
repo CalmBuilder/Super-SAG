@@ -3387,6 +3387,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "cc",
+ "cfb 0.14.0",
  "chardetng",
  "chrono",
  "dirs",

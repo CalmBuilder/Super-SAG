@@ -506,7 +506,13 @@ fn save_settings(
     {
         models::clear_secret(&state.data_dir, "jev").map_err(error)?;
     }
-    state.store.save_settings(&settings).map_err(error)?;
+    let excel_changed = state.store.save_client_settings(&settings).map_err(error)?;
+    if excel_changed {
+        for root in state.store.roots().map_err(error)? {
+            indexer::queue_scan(&state.store, &state.scan, root.path).map_err(error)?;
+        }
+        emit(app, "data-changed", ());
+    }
     crate::mineru::save_key(&state.data_dir, &settings.mineru, &mineru_key).map_err(error)?;
     models::save_secret(&state.data_dir, "answer", &answer_key).map_err(error)?;
     if settings.jev.auth_mode == ModelAuthMode::Bearer {

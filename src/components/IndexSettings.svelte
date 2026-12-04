@@ -42,7 +42,7 @@
   <div>
    <strong>{$t('重新索引')}</strong>
    <p>{$t('按已保存的文件类型和排除目录检查全部文件，只更新变化的索引。')}</p>
-   {#if settingsChanged}<p>{$t("请先保存文件类型或排除目录的修改，再重新索引。")}</p>{/if}
+   {#if settingsChanged}<p>{$t("请先保存索引设置的修改，再重新索引。")}</p>{/if}
    {#if !loading&&!roots.length}<p>{$t("添加文件夹后可重新索引。")}</p>{/if}
   </div>
   <Button.Root type="button" class="outline" disabled={loading||submitting||indexing||status.paused||!roots.length||settingsChanged} onclick={reindex}>{$t(finishing?'正在暂停…':status.paused?'索引已暂停':submitting||indexing?"正在索引…":"重新索引")}</Button.Root>

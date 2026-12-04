@@ -311,6 +311,7 @@ impl SagTools {
             bail!("read 需要文件路径")
         }
         let document = self.store.document(&path)?;
+        let path = Path::new(&document.path);
         let total = document.body.chars().count();
         if args.offset > total {
             bail!("offset 超过文件字符数 {total}")
@@ -320,7 +321,7 @@ impl SagTools {
             .char_indices()
             .nth(args.offset)
             .map_or(document.body.len(), |(i, _)| i);
-        let allowed = text::indexable_ranges(&document.body, &path);
+        let allowed = text::indexable_ranges(&document.body, path);
         let mut ranges = vec![];
         let mut cursor = start;
         let mut length = 0;
@@ -338,8 +339,8 @@ impl SagTools {
             cursor = end;
             if end < to { break; }
         }
-        if table_rows && text::table::supports(&path) && !ranges.is_empty() {
-            let tables = text::table::parse(&document.body, &path);
+        if table_rows && text::table::supports(path) && !ranges.is_empty() {
+            let tables = text::table::parse(&document.body, path);
             let lines = text::Lines::new(&document.body);
             let mut sources = vec![];
             let mut size = 0;
@@ -405,15 +406,19 @@ impl SagTools {
         let mut more = false;
         let mut remaining = TEXT_LIMIT;
         let mut truncated = false;
+        let mut seen_excel_outputs = std::collections::HashSet::new();
         self.visit(paths, true, |path,base,metadata| {
-            if !metadata.is_file() || !text::is_supported(path) || !Self::matches(&pattern,path,base) { return Ok(true) }
+            if !metadata.is_file() || !(text::is_supported(path) || crate::anydoc::is_excel(path))
+                || !Self::matches(&pattern,path,base) { return Ok(true) }
             let mut allowed = vec![];
-            let Some(document) = self.store.matching_document(path, |body| {
-                allowed = text::indexable_ranges(body, path);
+            let Some(document) = self.store.matching_document(path, |resolved, body| {
+                allowed = text::indexable_ranges(body, resolved);
                 allowed.iter().any(|&(start, end)| regex.is_match(&body[start..end]))
             })? else { return Ok(true); };
+            if document.source_path.as_deref().is_some_and(|source| crate::anydoc::is_excel(Path::new(source)))
+                && !seen_excel_outputs.insert(document.path.clone()) { return Ok(true); }
             let lines = text::Lines::new(&document.body);
-            let tables = if table_rows { text::table::parse(&document.body, path) } else { Vec::new() };
+            let tables = if table_rows { text::table::parse(&document.body, Path::new(&document.path)) } else { Vec::new() };
             let starts=lines.spans.iter().map(|(start,_)|*start).collect::<Vec<_>>();
             for (allowed_start, allowed_end) in allowed {
                 for found in regex.find_iter(&document.body[allowed_start..allowed_end]) {
@@ -925,6 +930,32 @@ pub(crate) mod tests {
         assert!(source.content.contains("<th>Count</th>"));
         assert!(!source.content.contains("otherrow"));
         assert_eq!(text::source_content(&body, &source.source_spans), row);
+    }
+
+    #[tokio::test]
+    async fn excel_grep_cites_the_current_converted_row() {
+        let (_dir, tools, root) = fixture();
+        let workbook = root.join("report.xlsx");
+        fs::write(&workbook, include_bytes!("../tests/fixtures/anydoc/xlsx-sheet.xlsx")).unwrap();
+        let root = store::path_text(&root).unwrap();
+        let query = json!({"query":"dollars", "pattern":"*.xlsx"});
+
+        let pending = tools.execute_with_scope("grep", query.clone(), false, true).await.unwrap();
+        assert!(pending.sources.is_empty());
+        tools.store.scan(&root, |_| {}).unwrap();
+        let result = tools.execute_with_scope("grep", query.clone(), false, true).await.unwrap();
+        assert_eq!(result.sources.len(), 1);
+        let row = &result.sources[0];
+        assert!(row.table_row && row.content.contains("Currency") && row.content.contains("dollars"));
+        assert_eq!(row.source_path.as_deref(), Some(workbook.to_str().unwrap()));
+
+        let read = tools.execute_with_scope("read", json!({"path":workbook}), false, true).await.unwrap();
+        assert!(read.sources.iter().any(|source| source.table_row && source.content.contains("dollars")));
+
+        let mut settings = tools.store.settings().unwrap();
+        settings.index_hidden_excel_rows = Some(true);
+        assert!(tools.store.save_client_settings(&settings).unwrap());
+        assert!(tools.execute_with_scope("grep", query, false, true).await.unwrap().sources.is_empty());
     }
 
     #[tokio::test]

@@ -142,6 +142,7 @@ pub struct Store {
     enhancement_sources: Arc<Mutex<HashMap<String, Vec<(String, String, String)>>>>,
     deferred_refresh: Arc<Mutex<HashSet<String>>>,
     conversion_storage_access: Arc<RwLock<()>>,
+    has_excel_index_settings: bool,
 }
 #[cfg(test)]
 const QUERY_CACHE_ENTRIES: usize = 256;
@@ -521,6 +522,7 @@ impl Store {
  CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(title,heading,body,content='',contentless_delete=1);
  CREATE VIRTUAL TABLE IF NOT EXISTS chunk_vocab USING fts5vocab(chunk_fts,'col');
  CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS excel_index_settings(id INTEGER PRIMARY KEY CHECK(id=1),include_hidden_rows INTEGER NOT NULL CHECK(include_hidden_rows IN (0,1)));
  CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY,title TEXT NOT NULL,messages TEXT NOT NULL,updated INTEGER NOT NULL,deleted INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS drafts(path TEXT PRIMARY KEY,value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS metadata(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL);
@@ -698,6 +700,8 @@ impl Store {
         attachment_backups.extend(resolved);
         attachment_backups.sort();
         attachment_backups.dedup();
+        // A read-only CLI can open an index created before this setting existed.
+        let has_excel_index_settings = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='excel_index_settings' AND type='table')", [], |row| row.get(0))?;
         Ok(Self {
             indexing: crate::index_status::IndexControl::default(),
             docling: Arc::new(crate::docling::Docling::new(&path.canonicalize()?.parent().unwrap())),
@@ -711,6 +715,7 @@ impl Store {
             enhancement_sources: Arc::new(Mutex::new(HashMap::new())),
             deferred_refresh: Arc::new(Mutex::new(HashSet::new())),
             conversion_storage_access: Arc::new(RwLock::new(())),
+            has_excel_index_settings,
         })
     }
     /// A separate progress lane over the same database, parser pool and budgets.
@@ -728,6 +733,7 @@ impl Store {
             enhancement_sources: self.enhancement_sources.clone(),
             deferred_refresh: self.deferred_refresh.clone(),
             conversion_storage_access: self.conversion_storage_access.clone(),
+            has_excel_index_settings: self.has_excel_index_settings,
         }
     }
     fn query_reader(&self, index: usize) -> Result<MutexGuard<'_, Option<Connection>>> {
@@ -750,10 +756,12 @@ impl Store {
             .query_row("SELECT version FROM metadata WHERE id=1", [], |r| r.get(0))?)
     }
     pub fn settings(&self) -> Result<Settings> {
-        let value: Option<String> = self
-            .connection()
-            .query_row("SELECT value FROM preferences WHERE id=1", [], |r| r.get(0))
-            .optional()?;
+        let (value, index_hidden_excel_rows): (Option<String>, _) = {
+            let db = self.connection();
+            let value = db.query_row("SELECT value FROM preferences WHERE id=1", [], |r| r.get(0)).optional()?;
+            let excel = if self.has_excel_index_settings { Self::excel_index_choice(&db)? } else { None };
+            (value, excel)
+        };
         let mut settings = match value {
             Some(v) => {
                 let mut settings: Settings = serde_json::from_str(&v)?;
@@ -769,6 +777,7 @@ impl Store {
             },
             None => Settings::default(),
         };
+        settings.index_hidden_excel_rows = index_hidden_excel_rows;
         if follows_official_update_language(&settings.updates) {
             settings.updates.source = UpdateSource::Website;
         }
@@ -845,6 +854,19 @@ impl Store {
         Ok(())
     }
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
+        self.save_settings_inner(s, None).map(|_| ())
+    }
+    pub(crate) fn save_client_settings(&self, s: &Settings) -> Result<bool> {
+        self.save_settings_inner(s, s.index_hidden_excel_rows)
+    }
+    fn excel_index_choice(db: &Connection) -> Result<Option<bool>> {
+        Ok(db.query_row("SELECT include_hidden_rows FROM excel_index_settings WHERE id=1", [], |row| row.get(0)).optional()?)
+    }
+    fn excel_conversion_current(db: &Connection, source: &Path, source_hash: &str) -> Result<bool> {
+        Ok(!crate::anydoc::is_excel(source)
+            || Self::excel_index_choice(db)?.unwrap_or(false) == crate::conversion::cached_with_hidden_excel_rows(source_hash))
+    }
+    fn save_settings_inner(&self, s: &Settings, excel_choice: Option<bool>) -> Result<bool> {
         Self::validate_settings(s)?;
         let current = self.settings()?.conversion_storage;
         let _storage = if current != s.conversion_storage {
@@ -885,15 +907,41 @@ impl Store {
         }
         settings.model_proxy.password = None;
         settings.model_proxy.stored_password = None;
+        // Old CLI versions overwrite the preferences JSON. Keep the Excel
+        // choice in a separate row so those writes cannot change it.
+        settings.index_hidden_excel_rows = None;
         let mut db = self.connection();
         let transaction = db.transaction()?;
         transaction.execute("INSERT INTO preferences VALUES(1,json_set(?, '$.update_source_migrated', json('true'))) ON CONFLICT(id) DO UPDATE SET value=excluded.value",[serde_json::to_string(&settings)?])?;
+        let excel_changed = match excel_choice {
+            Some(choice) if choice != Self::excel_index_choice(&transaction)?.unwrap_or(false) => {
+                Self::change_excel_index_choice(&transaction, choice)?;
+                true
+            }
+            _ => false,
+        };
         if previous.file_types != s.file_types || previous.excluded != s.excluded || previous.convert_other_formats != s.convert_other_formats || previous.conversion_formats != s.conversion_formats {
             transaction.execute("UPDATE metadata SET version=version+1", [])?;
         }
         self.commit_conversion_migration(transaction, migration)?;
         *self.runtime.write().expect("runtime settings poisoned") = s.runtime.clone();
         self.clear_jev_cache();
+        Ok(excel_changed)
+    }
+    fn change_excel_index_choice(tx: &rusqlite::Transaction<'_>, choice: bool) -> Result<()> {
+        tx.execute("INSERT INTO excel_index_settings VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET include_hidden_rows=excluded.include_hidden_rows", [choice])?;
+        let conversions: Vec<(String, String)> = {
+            let mut query = tx.prepare("SELECT source,output FROM conversions WHERE valid=1")?;
+            let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        for (source, output) in conversions {
+            if crate::anydoc::is_excel(Path::new(&source)) {
+                // Retain ownership so a rebuild can replace the old derivative.
+                tx.execute("UPDATE conversions SET valid=0 WHERE source=?", [&source])?;
+                Self::withdraw_indexed_tx(tx, &output)?;
+            }
+        }
         Ok(())
     }
     pub fn roots(&self) -> Result<Vec<Root>> {
@@ -1022,6 +1070,7 @@ impl Store {
             DELETE FROM index_history;
             DELETE FROM drafts;
             DELETE FROM preferences;
+            DELETE FROM excel_index_settings;
             DELETE FROM chat_imports;
             DELETE FROM agent_artifact_settings;
             DELETE FROM agent_artifact_items;
@@ -1366,7 +1415,8 @@ impl Store {
         Ok(entries)
     }
     pub fn document(&self, path: &Path) -> Result<Document> {
-        Ok(self.matching_document(path, |_| true)?.unwrap())
+        self.matching_document(path, |_, _| true)?
+            .context("请启用对应文件类型并完成转换后查看文档")
     }
     pub(crate) fn clear_jev_cache(&self) {
         self.query_cache
@@ -1431,15 +1481,16 @@ impl Store {
         }
         Ok(map)
     }
-    pub(crate) fn matching_document(&self, path: &Path, matches: impl FnOnce(&str) -> bool) -> Result<Option<Document>> {
+    pub(crate) fn matching_document(&self, path: &Path, matches: impl FnOnce(&Path, &str) -> bool) -> Result<Option<Document>> {
         let path = self.authorize(path)?;
         let path = if crate::docling::is_source(&path) {
             let output: Option<String> = self.connection().query_row("SELECT output FROM conversions WHERE source=? AND valid=1", [path_text(&path)?], |row| row.get(0)).optional()?;
-            self.authorize(Path::new(&output.context("请启用对应文件类型并完成转换后查看文档")?))?
+            let Some(output) = output else { return Ok(None); };
+            self.authorize(Path::new(&output))?
         } else { path };
         let raw = fs::read(&path)?;
         let body = crate::document_text::read_borrowed(&path, &raw)?;
-        if !matches(&body) { return Ok(None); }
+        if !matches(&path, &body) { return Ok(None); }
         let id = self
             .connection()
             .query_row(
@@ -2092,8 +2143,10 @@ impl Store {
                 if !crate::docling::is_source(&source) {
                     bail!("转换记录包含无效的原文件路径")
                 }
-                self.connection().execute("INSERT OR IGNORE INTO conversions(source,root,source_hash,output,output_hash) VALUES(?,?,?,?,?)",
-                    params![path_text(&source)?,root,source_hash,path_text(&output)?,output_hash])?;
+                let db = self.connection();
+                let current = Self::excel_conversion_current(&db, &source, &source_hash)?;
+                db.execute("INSERT OR IGNORE INTO conversions(source,root,source_hash,output,output_hash,valid) VALUES(?,?,?,?,?,?)",
+                    params![path_text(&source)?,root,source_hash,path_text(&output)?,output_hash,current])?;
             }
         }
         let sources_set: HashSet<_> = sources.iter().map(|path| path_text(path)).collect::<Result<_>>()?;
@@ -2189,6 +2242,10 @@ impl Store {
                             stat = Some((mtime, size));
                             let local_ocr_eligible = crate::conversion::local_ocr::enabled(source, settings, &self.docling);
                             let identity=crate::conversion::identity(source,settings);
+                            if !Self::excel_conversion_current(&self.connection(), source, &identity)? {
+                                // The settings save has already queued a new scan.
+                                return Ok(false);
+                            }
                             let profile = crate::docling::required_profile(source);
                             let tools = if profile == sag_protocol::DoclingProfile::Media { media_tools } else { document_tools };
                             let failure_identity=crate::conversion::failure_identity(source,settings,tools);
@@ -2277,7 +2334,9 @@ impl Store {
                                     }
                                     if previous_source == &source_hash || *valid && previous_content == source_content_hash
                                         && crate::conversion::compatible_success_hash(source, settings, previous_source).as_ref() == Some(&source_hash) {
-                                        self.connection().execute("UPDATE conversions SET valid=1,source_hash=?4,mtime=?2,size=?3 WHERE source=?1", params![&source_text, mtime, size, &source_hash])?;
+                                        let db = self.connection();
+                                        if !Self::excel_conversion_current(&db, source, &source_hash)? { return Ok(false); }
+                                        db.execute("UPDATE conversions SET valid=1,source_hash=?4,mtime=?2,size=?3 WHERE source=?1", params![&source_text, mtime, size, &source_hash])?;
                                         return Ok(true);
                                     }
                                 }
@@ -2380,6 +2439,9 @@ impl Store {
                     if current.is_some() && current!=expected_record { continue; }
                     if !Path::new(&source).is_file() || self.is_excluded(Path::new(&source))? { continue; }
                     let current_settings=self.settings()?;
+                    if crate::conversion::include_hidden_excel_rows(Path::new(&source), &current_settings)
+                        != crate::conversion::include_hidden_excel_rows(Path::new(&source), settings)
+                    { continue; }
                     let mut current_rules=crate::folder_index::Rules::new(Path::new(root),&current_settings)?;
                     if !crate::conversion::should_convert(Path::new(&source),current_rules.file(Path::new(&source))?,&current_settings)
                         || ignore_rules::is_ignored(&mut ignore_rules::matcher(Path::new(root)),Path::new(&source),false)? {
@@ -2473,9 +2535,10 @@ impl Store {
             let mut db = self.connection();
             let tx = db.transaction()?;
             anyhow::ensure!(!Self::path_excluded(&tx, &path_text(source)?)?, "原文件已从知识库移除，未发布转换输出");
-            let changed = Self::write_prepared(&tx, root, prepared)?;
+            anyhow::ensure!(Self::excel_conversion_current(&tx, source, source_hash)?, "Excel 隐藏行设置已更改，正在按新设置重新索引");
             tx.execute("INSERT INTO conversions(source,root,source_hash,output,output_hash,mtime,size) VALUES(?,?,?,?,?,?,?) ON CONFLICT(source) DO UPDATE SET root=excluded.root,source_hash=excluded.source_hash,output=excluded.output,output_hash=excluded.output_hash,valid=1,mtime=excluded.mtime,size=excluded.size",
                 params![path_text(source)?,root,source_hash,path_text(output)?,output_hash,source_stat.0,source_stat.1])?;
+            let changed = Self::write_prepared(&tx, root, prepared)?;
             tx.execute("DELETE FROM index_issues WHERE path=?", [path_text(source)?])?;
             tx.execute("DELETE FROM conversion_failures WHERE source=?", [path_text(source)?])?;
             if self.indexing.stopped() { bail!("索引已停止") }
@@ -2815,6 +2878,22 @@ impl Store {
             bail!("索引任务已取消：文件夹已移除")
         }
         if Self::path_excluded(tx, &file.path)? { return Ok(false); }
+        if crate::docling::in_output(Path::new(&file.path)) {
+            let conversion: Option<(String, String, String, bool)> = tx.query_row(
+                "SELECT source,source_hash,output_hash,valid FROM conversions WHERE output=?",
+                [&file.path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            ).optional()?;
+            if let Some((source, source_hash, output_hash, valid)) = conversion {
+                let source = Path::new(&source);
+                if crate::anydoc::is_excel(source) && (!valid || !Self::excel_conversion_current(tx, source, &source_hash)?
+                    || file.fingerprint != output_hash && !crate::docling::fingerprint(Path::new(&file.path)).is_ok_and(|hash| hash == file.fingerprint))
+                {
+                    // A scan may have prepared the previous Markdown just before
+                    // the save invalidated it or a newer conversion replaced it.
+                    return Ok(false);
+                }
+            }
+        }
         tx.execute("DELETE FROM index_issues WHERE path=?", [&file.path])?;
         let previous: Option<(i64, String)> = tx
             .query_row(
@@ -2921,11 +3000,15 @@ impl Store {
         Ok(())
     }
     fn remove_indexed_tx(tx: &rusqlite::Transaction<'_>, path: &str) -> Result<Option<String>> {
+        let root = Self::withdraw_indexed_tx(tx, path)?;
+        Self::mark_note_sources_removed_tx(tx, path, false)?;
+        Ok(root)
+    }
+    fn withdraw_indexed_tx(tx: &rusqlite::Transaction<'_>, path: &str) -> Result<Option<String>> {
         let root = tx.query_row("SELECT root FROM documents WHERE path=?", [path], |row| row.get::<_,String>(0)).optional()?;
         tx.execute("DELETE FROM chunk_fts WHERE rowid IN (SELECT c.id FROM chunks c JOIN documents d ON d.id=c.document_id WHERE d.path=?)",[path])?;
         let removed = tx.execute("DELETE FROM documents WHERE path=?", [path])?;
         tx.execute("DELETE FROM index_issues WHERE path=?", [path])?;
-        Self::mark_note_sources_removed_tx(tx, path, false)?;
         if removed > 0 { tx.execute("UPDATE metadata SET version=version+1", [])?; }
         Ok(root)
     }
@@ -3697,6 +3780,94 @@ mod tests {
         db.add_root(&notes).unwrap();
         let notes = notes.canonicalize().unwrap();
         (dir, db, notes)
+    }
+    #[test]
+    fn excel_index_choice_rebuilds_without_republishing_stale_rows() {
+        let (dir, store, root) = setup();
+        let root_text = path_text(&root).unwrap();
+        let source = root.join("amounts.xlsx");
+        let note = root.join("other.md");
+        fs::write(&note, "An unrelated note with the controlkeyword.").unwrap();
+        {
+            let fixture = include_bytes!("../tests/fixtures/anydoc/xlsx-sheet.xlsx");
+            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(fixture)).unwrap();
+            let mut workbook = zip::ZipWriter::new(fs::File::create(&source).unwrap());
+            for index in 0..zip.len() {
+                let mut entry = zip.by_index(index).unwrap();
+                if entry.name() != "xl/worksheets/sheet1.xml" {
+                    workbook.raw_copy_file(entry).unwrap();
+                    continue;
+                }
+                let mut xml = String::new();
+                let name = entry.name().to_owned();
+                std::io::Read::read_to_string(&mut entry, &mut xml).unwrap();
+                let (before, row) = xml.split_once("<row r=\"3\"").unwrap();
+                let xml = format!("{before}<row r=\"3\"{}", row.replacen("hidden=\"false\"", "hidden=\"true\"", 1));
+                workbook.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                workbook.write_all(xml.as_bytes()).unwrap();
+            }
+            workbook.finish().unwrap();
+        }
+        let source_bytes = fs::read(&source).unwrap();
+        let search = |term| store.search_files(term, &[], 5).unwrap().len();
+        store.scan(&root_text, |_| {}).unwrap();
+        assert_eq!(search("dollars"), 0);
+        assert_eq!(search("controlkeyword"), 1);
+
+        let mut settings = store.settings().unwrap();
+        settings.index_hidden_excel_rows = Some(true);
+        assert!(store.save_client_settings(&settings).unwrap());
+        store.scan(&root_text, |_| {}).unwrap();
+        assert_eq!(search("dollars"), 1);
+
+        // An older client can save unrelated settings without resetting the option.
+        settings.index_hidden_excel_rows = None;
+        settings.theme = "dark".into();
+        assert!(!store.save_client_settings(&settings).unwrap());
+        assert_eq!(store.settings().unwrap().index_hidden_excel_rows, Some(true));
+        let output = store.conversion_path(&root, &source, &settings).unwrap();
+        let prior = fs::read(&output).unwrap();
+        let source_fp = crate::docling::fingerprint(&source).unwrap();
+        let output_fp = crate::docling::fingerprint(&output).unwrap();
+        let stale_hash: String = store.connection().query_row(
+            "SELECT source_hash FROM conversions WHERE source=?", [path_text(&source).unwrap()], |row| row.get(0),
+        ).unwrap();
+        let prepared = store.prepare_indexed_file(&root_text, &output, 512, true, &settings.runtime).unwrap();
+        let staged = tempfile::NamedTempFile::new_in(output.parent().unwrap()).unwrap().into_temp_path();
+        fs::write(&staged, &prior).unwrap();
+
+        settings.index_hidden_excel_rows = Some(false);
+        assert!(store.save_client_settings(&settings).unwrap());
+        let stat = fs::metadata(&source).unwrap();
+        let stat = (stat.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_nanos() as i64, stat.len() as i64);
+        assert!(store.publish_converted_file(&root_text, &source, &stale_hash, &source_fp, stat, &output,
+            staged, Some(&output_fp), 512, &settings.runtime).unwrap_err().to_string().contains("Excel 隐藏行设置已更改"));
+        store.accept_prepared(&root_text, &output, prepared).unwrap();
+        assert!(store.authorize(&output).is_err());
+        assert_eq!(search("dollars"), 0);
+        assert_eq!(search("controlkeyword"), 1);
+
+        // A hand-edited conversion blocks replacement. The stale rows must
+        // stay out of search even when the new conversion cannot be published.
+        let mut edited = prior.clone();
+        edited.extend_from_slice(b"\nHand-edited text\n");
+        fs::write(&output, &edited).unwrap();
+        store.scan(&root_text, |_| {}).unwrap();
+        assert_eq!(fs::read(&output).unwrap(), edited);
+        assert_eq!(store.roots().unwrap()[0].status, "partial");
+        assert_eq!(search("dollars"), 0);
+
+        fs::write(&output, prior).unwrap();
+        store.prepare_reindex().unwrap();
+        store.scan(&root_text, |_| {}).unwrap();
+        assert_eq!(store.roots().unwrap()[0].status, "ready");
+        assert_eq!(search("dollars"), 0);
+        assert_eq!(search("grouped"), 1);
+        assert_eq!(fs::read(source).unwrap(), source_bytes);
+
+        drop(store);
+        let reopened = Store::open(&dir.path().join("app/db.sqlite")).unwrap();
+        assert_eq!(reopened.settings().unwrap().index_hidden_excel_rows, Some(false));
     }
     #[test]
     fn quick_search_opens_the_indexed_reply_from_the_same_chat_turn() {

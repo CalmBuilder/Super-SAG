@@ -92,6 +92,7 @@ impl Store {
     ) -> Result<bool> {
         if !crate::anydoc::handles(source)
             || (!crate::anydoc::office_text_only(source, &settings.runtime)
+                && !crate::conversion::include_hidden_excel_rows(source, settings)
                 && crate::conversion::cloud_supports(source, &settings.mineru))
         {
             return Ok(false);
@@ -142,7 +143,7 @@ impl Store {
             .suffix(".md")
             .tempfile_in(output.parent().unwrap())?
             .into_temp_path();
-        match crate::anydoc::convert_with_runtime(source, &staged, &settings.runtime, || {
+        match crate::anydoc::convert_with_settings(source, &staged, settings, || {
             self.indexing.cancelled(root)
         })? {
             crate::anydoc::Outcome::NeedsOcr(_) => return Ok(false),

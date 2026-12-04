@@ -157,7 +157,20 @@ pub fn failure_identity(source: &Path, settings: &Settings, tools: &str) -> Stri
     )
 }
 
+const EXCEL_HIDDEN_ROWS_PREFIX: &str = "excel-hidden-rows:";
+
+pub(crate) fn include_hidden_excel_rows(source: &Path, settings: &Settings) -> bool {
+    settings.index_hidden_excel_rows == Some(true) && anydoc::is_excel(source)
+}
+
+pub(crate) fn cached_with_hidden_excel_rows(source_hash: &str) -> bool {
+    source_hash.starts_with(EXCEL_HIDDEN_ROWS_PREFIX)
+}
+
 pub fn identity(source: &Path, settings: &Settings) -> String {
+    if include_hidden_excel_rows(source, settings) {
+        return format!("{EXCEL_HIDDEN_ROWS_PREFIX}v1:{}:{}", anydoc::cache_version(source), settings.runtime.content_identity());
+    }
     if vision::selected(source, settings) {
         return vision::identity(source, settings);
     }
@@ -397,15 +410,16 @@ fn convert_using<'a>(
         return Err(Failure::new(FailureKind::Memory, "文档超过配置的转换输入大小限制").into());
     }
     let mut engines = vec![];
-    if !matches!(engines_to_run, Engines::Local) && !anydoc::office_text_only(source, &settings.runtime) && cloud_supports(source, &settings.mineru) {
+    let include_excel_rows = include_hidden_excel_rows(source, settings);
+    if !include_excel_rows && !matches!(engines_to_run, Engines::Local) && !anydoc::office_text_only(source, &settings.runtime) && cloud_supports(source, &settings.mineru) {
         engines.push("MinerU")
     }
-    if !matches!(engines_to_run, Engines::Cloud(_)) && !enhanced && anydoc::handles(source) {
+    if include_excel_rows || !matches!(engines_to_run, Engines::Cloud(_)) && !enhanced && anydoc::handles(source) {
         engines.push("anydoc")
     }
     // Ordinary fallback parsers may load assets, so they cannot serve text-only requests.
     // Docling cannot read built-in-only formats, so a built-in failure stays final.
-    if !matches!(engines_to_run, Engines::Cloud(_)) && !anydoc::office_text_only(source, &settings.runtime)
+    if !include_excel_rows && !matches!(engines_to_run, Engines::Cloud(_)) && !anydoc::office_text_only(source, &settings.runtime)
         && !anydoc::builtin_only(source) {
         engines.push("Docling");
     }
@@ -462,10 +476,10 @@ fn convert_using<'a>(
                         )?;
                     }
                 }
-                "anydoc" => match anydoc::convert_with_runtime(
+                "anydoc" => match anydoc::convert_with_settings(
                     source,
                     &temporary,
-                    &settings.runtime,
+                    settings,
                     &cancel,
                 )? {
                     anydoc::Outcome::Converted => {}
