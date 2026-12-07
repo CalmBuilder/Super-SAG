@@ -27,6 +27,8 @@ For a source deployment, run `npm ci && npm run build:cli` in the repository roo
 2. Click the open button next to the local address, or open the displayed LAN address on another device on the same network.
 3. When an access code is required, click **Copy access code** and paste it into the browser sign-in page. The same browser reconnects automatically when you reopen the same address. Click **Sign out** to clear the remembered code. If the code is turned off, the library opens directly.
 
+Phones and tablets can use a browser without installing a mobile app. The device must be able to reach the host on the network; open the displayed LAN address. `127.0.0.1` refers to the phone itself, and `0.0.0.0` is a server bind address, so neither is the address to enter on the phone. If the LAN connection fails, check the host firewall, router isolation, and virtual-machine networking.
+
 The first sign-in page uses the browser’s preferred language. It supports Simplified Chinese, Traditional Chinese, English, Japanese, Korean, and Spanish. Other languages use English. If you sign out or reconnect within the same page, the sign-in form keeps the library’s interface language.
 
 Click **Change access code** and confirm to invalidate the old code immediately. Signed-in browsers must enter the new code. The web service stays on and API keys are unaffected. Turning off the web service also invalidates the old code.
@@ -62,7 +64,7 @@ Use a trusted LAN because the built-in HTTP connection is unencrypted. Keep the 
 2. In a folder created from the web, **Create folder** and **New document** are grouped together. Next to them, use **Upload file** for a single file or **Upload folder** for an entire directory.
 3. Uploads preserve relative paths and are indexed according to **File settings**. If a file with the same name already exists, Super-SAG reports the conflict and keeps the existing file.
 
-Folders created in the browser are stored under `web-library` in the Super-SAG application data directory on the host. Find the application data directory under **Settings → Data and privacy**. Each file can be up to 512 MB. The upload skips hidden files and empty subfolders the browser does not send.
+Folders created in the browser and uploaded files are stored under `web-library` in the Super-SAG application data directory on the host. For example, a file uploaded to a new `Project notes` folder lives at `<application data directory>/web-library/Project notes/guide.pdf`. Find the application data directory under **Settings → Data and privacy**. With the default `./app.sh` development service, web files live in the repository's `.local/super-sag-web/web-library/`. Each file can be up to 512 MB. The upload skips hidden files and empty subfolders the browser does not send.
 
 To index an existing folder on the host, continue to use `super-sag add /path/to/folder`. That folder stays where it is and appears in the same web library. Browser uploads go into folders created on the web.
 
