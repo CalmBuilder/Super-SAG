@@ -7,7 +7,15 @@ description: "Major features and improvements by version."
 
 Major changes by version. See the feature guides for instructions and the [Installation page](/en/docs/installation) for downloads.
 
-<span data-docs-changelog-sha="a7705c09b1a93ffedb38dba1a639176092ad387e1fd0543586fd4d4beb3dd909" aria-hidden="true" />
+<span data-docs-changelog-sha="d13c4174efa933fa70b4240622fd5043bdfa4c013c96bd3d0486a74b98d7b36d" aria-hidden="true" />
+
+## 0.1.4
+
+- **Search by name**: Choose **By name** to find files and folders within added directories, including unindexed files, archives and empty folders. Results support pagination and document or image previews.
+- **Quick search and the desktop shortcut**: Match names and indexed content, deduplicate original files and show content matches first. The desktop search shortcut also previews name matches.
+- **Batched indexing**: Folder scans save up to 32 files per batch. Committed results become searchable immediately, and files awaiting updates retain their existing index entries.
+- **Long documents**: The default prepared-text limit increases to 128 MiB. Line and sentence offsets use a byte budget, and preparation can retry once with a larger allocation within the shared budget.
+- **Photo compatibility**: Detect image formats from their contents, including photos with mismatched extensions. Photos above 80 megapixels can be resized by a system image converter before recognition.
 
 ## 0.1.3
 

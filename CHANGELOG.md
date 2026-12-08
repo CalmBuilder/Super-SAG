@@ -1,5 +1,21 @@
 # 更新日志 / Changelog
 
+## 0.1.4
+
+- **按名称搜索**：在搜索模式中选择「按名称」，可以查找已添加目录中的文件名和文件夹名，包括未索引正文的文件、压缩包和空文件夹。结果支持分页，以及文档和图片预览。
+- **快速与快捷搜索**：同时匹配名称和已索引正文，按原文件去重并优先显示正文命中。桌面快捷搜索也支持名称匹配和预览。
+- **索引分批写入**：文件夹扫描每批最多写入 32 个文件，已提交的结果可立即搜索，待更新文件继续沿用已有索引。
+- **长文档索引**：默认准备后正文上限提高到 128 MiB。行和句子按字节预算处理，准备空间不足时在共享预算内增加预留并重试一次。
+- **照片兼容性**：根据文件内容识别图片格式，支持扩展名与真实格式不同的照片；超过 8000 万像素时可先通过系统图像工具缩小，再进行识别。
+
+### English
+
+- **Search by name**: Choose **By name** to find files and folders within added directories, including unindexed files, archives and empty folders. Results support pagination and document or image previews.
+- **Quick search and the desktop shortcut**: Match names and indexed content, deduplicate original files and show content matches first. The desktop search shortcut also previews name matches.
+- **Batched indexing**: Folder scans save up to 32 files per batch. Committed results become searchable immediately, and files awaiting updates retain their existing index entries.
+- **Long documents**: The default prepared-text limit increases to 128 MiB. Line and sentence offsets use a byte budget, and preparation can retry once with a larger allocation within the shared budget.
+- **Photo compatibility**: Detect image formats from their contents, including photos with mismatched extensions. Photos above 80 megapixels can be resized by a system image converter before recognition.
+
 ## 0.1.3
 
 - **Excel 筛选数据索引**：在「设置 → 文件设置 → 索引文件类型」中开启「筛选数据是否索引」，即可检索 `.xlsx`、`.xlsm`、`.xls` 和 `.xlsb` 中被筛选或手动隐藏的行。默认关闭，隐藏列和隐藏工作表仍会跳过。

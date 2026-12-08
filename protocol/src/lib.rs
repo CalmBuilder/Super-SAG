@@ -316,6 +316,18 @@ pub enum Operation {
     ListEntries {
         path: String,
     },
+    SearchQuick {
+        id: String,
+        query: String,
+        scope: Vec<String>,
+        page: usize,
+    },
+    SearchEntries {
+        id: String,
+        query: String,
+        scope: Vec<String>,
+        page: usize,
+    },
     ListFiles,
     ReadDocument {
         path: String,
@@ -537,6 +549,8 @@ pub enum Output {
     Access(Access),
     Roots(Vec<Root>),
     Entries(Vec<Entry>),
+    EntrySearch(EntrySearch),
+    QuickSearch(QuickSearchPage),
     Files(Vec<FileInfo>),
     Document(Document),
     Strings(Vec<String>),
