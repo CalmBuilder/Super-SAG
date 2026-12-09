@@ -9,6 +9,7 @@ import './app.css';
 import './native.css';
 import './styles/search.css';
 import './components/settings.css';
-mount(web?WebApp:new URLSearchParams(location.search).has('quick-search')?QuickSearch:App,{target:document.getElementById('app')!});
+mount(web ? WebApp : new URLSearchParams(location.search).has('quick-search') ? QuickSearch : App,
+  {target:document.getElementById('app')!});
 
 import './components/ui/controls.css';

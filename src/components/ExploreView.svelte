@@ -33,7 +33,10 @@
     api<ExploreGraphData>('explore_graph',{scope,requestId})
    ]);
    if(!active||request!==sequence)return;overview=status;
-   if(!session.initialized||session.version!==result.version){
+   const previousDocuments=session.overview?.documents??[];
+   const scopeChanged=previousDocuments.length!==result.documents.length||result.documents.some(doc=>
+    !previousDocuments.some(previous=>previous.id===doc.id&&previous.path===doc.path&&previous.hash===doc.hash));
+   if(!session.initialized||session.version!==result.version||scopeChanged){
     const previous=canvas?.capture()??session.graph;
     const center=result.documents.some(doc=>doc.id===previous.center)?previous.center:null;
     const next=graphFromData(result,center);
@@ -44,6 +47,9 @@
     session.graph=next;session.history=[];session.overview=result;session.version=result.version;session.initialized=true;
     if(previous.nodes.length)notice='文件已更新，关联已刷新。';
     if(next.selected!==null)void select(next.selected);
+   }else if(session.overview?.snapshot!==result.snapshot){
+    const withSnapshot=(value:ExploreGraph)=>({...value,edges:value.edges.map(edge=>({...edge,snapshot:result.snapshot}))});
+    session.graph=withSnapshot(session.graph);session.history=session.history.map(withSnapshot);session.overview=result;
    }
   }catch(e){if(active&&request===sequence)error=String(e)}finally{if(active&&request===sequence){loading=false;requestId=''}}
  }

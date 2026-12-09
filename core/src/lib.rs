@@ -12,6 +12,7 @@ pub mod cli_service;
 pub mod data_directory;
 mod cli_match;
 pub mod document_text;
+pub mod enterprise;
 pub mod docling;
 mod docling_worker;
 mod process_supervisor;

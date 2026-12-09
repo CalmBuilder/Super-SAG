@@ -4,6 +4,8 @@ use rusqlite::{params, Connection};
 use std::{collections::BTreeSet, fs, io::Write, path::{Path, PathBuf}};
 
 pub fn migrate(source: &Path, destination: &Path, location_file: &Path) -> Result<()> {
+    crate::enterprise::require_personal(source)?;
+    crate::enterprise::require_personal(destination)?;
     ensure!(destination.is_absolute(), "请选择绝对路径");
     let source_real = source.canonicalize().context("无法读取原数据目录")?;
     let destination = destination.canonicalize().context("请选择已存在的空文件夹")?;
@@ -102,6 +104,7 @@ pub fn migrate(source: &Path, destination: &Path, location_file: &Path) -> Resul
 }
 
 pub fn recover(destination: &Path, location_file: &Path) -> Result<()> {
+    crate::enterprise::require_personal(destination)?;
     let previous = match sag_protocol::read_data_directory_location(location_file) {
         Ok(previous) => previous.filter(|path| path.is_absolute()),
         Err(error) if error.downcast_ref::<serde_json::Error>().is_some() => None,

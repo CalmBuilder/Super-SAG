@@ -69,6 +69,8 @@ In the editor, the **Fold** button sits above **Chat** at the lower right. Openi
 
 The source stays editable and unchanged. A horizontal level selector appears at the bottom and the right-hand button changes to **Close**. Click **Close** to return to the source; generation continues in the background and caches the result. Click **Fold** again to view it. Use the **×** beside the progress bar to stop generation; another attempt reuses completed batch caches. You can keep reading during generation; a failed request shows its error and can be retried. If the source changes during generation, fold the updated text again.
 
+In enterprise web, folding uses the current tenant's answer model. Members need Read access to the file. If access is revoked or the source revision changes during processing, the task stops without returning the old result. An unsaved new document requires Write access to its destination folder.
+
 Text and level transitions use the reader's font and light or dark background consistently throughout the animation.
 
 While processing, the selector shows the current stage, a progress bar and a percentage. During a model response, the displayed progress advances slowly at a decreasing rate, with simulated progress capped at **90%**. Real progress moves it forward without going backwards and may exceed 90%; **100%** appears only when the result returns. The displayed value combines completed work and simulated progress while waiting, rather than estimating remaining time.
@@ -124,6 +126,8 @@ Hover over the diagram and click **Edit** to show the source. After making chang
 After an Office document, PDF or ebook has been parsed and indexed, select its original file in the list to open the corresponding Markdown conversion. The original file also appears under **Indexed**, so you do not need to find the conversion directory manually.
 
 Conversion results preserve the original subfolders and use the location selected in [File settings](/en/docs/folders#more-file-formats-and-conversion). Select **Open original file** to open the original in your default app. Select **Edit converted text** to edit and save that Markdown file; the original Office document, PDF or other source remains unchanged. See [Document formats and conversion](/en/docs/folders#more-file-formats-and-conversion) for supported types and component requirements.
+
+In enterprise web, members with folder Write access can edit converted text; read-only members can view it. Saving updates the document revision and index while keeping the original unchanged. If another user has changed the original or converted text, reopen it before saving.
 
 If you move conversion results in File settings while reading a large document, the reader keeps your place. Its images, questions about the document, and edits you save use the new location.
 

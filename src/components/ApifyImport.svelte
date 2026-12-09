@@ -8,6 +8,8 @@
  import {language,t} from '../lib/i18n';
  import {icon} from '../lib/icons';
  import {web} from '../lib/web-connection';
+ import {enterprise} from '../lib/enterprise-connection';
+ import type {Root} from '../lib/types';
  import {renderMarkdown,splitFrontmatter} from '../lib/markdown';
  import {stripDocsScreenshots} from '../lib/markdown-source';
  import {externalLinkClick} from '../lib/external-links';
@@ -29,13 +31,14 @@
  type Actor={id:string;slug:string;title:string;preset:boolean;schema:null|{properties?:Record<string,InputField>;required?:string[]}};
  type Preview={fields:[string,string][];samples:string[];total:number|null};
  type Connection={id:string;name:string;directory:string;connection:{app_id:string;address:string};schedule:OnlineSchedule;daily_time:string;paused:boolean};
- type ConnectionRow={source:Connection;next_at:number|null;last:OnlineReport|null;running:boolean};
+ type ConnectionRow={source:Connection;next_at:number|null;last:OnlineReport|null;running:boolean;_enterprise_disabled?:boolean};
  type ConnectionDetails={input:Record<string,unknown>;has_mapping:boolean};
  type StoreActor={id:string;username:string;name:string;title:string;description:string|null};
  type StorePage={items:StoreActor[];offset:number;limit:number;next:number|null};
 
  let reference='', token='', destination='', error='', website='', pageLimit=20, includePages=false;
  let connections:ConnectionRow[]=[], documents='', editing=false, loading=true, guideOpen=false, removeId='';
+ let webRoots:Root[]=[];
  let connectionId='', connectionName='', savedDirectory='';
  let schedule:OnlineSchedule='manual', dailyTime='09:00', paused=false, hasMapping=false;
  let actor:Actor|null=null, values:Record<string,unknown>={}, jsonInput='{}', useJson=false;
@@ -51,7 +54,7 @@
  $: if(run?.preview&&run.preview!==preview)setPreview(run.preview,run.mapping);
  $: fields=Object.entries(actor?.schema?.properties??{});
  $: validSchedule=schedule!=='daily'||!!dailyTime;
- $: canRun=!!actor&&(!!token.trim()||!!connectionId)&&(!actor.preset||!!website.trim()&&(!includePages||Number.isInteger(pageLimit)&&pageLimit>0));
+ $: canRun=!!actor&&(!!token.trim()||!!connectionId)&&(!enterprise||!!connectionId||!!destination)&&(!actor.preset||!!website.trim()&&(!includePages||Number.isInteger(pageLimit)&&pageLimit>0));
  $: guideHtml=guideOpen?renderMarkdown(stripDocsScreenshots(splitFrontmatter($language==='zh-CN'?guideZh:guideEn).body)):'';
 
  function call<T>(action:string,args:Record<string,unknown>={},id=connectionId) {
@@ -69,6 +72,7 @@
   refreshing=true;
   try{
    const list=await api<{sources:ConnectionRow[];documents:string|null}>('online_import',{action:{action:'list',platform:'apify'}});
+   if(initial&&enterprise)webRoots=await api<Root[]>('enterprise_online_destinations');
    if(disposed)return;
    const changed=!initial&&list.sources.some(({source,last})=>last?.finished
     && connections.find(row=>row.source.id===source.id)?.last?.finished!==last.finished
@@ -348,6 +352,7 @@
       <strong>{saved.name}</strong>
       <p class="secondary">{saved.connection.address}</p>
       <p class="path" title={saved.directory}>{saved.directory}</p>
+      {#if row._enterprise_disabled}<p class="secondary">{$t('数据源授权已停止，请在配置中重新授权。')}</p>{/if}
       {#if job}
        {#if runLabels[job.phase]&&job.phase!=='preview'}<p class="secondary" role="status">{$t(runLabels[job.phase])}</p>{/if}
        {#if job.error}<p class="error" role="alert">{$t(job.error)}</p>{/if}
@@ -496,10 +501,17 @@
   {#if editing&&!guideOpen&&!storeOpen&&!result&&!preview&&(!run||actor)}
    <fieldset disabled={busy||active}>
     <legend>{$t('保存位置')}</legend>
+    {#if enterprise&&!connectionId}
+    <select aria-label={$t('保存位置')} bind:value={destination}>
+     <option value="">{$t('请选择有写入权限的文件夹')}</option>
+     {#each webRoots as root (root.path)}<option value={root.path}>{root.path}</option>{/each}
+    </select>
+    {:else}
     <div class="destination">
      <p class="path">{savedDirectory||destination||(documents?`${documents}/super-sag/data-sources/apify/`:$t('文档/super-sag/data-sources/apify/'))}</p>
      {#if !web&&!connectionId}<Button.Root type="button" class="text-button" onclick={chooseDestination}>{$t('更改')}</Button.Root>{/if}
     </div>
+    {/if}
    </fieldset>
    <fieldset disabled={busy||active}>
     <legend>{$t('同步计划')}</legend>

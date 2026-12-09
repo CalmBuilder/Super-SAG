@@ -1,14 +1,40 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const VERSION: u32 = 2;
 pub const MAX_REQUEST: u64 = 32 * 1024;
 pub const MAX_RESPONSE: u64 = 512 * 1024;
 pub const DEFAULT_TIMEOUT: u64 = 600;
+pub const ENTERPRISE_INSTANCE_MARKER: &str = "enterprise-instance.json";
+pub const ENTERPRISE_TENANT_MARKER: &str = "enterprise-tenant.json";
+
+pub fn require_personal_data_directory(path: &Path) -> Result<()> {
+    // Resolve the nearest existing ancestor so a new path or symlink cannot bypass the marker.
+    for ancestor in std::path::absolute(path)?.ancestors() {
+        let resolved = match ancestor.canonicalize() {
+            Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let directory = if resolved.is_dir() { resolved.as_path() } else { resolved.parent().unwrap_or(&resolved) };
+        for parent in directory.ancestors() {
+            for marker in [ENTERPRISE_INSTANCE_MARKER, ENTERPRISE_TENANT_MARKER] {
+                match parent.join(marker).symlink_metadata() {
+                    Ok(_) => anyhow::bail!("企业数据目录只能通过企业模式打开"),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        break;
+    }
+    Ok(())
+}
 
 pub fn data_dir() -> Result<PathBuf> {
     if let Some(path) = data_dir_override() {
+        require_personal_data_directory(&path)?;
         return Ok(path);
     }
     data_dir_from_config(&data_directory_config()?)
@@ -29,12 +55,15 @@ pub fn data_directory_config() -> Result<PathBuf> {
 
 pub fn data_dir_from_config(config: &std::path::Path) -> Result<PathBuf> {
     if let Some(path) = read_data_directory_location(config)? {
+        require_personal_data_directory(&path)?;
         anyhow::ensure!(path.is_absolute() && path.join("sag.sqlite").is_file(), "应用数据目录不可用：{}", path.display());
         return Ok(path);
     }
-    Ok(dirs::data_dir()
+    let path = dirs::data_dir()
         .context("无法获取用户数据目录")?
-        .join("com.supersag.desktop"))
+        .join("com.supersag.desktop");
+    require_personal_data_directory(&path)?;
+    Ok(path)
 }
 
 pub fn read_data_directory_location(config: &std::path::Path) -> Result<Option<PathBuf>> {

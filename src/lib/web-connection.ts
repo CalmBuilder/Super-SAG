@@ -1,5 +1,6 @@
 // The host sets this flag on its own HTML. The documentation fixture still uses Tauri mocks.
 import type {ChatImage} from './types';
+import {enterprise,uploadEnterpriseSelection,uploadEnterprisePhoto} from './enterprise-connection';
 export const web = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-sag-web');
 
 export function requestId():string {
@@ -79,6 +80,7 @@ export async function changeWebAccessCode(action:{action:'web_rotate_code'}|{act
 }
 
 export async function uploadWebFile(folder:string,path:string,file:File,signal:AbortSignal){
+  if(enterprise)return uploadEnterpriseSelection(folder,path,file,signal);
   if(accessCodeChange)await accessCodeChange;
   const version=sessionVersion;
   const query=new URLSearchParams({folder,path});
@@ -87,6 +89,7 @@ export async function uploadWebFile(folder:string,path:string,file:File,signal:A
 }
 
 export async function uploadWebChatImage(file:File):Promise<ChatImage>{
+  if(enterprise)return uploadEnterprisePhoto(file);
   if(accessCodeChange)await accessCodeChange;
   const version=sessionVersion;
   const query=new URLSearchParams({name:file.name||'photo'});
@@ -123,6 +126,25 @@ export function webListen<T>(name:string,handler:(event:{payload:T})=>void){
   return ()=>events.removeEventListener(name,listener);
 }
 
+export async function consumeWebEvents(response:Response,receive:(event:string,payload:unknown)=>void){
+  const reader=response.body!.getReader(),decoder=new TextDecoder();
+  let buffer='';
+  try{
+    while(true){
+      const {done,value}=await reader.read();
+      if(done)break;
+      buffer+=decoder.decode(value,{stream:true});
+      let boundary:number;
+      while((boundary=buffer.indexOf('\n\n'))>=0){
+        const frame=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);
+        if(!frame.startsWith('data: '))continue;
+        const {event,payload}=JSON.parse(frame.slice(6));
+        receive(event,payload);
+      }
+    }
+  }finally{reader.releaseLock();}
+}
+
 async function readEvents(controller:AbortController){
   const signal=controller.signal;
   while(!signal.aborted){
@@ -131,20 +153,7 @@ async function readEvents(controller:AbortController){
       if(signal.aborted)return;
       if(response.status===401||response.status===404){disconnectWeb();events.dispatchEvent(new Event('signed-out'));return;}
       if(!response.ok)throw new Error(`HTTP ${response.status}`);
-      const reader=response.body!.getReader(),decoder=new TextDecoder();
-      let buffer='';
-      while(true){
-        const {done,value}=await reader.read();
-        if(done)break;
-        buffer+=decoder.decode(value,{stream:true});
-        let boundary:number;
-        while((boundary=buffer.indexOf('\n\n'))>=0){
-          const frame=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);
-          if(!frame.startsWith('data: '))continue;
-          const {event,payload}=JSON.parse(frame.slice(6));
-          events.dispatchEvent(new CustomEvent(event,{detail:payload}));
-        }
-      }
+      await consumeWebEvents(response,(event,payload)=>events.dispatchEvent(new CustomEvent(event,{detail:payload})));
     }catch(error){
       if(signal.aborted)return;
       console.warn('SAG web event stream will reconnect',error);

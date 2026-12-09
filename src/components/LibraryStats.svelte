@@ -1,4 +1,5 @@
 <script lang="ts">
+ import {enterprise} from '../lib/enterprise-connection';
  import {indexTaskKey} from '../lib/stable-snapshot';
  import {onMount} from 'svelte';
  import {Button} from 'bits-ui';
@@ -81,7 +82,7 @@
    </span>
    <span class="index-chevron" aria-hidden="true">{@html icon('chevron')}</span>
   </Button.Root>
-  {#if !loading&&(working||status.paused)}<Button.Root class="library-index-pause" aria-label={$t(status.paused?'继续索引':'暂停索引')} title={$t(status.paused?'继续索引':'暂停索引')} disabled={changing} onclick={togglePause}>{@html icon(status.paused?'play':'pause')}</Button.Root>{/if}
+  {#if !enterprise&&!loading&&(working||status.paused)}<Button.Root class="library-index-pause" aria-label={$t(status.paused?'继续索引':'暂停索引')} title={$t(status.paused?'继续索引':'暂停索引')} disabled={changing} onclick={togglePause}>{@html icon(status.paused?'play':'pause')}</Button.Root>{/if}
  </section>
  <section class="library-file-stats" aria-label={$t('文件类型统计')}>
   <div class="file-stats-heading"><span><strong>{files.length.toLocaleString(interfaceLocales[$language].format)}</strong>{$t('个文件')}</span></div>

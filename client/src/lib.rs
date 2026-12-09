@@ -70,6 +70,7 @@ impl Client {
         }))
     }
     pub async fn connect(data: &Path) -> Result<Option<Self>> {
+        require_personal_data_directory(data)?;
         let record = data.join("sag-service.json");
         let bytes = match std::fs::read(&record) {
             Ok(bytes) => bytes,
@@ -282,6 +283,7 @@ pub fn run_captured(command: &mut std::process::Command) -> std::io::Result<std:
     child.wait_with_output()
 }
 pub fn spawn_service(data: &Path, executable: &Path) -> Result<()> {
+    require_personal_data_directory(data)?;
     let mut command = std::process::Command::new(executable);
     command
         .args(["service", "serve"])

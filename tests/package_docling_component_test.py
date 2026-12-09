@@ -51,6 +51,19 @@ class ComponentPackagingTests(unittest.TestCase):
         manifest = json.loads((self.root / "component/manifest.json").read_text())
         self.assertEqual(manifest["component_version"], "2.140.0-documents.2")
 
+    def test_linux_components_are_relocatable_and_verified(self):
+        for platform in ("linux-x86_64", "linux-aarch64"):
+            with self.subTest(platform=platform):
+                result = self.package(platform, platform=platform)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                output = self.root / platform
+                manifest = json.loads((output / "manifest.json").read_text())
+                self.assertEqual(manifest["platform"], platform)
+                self.assertEqual(manifest["python"], "python/bin/python3.12")
+                verify = subprocess.run([sys.executable, str(SCRIPT), "--verify", str(output)],
+                                        capture_output=True, text=True)
+                self.assertEqual(verify.returncode, 0, verify.stderr)
+
     def test_windows_component_rejects_stale_or_mismatched_dependency(self):
         for locked, installed in [("7.22.3", "7.22.3"), ("7.27.1", "7.27.0")]:
             with self.subTest(locked=locked, installed=installed):

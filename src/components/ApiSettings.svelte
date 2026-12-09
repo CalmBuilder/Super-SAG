@@ -3,6 +3,7 @@
  import {Button} from 'bits-ui';
  import {api} from '../lib/api';
  import {changeWebAccessCode,copyText,web} from '../lib/web-connection';
+ import {enterprise} from '../lib/enterprise-connection';
  import {t,language,interfaceLocales} from '../lib/i18n';
  import {icon} from '../lib/icons';
  import Switch from './ui/Switch.svelte';
@@ -13,8 +14,8 @@
  export let pending=false;
  type Status={enabled:boolean;running:boolean;web_enabled:boolean;web_running:boolean;web_access_code_required?:boolean;host:string;port:number;local_url:string;lan_urls:string[];key_count:number;autostart:boolean;last_error:string|null};
  type Scope={type:'all'}|{type:'folders';paths:string[]};
- type Key={id:string;name:string;prefix:string;created_at:number;copyable:boolean;scope?:Scope};
- let scopeMode='all',scopePaths:string[]=[],editing:Key|null=null;
+ type Key={id:string;name:string;prefix:string;created_at:number;expires_at?:number|null;last_used_at?:number|null;copyable:boolean;scope?:Scope};
+ let scopeMode=enterprise?'folders':'all',scopePaths:string[]=[],editing:Key|null=null,keyLifetime='0';
  let choosingMcp:{url:string;target:string}|null=null;
  const keyScope=(key:Key)=>key.scope?.type==='folders'?key.scope.paths.join(' · '):$t('全部知识库');
  let apiEnabled=false,webEnabled=false,autostartEnabled=false,copied='';
@@ -84,7 +85,7 @@
  async function create(){
   if(scopeMode==='folders'&&!scopePaths.length){dialogError='请选择至少一个文件夹';return;}
   pending=true;dialogError='';
-  try{created=await call<{key:string}>(scopeMode==='folders'?{action:'create_scoped_key',name:keyName.trim(),paths:scopePaths}:{action:'create_key',name:keyName.trim()});await refresh();}catch(e){dialogError=String(e);}finally{pending=false;}
+  try{created=await call<{key:string}>(scopeMode==='folders'?{action:'create_scoped_key',name:keyName.trim(),paths:scopePaths,...(enterprise?{expires_at:keyLifetime==='0'?null:Math.floor(Date.now()/1000)+Number(keyLifetime)*86400}:{})}:{action:'create_key',name:keyName.trim()});await refresh();}catch(e){dialogError=String(e);}finally{pending=false;}
  }
  async function revoke(){
   if(!revoking)return;pending=true;dialogError='';
@@ -108,7 +109,7 @@
  </header>
  {#if !status}<p role="status">{$t('正在读取 API 设置…')}</p>
  {:else}
- <section class="settings-group web-service-settings">
+ {#if !enterprise}<section class="settings-group web-service-settings">
   <div class="setting-row">
    <div><strong>{$t('网页服务')}</strong><p class="api-run-state" data-state={status.web_running?'running':'stopped'} role="status">{$t(status.web_running?'运行中':status.web_enabled?'已启用，未运行':'已关闭')}</p></div>
    {#if !web}<Switch bind:checked={webEnabled} disabled={pending} label={$t('网页服务')} onCheckedChange={enabled=>toggleService('web',enabled)}/>{/if}
@@ -125,14 +126,14 @@
     {#if webAccessCodeRequired}<div class="web-code-actions"><Button.Root type="button" class="outline" disabled={pending} onclick={()=>{rotating=true;error='';}}>{$t('更换访问码')}</Button.Root><Button.Root type="button" class="outline" disabled={pending} onclick={()=>copy(call<{code:string}>({action:'web_code'}).then(value=>value.code),'web-code')}>{$t(copied==='web-code'?'已复制':'复制访问码')}</Button.Root></div>{/if}
    </div>
   {/if}
- </section>
+ </section>{/if}
  <section class="settings-group api-endpoints">
-  <div class="setting-row"><div><strong>{$t('API 和 MCP')}</strong><p class="api-run-state" data-state={status.running?'running':status.enabled?'enabled':'stopped'} role="status">{$t(status.running?'运行中':status.enabled?'已启用，未运行':'已关闭')}</p></div><Switch bind:checked={apiEnabled} disabled={pending} label={$t('API 和 MCP')} onCheckedChange={enabled=>toggleService('api',enabled)}/></div>
+  <div class="setting-row"><div><strong>{$t('API 和 MCP')}</strong><p class="api-run-state" data-state={status.running?'running':status.enabled?'enabled':'stopped'} role="status">{$t(status.running?'运行中':status.enabled?'已启用，未运行':'已关闭')}</p></div>{#if !enterprise}<Switch bind:checked={apiEnabled} disabled={pending} label={$t('API 和 MCP')} onCheckedChange={enabled=>toggleService('api',enabled)}/>{/if}</div>
   {#if status.last_error}<p class="form-error" role="alert">{status.last_error}</p>{/if}
   {#if status.running}
-  <div class="api-address"><span>{$t('本机地址')}</span><code>{status.local_url}</code><Button.Root type="button" class="icon-button" aria-label={$t('复制本机地址')} onclick={()=>copy(status!.local_url,'local')}>{@html icon(copied==='local'?'check':'copy')}</Button.Root></div>
+  <div class="api-address"><span>{$t(enterprise?'服务地址':'本机地址')}</span><code>{status.local_url}</code><Button.Root type="button" class="icon-button" aria-label={$t('复制本机地址')} onclick={()=>copy(status!.local_url,'local')}>{@html icon(copied==='local'?'check':'copy')}</Button.Root></div>
   {#each status.lan_urls as url}<div class="api-address"><span>{$t('局域网地址')}</span><code>{url}</code><Button.Root type="button" class="icon-button" aria-label={$t('复制局域网地址')} onclick={()=>copy(url,url)}>{@html icon(copied===url?'check':'copy')}</Button.Root></div>{/each}
-  <div class="api-address"><span>{$t('本机 MCP')}</span><code>{mcpUrl}</code><Button.Root type="button" class="icon-button" aria-label={$t('复制本机 MCP 配置')} title={$t('复制本机 MCP 配置')} onclick={()=>copyCredential({url:mcpUrl,target:'mcp-local'})}>{@html icon(copied==='mcp-local'?'check':'copy')}</Button.Root></div>
+  <div class="api-address"><span>{$t(enterprise?'MCP 地址':'本机 MCP')}</span><code>{mcpUrl}</code>{#if !enterprise}<Button.Root type="button" class="icon-button" aria-label={$t('复制本机 MCP 配置')} title={$t('复制本机 MCP 配置')} onclick={()=>copyCredential({url:mcpUrl,target:'mcp-local'})}>{@html icon(copied==='mcp-local'?'check':'copy')}</Button.Root>{/if}</div>
   {#each status.lan_urls as url}
    {@const address = `${url}/mcp`}
    <div class="api-address"><span>{$t('局域网 MCP')}</span><code>{address}</code><Button.Root type="button" class="icon-button" aria-label={$t('复制局域网 MCP 配置')} title={$t('复制局域网 MCP 配置')} onclick={()=>copyCredential({url:address,target:address})}>{@html icon(copied===address?'check':'copy')}</Button.Root></div>
@@ -152,11 +153,11 @@
  <section class="settings-group">
   <div class="setting-row"><div><strong>{$t('开机自启')}</strong><p>{$t('登录系统后恢复已启用的远程服务。')}</p></div><Switch bind:checked={autostartEnabled} disabled={pending} label={$t('开机自启')} onCheckedChange={toggleAutostart}/></div>
  </section>{/if}
- <header class="settings-group-heading"><h3 id="api-keys-heading">API Key</h3><Button.Root type="button" class="outline" disabled={pending} onclick={()=>{creating=true;dialogError='';scopeMode='all';scopePaths=[];}}>{$t('创建 Key')}</Button.Root></header>
+ <header class="settings-group-heading"><h3 id="api-keys-heading">API Key</h3><Button.Root type="button" class="outline" disabled={pending} onclick={()=>{creating=true;dialogError='';scopeMode=enterprise?'folders':'all';scopePaths=[];keyLifetime='0';}}>{$t('创建 Key')}</Button.Root></header>
  <section class="settings-group" aria-labelledby="api-keys-heading">
   {#if keys.length}
    <table class="api-key-table"><thead><tr><th>{$t('名称')}</th><th>Key</th><th>{$t('创建时间')}</th><th><span class="sr-only">{$t('操作')}</span></th></tr></thead><tbody>
-    {#each keys as key}<tr><td>{key.name}<small class="api-scope-description" title={keyScope(key)}>{keyScope(key)}</small></td><td><div class="api-key-value"><code>{key.prefix}</code>{#if key.copyable}<Button.Root type="button" class="icon-button" aria-label={$t('复制 Key：{value0}',{value0:key.name})} onclick={()=>copyCredential({id:key.id})}>{@html icon(copied===key.id?'check':'copy')}</Button.Root>{/if}</div></td><td>{new Date(key.created_at).toLocaleDateString(interfaceLocales[$language].format)}</td><td><Button.Root type="button" class="api-revoke" disabled={pending} aria-label={$t('编辑 {value0} 的访问范围',{value0:key.name})} onclick={()=>editScope(key)}>{$t('编辑范围')}</Button.Root><Button.Root type="button" class="api-revoke" disabled={pending} onclick={()=>{revoking=key;dialogError='';}} aria-label={$t('撤销 {value0}',{value0:key.name})}>{$t('撤销 Key')}</Button.Root></td></tr>{/each}
+    {#each keys as key}<tr><td>{key.name}<small class="api-scope-description" title={keyScope(key)}>{keyScope(key)}</small>{#if enterprise}<small class="api-scope-description">{key.expires_at?$t('有效期至 {value0}',{value0:new Date(key.expires_at).toLocaleDateString(interfaceLocales[$language].format)}):$t('不设到期时间')}{#if key.expires_at&&key.expires_at<=Date.now()} · {$t('已过期')}{/if}</small><small class="api-scope-description">{key.last_used_at?$t('上次使用：{value0}',{value0:new Date(key.last_used_at).toLocaleString(interfaceLocales[$language].format)}):$t('尚未使用')}</small>{/if}</td><td><div class="api-key-value"><code>{key.prefix}</code>{#if key.copyable}<Button.Root type="button" class="icon-button" aria-label={$t('复制 Key：{value0}',{value0:key.name})} onclick={()=>copyCredential({id:key.id})}>{@html icon(copied===key.id?'check':'copy')}</Button.Root>{/if}</div></td><td>{new Date(key.created_at).toLocaleDateString(interfaceLocales[$language].format)}</td><td><Button.Root type="button" class="api-revoke" disabled={pending} aria-label={$t('编辑 {value0} 的访问范围',{value0:key.name})} onclick={()=>editScope(key)}>{$t('编辑范围')}</Button.Root><Button.Root type="button" class="api-revoke" disabled={pending} onclick={()=>{revoking=key;dialogError='';}} aria-label={$t('撤销 {value0}',{value0:key.name})}>{$t('撤销 Key')}</Button.Root></td></tr>{/each}
    </tbody></table>
   {:else}<p class="settings-help api-key-empty">{$t('没有有效 Key，请求将返回未授权（401）。')}</p>{/if}
  </section>
@@ -173,8 +174,8 @@
 {#if creating}<Modal label={$t('创建 Key')} onClose={closeCreate}>
  <div class="dialog-head"><h2>{$t('创建 Key')}</h2></div>
  <div class="dialog-body">
- {#if created}<code class="api-secret">{created.key}</code><Button.Root type="button" class="outline" onclick={()=>copy(created!.key,'key')}>{copied==='key'?$t('已复制'):$t('复制 Key')}</Button.Root>
- {:else}<label class="field-label">{$t('名称')}<Input data-autofocus aria-label={$t('Key 名称')} bind:value={keyName} maxlength={100} disabled={pending} onkeydown={e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();if(keyName.trim())void create();}}}/></label><ApiKeyScope bind:mode={scopeMode} bind:paths={scopePaths} disabled={pending}/>{/if}
+ {#if created}{#if enterprise}<p class="settings-help">{$t('Key 只在创建时显示一次，请妥善保存。')}</p>{/if}<code class="api-secret">{created.key}</code><Button.Root type="button" class="outline" onclick={()=>copy(created!.key,'key')}>{copied==='key'?$t('已复制'):$t('复制 Key')}</Button.Root>{#if enterprise}<Button.Root type="button" class="outline" onclick={()=>copy(JSON.stringify({mcpServers:{'super-sag':{type:'http',url:mcpUrl,headers:{Authorization:`Bearer ${created!.key}`}}}},null,2),'mcp-created')}>{$t(copied==='mcp-created'?'已复制':'复制 MCP 配置')}</Button.Root>{/if}
+ {:else}<label class="field-label">{$t('名称')}<Input data-autofocus aria-label={$t('Key 名称')} bind:value={keyName} maxlength={100} disabled={pending} onkeydown={e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();if(keyName.trim())void create();}}}/></label>{#if enterprise}<label class="field-label">{$t('有效期')}<Select label={$t('有效期')} bind:value={keyLifetime} items={[{value:'0',label:$t('不设到期时间')},{value:'30',label:$t('30 天')},{value:'90',label:$t('90 天')},{value:'365',label:$t('1 年')}]}/></label>{/if}<ApiKeyScope bind:mode={scopeMode} bind:paths={scopePaths} disabled={pending}/>{/if}
  {#if dialogError}<p class="form-error" role="alert">{$t(dialogError)}</p>{/if}
  </div>
  <div class="dialog-footer">{#if created}<Button.Root type="button" class="primary" disabled={pending} onclick={closeCreate}>{$t('完成')}</Button.Root>{:else}<Button.Root type="button" disabled={pending} onclick={closeCreate}>{$t('取消')}</Button.Root><Button.Root type="button" class="primary" disabled={pending||!keyName.trim()} onclick={create}>{$t('创建 Key')}</Button.Root>{/if}</div>

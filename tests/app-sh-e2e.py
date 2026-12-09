@@ -19,7 +19,7 @@ CLI = ROOT / "src-tauri/bin/development/sag"
 
 def run(env, *args, expect_success=True):
     result = subprocess.run(
-        [str(APP), *args], cwd=ROOT, env=env, text=True,
+        [str(APP), 'personal', *args], cwd=ROOT, env=env, text=True,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45,
     )
     if (result.returncode == 0) != expect_success:

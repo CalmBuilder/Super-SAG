@@ -1,6 +1,8 @@
 use sag_protocol as cli_protocol;
 mod install;
 mod api;
+mod enterprise;
+mod enterprise_session;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use sag_protocol::types::{ModelAuthMode, ModelConfig};
@@ -27,6 +29,8 @@ use std::{
 struct Args {
     #[command(subcommand)]
     command: Option<CliCommand>,
+    #[arg(skip)]
+    enterprise_data_dir: Option<PathBuf>,
     /// 要搜索的内容。
     query: Option<String>,
     /// 按行匹配正则表达式，不调用模型。
@@ -126,6 +130,8 @@ enum CliCommand {
     CancelShare { code: String },
     /// 管理 HTTP API 服务、Key 和自动启动。
     Api { #[command(subcommand)] action: api::ApiCommand },
+    /// 初始化、维护或启动独立企业知识库。
+    Enterprise(enterprise::Options),
     /// 启动本地 MCP 服务（默认或使用 --stdio 通过标准输入输出提供 search / folders / match 工具）。
     Mcp {
         /// 通过 stdio 传输运行 MCP 服务。
@@ -217,8 +223,15 @@ fn configured(response: Response) -> Result<ModelConfig> {
         _ => bail!("Super-SAG 核心返回了无效的配置响应"),
     }
 }
-fn configure(mut options: ConfigOptions, path: PathBuf, interrupt: Arc<Interrupt>, current:Option<ModelConfig>) -> Result<ModelConfig> {
-    let current=match current{Some(current)=>current,None=>configured(request(Command::Configure { enable: false, url: None, model: None, key: None, auth_mode: None }, path.clone(), 10, interrupt.clone(), false)?)?};
+fn configure_request(data: Option<&std::path::Path>, command: Command, path: PathBuf, interrupt: Arc<Interrupt>) -> Result<Response> {
+    if let Some(data) = data {
+        enterprise_request(data.to_path_buf(), command, path, 10, interrupt, false)
+    } else {
+        request(command, path, 10, interrupt, false)
+    }
+}
+fn configure(mut options: ConfigOptions, path: PathBuf, interrupt: Arc<Interrupt>, current:Option<ModelConfig>, enterprise_data:Option<&std::path::Path>) -> Result<ModelConfig> {
+    let current=match current{Some(current)=>current,None=>configured(configure_request(enterprise_data, Command::Configure { enable: false, url: None, model: None, key: None, auth_mode: None }, path.clone(), interrupt.clone())?)?};
     let auth_mode = options.auth.as_deref().map(|auth| if auth == "none" { ModelAuthMode::None } else { ModelAuthMode::Bearer });
     let requires_key = auth_mode.unwrap_or(current.auth_mode) == ModelAuthMode::Bearer;
     if !requires_key && (options.key.is_some() || options.key_stdin) { bail!("无需鉴权模式不能同时填写 API 密钥") }
@@ -267,7 +280,7 @@ fn configure(mut options: ConfigOptions, path: PathBuf, interrupt: Arc<Interrupt
     if !options.enable && options.auth.is_none() && options.url.is_none() && options.model.is_none() && options.key.is_none() {
         return Ok(current);
     }
-    let result = configured(request(Command::Configure { enable: options.enable, url: options.url, model: options.model, key: options.key, auth_mode }, path, 10, interrupt, false)?)?;
+    let result = configured(configure_request(enterprise_data, Command::Configure { enable: options.enable, url: options.url, model: options.model, key: options.key, auth_mode }, path, interrupt)?)?;
     eprintln!("配置已保存。");
     Ok(result)
 }
@@ -277,6 +290,12 @@ fn main() {
     }
     let matches = Args::command().get_matches();
     let mut args = Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    args.enterprise_data_dir = std::env::var_os("SAG_ENTERPRISE_DATA_DIR").map(PathBuf::from);
+    if args.enterprise_data_dir.is_some() && args.command.is_some()
+        && !matches!(args.command, Some(CliCommand::Enterprise(_) | CliCommand::Status | CliCommand::List { .. } | CliCommand::Check { .. } | CliCommand::Config(_) | CliCommand::Remove { .. } | CliCommand::Add { .. })) {
+        eprintln!("当前企业会话支持搜索、状态、列表、检查、配置和文件恢复与移除，其他命令尚未接入");
+        std::process::exit(1);
+    }
     if let Some(CliCommand::ShareHistory { json }) = &args.command {
         let result = (|| -> Result<()> {
             let records = sag_client::share::history()?;
@@ -320,6 +339,10 @@ fn main() {
     }
     if let Some(CliCommand::Api { action }) = &args.command {
         if let Err(error)=api::run(action) { eprintln!("{error:#}");std::process::exit(1); }
+        return;
+    }
+    if let Some(CliCommand::Enterprise(options)) = &args.command {
+        if let Err(error)=enterprise::run(options) { eprintln!("{error:#}");std::process::exit(1); }
         return;
     }
     if let Some(CliCommand::Mcp { stdio: _, data_dir }) = &args.command {
@@ -416,10 +439,10 @@ fn run(args: Args, interrupted: Arc<Interrupt>) -> Result<i32> {
     let explicit_patterns = !args.matching.patterns.is_empty() || !args.matching.pattern_files.is_empty();
     let fast_mode = args.fast || args.mode.as_deref() == Some("fast");
     if args.command.is_none() {
-        if !fast_mode && !args.extended_regexp && !args.fixed_strings && interactive() && !args.json {
+        if args.enterprise_data_dir.is_none() && !fast_mode && !args.extended_regexp && !args.fixed_strings && interactive() && !args.json {
             let current=configured(request(Command::Configure{enable:false,url:None,model:None,key:None,auth_mode:None},cwd.clone(),10,interrupted.clone(),false)?)?;
             if !current.is_configured() {
-            configure(ConfigOptions::default(), cwd.clone(), interrupted.clone(),Some(current))?;
+            configure(ConfigOptions::default(), cwd.clone(), interrupted.clone(),Some(current),None)?;
             if args.query.is_none() {
                 eprintln!("接下来运行 super-sag add 添加当前目录，再运行 super-sag \"搜索内容\"。");
                 return Ok(0);
@@ -463,14 +486,14 @@ fn run(args: Args, interrupted: Arc<Interrupt>) -> Result<i32> {
     let search_path = scopes[0].clone();
     let search_paths = if scopes.len() > 1 { scopes } else { vec![] };
     let (command, path, json, timeout) = match args.command {
-        Some(CliCommand::Install { .. } | CliCommand::Uninstall { .. } | CliCommand::Service{..} | CliCommand::Api{..} | CliCommand::Mcp{..} | CliCommand::Download{..} | CliCommand::Share{..} | CliCommand::ShareHistory{..} | CliCommand::CancelShare{..}) => unreachable!(),
+        Some(CliCommand::Install { .. } | CliCommand::Uninstall { .. } | CliCommand::Service{..} | CliCommand::Api{..} | CliCommand::Enterprise(..) | CliCommand::Mcp{..} | CliCommand::Download{..} | CliCommand::Share{..} | CliCommand::ShareHistory{..} | CliCommand::CancelShare{..}) => unreachable!(),
         Some(CliCommand::Status) => (Command::Status, cwd.clone(), false, 10),
         Some(CliCommand::List { json }) => (Command::List, cwd.clone(), json, 10),
         Some(CliCommand::Check { directory, json }) => (
             Command::Check, cwd.join(directory.unwrap_or_default()), json, 10,
         ),
         Some(CliCommand::Config(options)) => {
-            let config = configure(options, cwd, interrupted,None)?;
+            let config = configure(options, cwd, interrupted,None,args.enterprise_data_dir.as_deref())?;
             println!("{}", serde_json::to_string_pretty(&config)?);
             return Ok(0);
         }
@@ -520,7 +543,11 @@ fn run(args: Args, interrupted: Arc<Interrupt>) -> Result<i32> {
     let progress = !json && !args.matching.quiet && interactive()
         && matches!(&command, Command::Search { .. } | Command::Match(_));
     let waits_for_index = matches!(&command, Command::Add | Command::AddWithTypes { .. });
-    let response = match request(command, path, timeout, interrupted, progress) {
+    let response = match if let Some(data) = args.enterprise_data_dir {
+        enterprise_request(data, command, path, timeout, interrupted, progress)
+    } else {
+        request(command, path, timeout, interrupted, progress)
+    } {
         Ok(response) => response,
         // The service registers the folder before waiting, so a timeout still means
         // the folder is added and the scan continues in the background.
@@ -612,6 +639,37 @@ fn run(args: Args, interrupted: Arc<Interrupt>) -> Result<i32> {
     Ok(0)
 }
 
+fn enterprise_request(data: PathBuf, command: Command, path: PathBuf, timeout: u64,
+    interrupted: Arc<Interrupt>, progress: bool) -> Result<Response> {
+    if interrupted.cancelled.load(Ordering::SeqCst) { bail!("操作已取消") }
+    let cancel = tokio_util::sync::CancellationToken::new();
+    *interrupted.connection.lock().unwrap() = Some(cancel.clone());
+    let result = tokio::runtime::Runtime::new()?.block_on(async {
+        let pending = enterprise_session::execute(&data, path, command, timeout);
+        tokio::pin!(pending);
+        let frames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+        let started = Instant::now();
+        let mut timer = tokio::time::interval(Duration::from_millis(100));
+        let mut frame = 0;
+        let result = loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break Err(anyhow::anyhow!("操作已取消")),
+                result = &mut pending => break result,
+                _ = timer.tick(), if progress => {
+                    eprint!("\r{} {:.1}s", frames[frame % frames.len()], started.elapsed().as_secs_f32());
+                    std::io::stderr().flush()?;
+                    frame += 1;
+                }
+            }
+        };
+        if progress { eprint!("\r\x1b[2K"); std::io::stderr().flush()?; }
+        result
+    });
+    *interrupted.connection.lock().unwrap() = None;
+    result
+}
+
 fn relative_results(results: &mut [SearchResult], cwd: &std::path::Path) {
     for item in results {
         if let Some(relative) = pathdiff::diff_paths(&item.absolute_path, cwd) {
@@ -673,6 +731,7 @@ fn request(command: Command, path: PathBuf, timeout: u64, interrupted: Arc<Inter
     let result=tokio::runtime::Runtime::new()?.block_on(async {
         let pending = async {
         let data=data_dir()?;
+        sag_core::enterprise::require_personal(&data)?;
         let client=if matches!(&command,Command::Status) {
             match sag_client::Client::connect(&data).await? {
                 Some(client)=>client,
@@ -730,6 +789,7 @@ fn run_service(action:&ServiceCommand)->Result<()> {
         }
         _=>data_dir()?
     };
+    sag_core::enterprise::require_personal(&data)?;
     if matches!(action,ServiceCommand::Serve{..}) {
         let stop=tokio_util::sync::CancellationToken::new();
         let signal=stop.clone();

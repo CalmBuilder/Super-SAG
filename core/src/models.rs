@@ -537,6 +537,24 @@ fn model_capability(config: &ModelConfig) -> Option<&'static ModelCapability> {
             && entry.hosts.iter().any(|known| known == host)
     })
 }
+
+/// Describe only the selectable reasoning levels, without exposing the
+/// provider endpoint to a caller who may not manage tenant configuration.
+pub(crate) fn reasoning_levels(config: &ModelConfig) -> Vec<crate::types::ReasoningEffort> {
+    use crate::types::ReasoningEffort::{High, Low, Max, Medium, None};
+    if responses::enabled(config) {
+        let name = config.model.to_ascii_lowercase();
+        let excludes_none = ["gpt-6-astra", "gpt-6.1-sol"].iter()
+            .any(|prefix| name == *prefix || name.strip_prefix(prefix).is_some_and(|suffix| suffix.starts_with('-')));
+        let mut levels = vec![Low, Medium, High, Max];
+        if !excludes_none { levels.insert(0, None); }
+        return levels;
+    }
+    model_capability(config)
+        .map(|entry| entry.levels.iter().map(|level| level.value).collect())
+        .unwrap_or_default()
+}
+
 pub(crate) fn payload(config: &ModelConfig, messages: Vec<Value>, stream: bool) -> Result<Value> {
     let mut p = json!({"model":config.model,"messages":messages,"stream":stream});
     if stream {
@@ -1458,6 +1476,25 @@ mod tests {
             .unwrap()
             .get("reasoning_effort")
             .is_none());
+    }
+    #[test]
+    fn reasoning_capability_levels_match_the_existing_provider_contract() {
+        use crate::types::ReasoningEffort::{High, Low, Max, Medium, None};
+        let mut config = ModelConfig::default();
+        assert_eq!(reasoning_levels(&config), vec![None, Low, Medium, High, Max]);
+        config.model = "deepseek-flash".into();
+        assert_eq!(reasoning_levels(&config), vec![None, Low, High, Max]);
+        config.url = "https://unregistered.example/v1".into();
+        assert!(reasoning_levels(&config).is_empty());
+        config.url = "https://unregistered.example/v1/responses?fixture=1".into();
+        config.model = "gpt-6-astra".into();
+        assert_eq!(reasoning_levels(&config), vec![Low, Medium, High, Max]);
+        config.model = "gpt-6-astra-other".into();
+        assert_eq!(reasoning_levels(&config), vec![Low, Medium, High, Max]);
+        config.model = "another-model".into();
+        assert_eq!(reasoning_levels(&config), vec![None, Low, Medium, High, Max]);
+        config.url.clear();
+        assert!(reasoning_levels(&config).is_empty());
     }
     #[test]
     fn payload_contract() {

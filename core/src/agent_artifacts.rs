@@ -13,14 +13,84 @@ use std::{
     fs,
     io::{self, Read},
     path::{Component, Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, UNIX_EPOCH},
 };
 use walkdir::WalkDir;
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 #[derive(Default)]
 pub(crate) struct Jobs {
     pub(crate) scan: Mutex<BTreeMap<Agent, Scan>>,
+    pub(crate) enterprise_scan: Mutex<HashMap<String, Scan>>,
+    access: Arc<RwLock<()>>,
+    active: Mutex<HashSet<String>>,
+    recovered: Mutex<HashSet<String>>,
+}
+
+impl Jobs {
+    pub(crate) fn access(&self) -> Result<OwnedRwLockReadGuard<()>> {
+        self.access.clone().try_read_owned().context("正在清除本地数据")
+    }
+
+    pub(crate) fn exclusive(&self) -> Result<OwnedRwLockWriteGuard<()>> {
+        self.access.clone().try_write_owned().context("请先停止正在导入的 Agent 产物")
+    }
+
+    pub(crate) async fn wait(&self) {
+        let _guard = self.access.write().await;
+    }
+}
+
+pub(crate) struct EnterpriseJob {
+    service: Arc<Service>,
+    key: String,
+    _access: OwnedRwLockReadGuard<()>,
+}
+
+impl EnterpriseJob {
+    pub(crate) fn start(service: Arc<Service>, key: String) -> Result<Self> {
+        let access = service.agent_artifacts.access()?;
+        {
+            let mut active = service.agent_artifacts.active.lock().unwrap();
+            ensure!(active.insert(key.clone()), "此 Agent 产物正在导入");
+        }
+        Ok(Self {service, key, _access:access})
+    }
+}
+
+impl Drop for EnterpriseJob {
+    fn drop(&mut self) {
+        self.service.agent_artifacts.active.lock().unwrap().remove(&self.key);
+    }
+}
+
+/// Paths already authorized against a particular enterprise member and ACL
+/// revision. The ordinary personal scanner does not use this filter.
+#[derive(Clone, Default)]
+pub(crate) struct EnterpriseAccess {
+    pub(crate) folders: HashSet<PathBuf>,
+    pub(crate) files: HashSet<PathBuf>,
+    pub(crate) namespace: String,
+}
+
+impl EnterpriseAccess {
+    fn permits_entry(&self, entry: &walkdir::DirEntry) -> bool {
+        if entry.file_type().is_dir() {
+            self.folders.contains(entry.path())
+        } else if entry.file_type().is_file() {
+            self.files.contains(entry.path())
+        } else {
+            false
+        }
+    }
+
+    fn permits_bundle(&self, path: &Path) -> Result<bool> {
+        for entry in bundle_entries(path) {
+            if !self.permits_entry(&entry?) { return Ok(false); }
+        }
+        Ok(true)
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -61,16 +131,16 @@ struct Detection {
     directories: Vec<PathBuf>,
 }
 
-#[derive(Serialize)]
-struct Candidate {
-    id: String,
-    agent: Agent,
-    path: PathBuf,
+#[derive(Clone, Serialize)]
+pub(crate) struct Candidate {
+    pub(crate) id: String,
+    pub(crate) agent: Agent,
+    pub(crate) path: PathBuf,
     name: String,
     format: Format,
-    bundle: bool,
+    pub(crate) bundle: bool,
     #[serde(skip)]
-    relative: PathBuf,
+    pub(crate) relative: PathBuf,
     #[serde(skip)]
     stamp: String,
 }
@@ -78,14 +148,14 @@ struct Candidate {
 pub(crate) struct Scan {
     token: String,
     options: Options,
-    candidates: Vec<Candidate>,
+    pub(crate) candidates: Vec<Candidate>,
     report: Report,
     finished: Instant,
     web: bool,
 }
 
 impl Scan {
-    fn page(&self, page: usize) -> serde_json::Value {
+    pub(crate) fn page(&self, page: usize) -> serde_json::Value {
         const PAGE_SIZE: usize = 50;
         let total = self.candidates.len();
         let page = page.min(total.saturating_sub(1) / PAGE_SIZE);
@@ -321,7 +391,7 @@ fn format(path: &Path) -> Option<Format> {
     )
 }
 
-fn delivery_entry(entry: &walkdir::DirEntry) -> bool {
+pub(crate) fn delivery_entry(entry: &walkdir::DirEntry) -> bool {
     if entry.depth() == 0 {
         return true;
     }
@@ -460,6 +530,7 @@ fn collect_source(
     found: &mut Vec<Candidate>,
     report: &mut Report,
     stop: &tokio_util::sync::CancellationToken,
+    allowed: Option<&EnterpriseAccess>,
 ) -> Result<()> {
     let available = directory(root)?;
     ensure!(available == root, "交付目录已变化，请重新选择");
@@ -474,7 +545,14 @@ fn collect_source(
         } else {
             path.strip_prefix(&root)?.to_path_buf()
         };
-        let item = candidate(source.agent, path, relative, format, bundle)?;
+        let mut item = candidate(source.agent, path, relative, format, bundle)?;
+        if let Some(access) = allowed {
+            let mut hash = Sha256::new();
+            hash.update(access.namespace.as_bytes());
+            hash.update([0]);
+            hash.update(item.id.as_bytes());
+            item.id = format!("{:x}",hash.finalize());
+        }
         if old
             .get(&item.id)
             .is_none_or(|record| record.stamp != item.stamp)
@@ -502,7 +580,9 @@ fn collect_source(
     } else {
         walk
     };
-    let mut walk = walk.into_iter().filter_entry(delivery_entry);
+    let mut walk = walk.into_iter().filter_entry(|entry| {
+        delivery_entry(entry) && allowed.is_none_or(|access| access.permits_entry(entry))
+    });
     while let Some(entry) = walk.next() {
         ensure!(!stop.is_cancelled(), "已停止");
         let entry = match entry {
@@ -519,6 +599,9 @@ fn collect_source(
                 .any(|name| fs::symlink_metadata(path.join(name)).is_ok_and(|meta| meta.is_file()));
         let format = if bundle {
             walk.skip_current_dir();
+            if allowed.is_some_and(|access| !access.permits_bundle(path).unwrap_or(false)) {
+                continue;
+            }
             if !formats.contains(&Format::Html) {
                 continue;
             }
@@ -538,7 +621,12 @@ fn collect_source(
     Ok(())
 }
 
-fn scan(service: &Service, mut options: Options, detected: &Detection, web: bool) -> Result<Scan> {
+fn scan(service: &Service, options: Options, detected: &Detection, web: bool) -> Result<Scan> {
+    scan_with_access(service, options, detected, web, None, &service.stop)
+}
+
+fn scan_with_access(service: &Service, mut options: Options, detected: &Detection, web: bool,
+    allowed: Option<&EnterpriseAccess>, stop: &tokio_util::sync::CancellationToken) -> Result<Scan> {
     if web {
         let (default, _) = locations(service, detected.agent, true)?;
         web_paths(&service.store, &mut options, &default)?;
@@ -562,7 +650,7 @@ fn scan(service: &Service, mut options: Options, detected: &Detection, web: bool
             report.failed(Path::new(&issue.path), &anyhow::anyhow!(issue.error));
         }
         for path in paths {
-            ensure!(!service.stop.is_cancelled(), "已停止");
+            ensure!(!stop.is_cancelled(), "已停止");
             let result = (|| -> Result<()> {
                 match fs::symlink_metadata(&path) {
                     Ok(meta) if meta.is_file() => {}
@@ -612,11 +700,12 @@ fn scan(service: &Service, mut options: Options, detected: &Detection, web: bool
                 &old,
                 &mut candidates,
                 &mut report,
-                &service.stop,
+                stop,
+                allowed,
             ) {
                 report.failed(root, &error);
             }
-            ensure!(!service.stop.is_cancelled(), "已停止");
+            ensure!(!stop.is_cancelled(), "已停止");
         }
     }
     if web {
@@ -807,6 +896,7 @@ fn copy_item(
     item: &Candidate,
     before: Option<&Previous>,
     web: bool,
+    stop: &tokio_util::sync::CancellationToken,
 ) -> Result<Previous> {
     use std::io::Write;
     if web {
@@ -814,7 +904,6 @@ fn copy_item(
         ensure!(!web_excluded(&service.store, &item.path, item.bundle)?, "此路径已从知识库移除，请先重新添加");
     }
     check_current(item)?;
-    let stop = &service.stop;
     let source_digest = digest(&item.path, item.bundle, stop)?;
     let archive = before.and_then(|item| item.path.clone());
     let archive_digest = before.and_then(|item| item.archive_digest.clone());
@@ -916,6 +1005,141 @@ fn copy_item(
     })
 }
 
+pub(crate) struct PreparedArtifact {
+    id: String,
+    entry: Previous,
+    pub(crate) path: Option<PathBuf>,
+}
+
+pub(crate) fn staging_enterprise(service: &Service, id: &str) -> Result<PathBuf> {
+    ensure!(service.store.is_enterprise(), "企业产物导入需要企业知识库");
+    uuid::Uuid::parse_str(id).context("产物任务标识无效")?;
+    let parent = service.data_dir.join(".artifact-staging");
+    match fs::create_dir(&parent) {
+        Ok(()) => {
+            #[cfg(unix)] {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&parent, fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {},
+        Err(error) => return Err(error.into()),
+    }
+    ensure!(fs::symlink_metadata(&parent)?.is_dir() && parent.canonicalize()? == parent,
+        "产物暂存目录不可用");
+    let path = parent.join(id);
+    let mut recovered = service.agent_artifacts.recovered.lock().unwrap();
+    if !recovered.contains(id) {
+        let mut db = service.store.connection();
+        let tx = db.transaction()?;
+        let records = {
+            let mut query = tx.prepare("SELECT id,path FROM agent_artifact_items WHERE path IS NOT NULL")?;
+            let rows = query.query_map([], |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut retained = Vec::new();
+        for (record, value) in records {
+            let value = PathBuf::from(value);
+            if !value.starts_with(&path) { continue; }
+            match fs::symlink_metadata(&value) {
+                Ok(meta) if (meta.is_file() || meta.is_dir()) && value.canonicalize()? == value => retained.push(value),
+                Ok(_) => bail!("产物暂存路径不可用"),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    tx.execute("DELETE FROM agent_artifact_items WHERE id=?", [record])?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        tx.commit()?;
+        drop(db);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                ensure!(meta.is_dir() && path.canonicalize()? == path, "产物暂存目录不可用");
+                for entry in WalkDir::new(&path).min_depth(1).contents_first(true).follow_links(false) {
+                    let entry = entry?;
+                    let child = entry.path();
+                    if retained.iter().any(|keep| child.starts_with(keep) || keep.starts_with(child)) { continue; }
+                    if entry.file_type().is_dir() {fs::remove_dir(child)?;} else {fs::remove_file(child)?;}
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error.into()),
+        }
+        recovered.insert(id.into());
+    }
+    Ok(path)
+}
+
+pub(crate) fn previous_path_enterprise(service: &Service, item: &Candidate) -> Result<Option<PathBuf>> {
+    ensure!(service.store.is_enterprise(), "企业产物导入需要企业知识库");
+    Ok(previous(&service.store)?.get(&item.id).and_then(|entry|entry.path.clone()))
+}
+
+pub(crate) fn scan_enterprise(service: &Service, options: Options, allowed: &EnterpriseAccess,
+    stop: &tokio_util::sync::CancellationToken) -> Result<serde_json::Value> {
+    let scan = plan_enterprise(service, options, allowed, stop)?;
+    let result = scan.page(0);
+    let mut pending = service.agent_artifacts.enterprise_scan.lock().unwrap();
+    pending.retain(|_, scan| scan.finished.elapsed() < Duration::from_secs(900));
+    ensure!(pending.len() < 128, "产物扫描任务过多，请稍后重试");
+    pending.insert(scan.token.clone(), scan);
+    Ok(result)
+}
+
+pub(crate) fn plan_enterprise(service: &Service, options: Options, allowed: &EnterpriseAccess,
+    stop: &tokio_util::sync::CancellationToken) -> Result<Scan> {
+    ensure!(service.store.is_enterprise(), "企业产物导入需要企业知识库");
+    let [source] = options.sources.as_slice() else { bail!("请选择一个产物来源"); };
+    let agent = source.agent;
+    let (_, detected) = locations(service, agent, true)?;
+    scan_with_access(service, options, &detected, true, Some(allowed), stop)
+}
+
+pub(crate) fn page_enterprise(service: &Service, token: &str, page: usize) -> Result<serde_json::Value> {
+    ensure!(service.store.is_enterprise(), "企业产物导入需要企业知识库");
+    let pending = service.agent_artifacts.enterprise_scan.lock().unwrap();
+    let scan = pending.get(token).filter(|scan| scan.web && scan.finished.elapsed() < Duration::from_secs(900))
+        .context("扫描结果已变化，请重新扫描")?;
+    let (default, _) = locations(service, scan.options.sources[0].agent, true)?;
+    check_web_scan(service, scan, &default)?;
+    Ok(scan.page(page))
+}
+
+pub(crate) fn take_enterprise(service: &Service, token: &str) -> Result<Scan> {
+    ensure!(service.store.is_enterprise(), "企业产物导入需要企业知识库");
+    let mut pending = service.agent_artifacts.enterprise_scan.lock().unwrap();
+    pending.remove(token).filter(|scan| scan.web && scan.finished.elapsed() < Duration::from_secs(900))
+        .context("扫描结果已变化，请重新扫描")
+}
+
+pub(crate) fn prepare_enterprise(service: &Service, item: &Candidate, staging: &Path,
+    cancel: &tokio_util::sync::CancellationToken) -> Result<PreparedArtifact> {
+    ensure!(service.store.is_enterprise(), "企业产物导入需要企业知识库");
+    let previous = previous(&service.store)?;
+    let entry = copy_item(service, staging, item, previous.get(&item.id), true, cancel)?;
+    Ok(PreparedArtifact {id:item.id.clone(),path:entry.path.clone(),entry})
+}
+
+pub(crate) fn commit_enterprise(service: &Service, prepared: PreparedArtifact) -> Result<()> {
+    ensure!(service.store.is_enterprise(), "企业产物导入需要企业知识库");
+    record(&service.store.connection(), &prepared.id, &prepared.entry)
+}
+
+pub(crate) fn exclude_enterprise(service: &Service, item: &Candidate,
+    cancel: &tokio_util::sync::CancellationToken) -> Result<()> {
+    ensure!(service.store.is_enterprise(), "企业产物导入需要企业知识库");
+    let previous = previous(&service.store)?;
+    let before = previous.get(&item.id);
+    check_current(item)?;
+    let source_hash = digest(&item.path, item.bundle, cancel)?;
+    check_current(item)?;
+    record(&service.store.connection(), &item.id, &Previous {
+        stamp:item.stamp.clone(),digest:Some(source_hash),path:before.and_then(|item|item.path.clone()),
+        archive_digest:before.and_then(|item|item.archive_digest.clone()),
+    })
+}
+
 fn queue_index(
     service: &Service,
     destination: &Path,
@@ -962,7 +1186,7 @@ fn run(
             break;
         }
         let before = old.get(&item.id);
-        match copy_item(service, &scan.options.destination, item, before, scan.web) {
+        match copy_item(service, &scan.options.destination, item, before, scan.web, &service.stop) {
             Ok(entry) => {
                 if before.and_then(|item| item.digest.as_ref()) != entry.digest.as_ref() {
                     paths.extend(entry.path.iter().cloned());

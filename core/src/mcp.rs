@@ -1,7 +1,7 @@
 use crate::{sag_mcp::SagTools, types::{McpCredentials, McpServer, McpToolInfo, ModelProxy}};
 use anyhow::{bail, Context, Result};
 use rmcp::{
-    model::CallToolRequestParams,
+    model::{CallToolRequestParams, CallToolResult, ContentBlock, Tool},
     service::RunningService,
     transport::{
         streamable_http_client::StreamableHttpClientTransportConfig, StreamableHttpClientTransport,
@@ -31,6 +31,7 @@ pub struct McpSession {
     routes: HashMap<String, ExternalTool>,
     timeout: u64,
     builtin: Option<RunningService<RoleServer, SagTools>>,
+    tenant_tools: Option<crate::enterprise::tools::TenantTools>,
 }
 pub fn validate(server: &McpServer) -> Result<()> {
     if server.id.is_empty() || server.name.trim().is_empty() {
@@ -121,6 +122,7 @@ impl McpSession {
             routes: HashMap::new(),
             timeout,
             builtin: None,
+            tenant_tools: None,
         };
         for (server, secrets) in servers {
             let allowed = selections.get(&server.id);
@@ -163,13 +165,29 @@ impl McpSession {
         self.builtin = Some(server.context("无法启动内置 SAG MCP")?);
         let client = client.context("无法连接内置 SAG MCP")?;
         let client_index = self.clients.len();
-        for tool in client.list_all_tools().await? {
+        self.register_sag(client_index, client.list_all_tools().await?);
+        self.clients.push(client);
+        Ok(())
+    }
+    pub(crate) fn attach_tenant_tools(&mut self, tools: crate::enterprise::tools::TenantTools) {
+        let definitions = crate::sag_mcp::definitions().into_iter()
+            .filter(|tool| tools.tools.enabled.iter().any(|name| name == tool.name.as_ref()))
+            .map(|mut tool| {
+                let schema = std::sync::Arc::make_mut(&mut tool.input_schema);
+                if let Some(path) = schema.get_mut("properties").and_then(|properties| properties.get_mut("path")) {
+                    path["description"] = json!("直接使用 list、grep 或 search 返回的 path 值。该值为文件 ID，原样传入。有需要时省略以搜索当前可用资料。");
+                }
+                tool
+            });
+        self.register_sag(self.clients.len(), definitions);
+        self.tenant_tools = Some(tools);
+    }
+    fn register_sag(&mut self, client_index: usize, tools: impl IntoIterator<Item = Tool>) {
+        for tool in tools {
             let name = format!("sag2_{}", tool.name);
             self.definitions.push(json!({"type":"function","function":{"name":name,"description":tool.description,"parameters":tool.input_schema}}));
             self.routes.insert(name, ExternalTool { server_name:"SAG".into(), name:tool.name.into(), require_confirmation:false, builtin:true, client_index });
         }
-        self.clients.push(client);
-        Ok(())
     }
     pub fn tool(&self, name: &str) -> Option<&ExternalTool> {
         self.routes.get(name)
@@ -184,6 +202,24 @@ impl McpSession {
             .routes
             .get(name)
             .context("模型请求了未绑定的 MCP 工具")?;
+        if let Some(scoped) = self.tenant_tools.as_ref().filter(|_| tool.builtin) {
+            let result = tokio::select! {
+                _ = cancel.cancelled() => bail!("已停止"),
+                result = tokio::time::timeout(Duration::from_secs(self.timeout), scoped.call(&tool.name, arguments)) => result.context("MCP 工具调用超时")?,
+            };
+            let output = match result {
+                Ok(value) => CallToolResult::structured(serde_json::to_value(value)?),
+                Err(error) => {
+                    let message = if error.is::<crate::models::DecisionRequestError>() {
+                        "检索评分服务不可用。可继续尝试 list、read 或 grep。"
+                    } else {
+                        "当前范围内无法完成本次工具调用。请检查工具参数或尝试其他工具。"
+                    };
+                    CallToolResult::error(vec![ContentBlock::text(message)])
+                }
+            };
+            return Ok(serde_json::to_value(output)?);
+        }
         let arguments = arguments
             .as_object()
             .context("MCP 工具参数必须是 JSON 对象")?

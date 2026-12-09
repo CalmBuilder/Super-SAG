@@ -8,6 +8,7 @@
  import {icon} from '../lib/icons';
  import {t} from '../lib/i18n';
  import {web} from '../lib/web-connection';
+ import {enterprise} from '../lib/enterprise-connection';
  import type {ArtifactSource,Root} from '../lib/types';
 
  export let agent:ArtifactSource;
@@ -23,18 +24,18 @@
  type Options={sources:Source[]; formats:Format[]; destination:string};
  type Item={id:string; path:string; name:string};
  type Report={changed:number; failed:number; errors:string[]};
- type Overview={running:boolean; options:Options; detected:{directories:string[]}[]; default_destination:string; report:Report};
+ type Overview={running:boolean; options:Options; detected:{directories:string[]}[]; default_destination:string; report:Report; _enterprise_disabled?:boolean};
  type Catalog={scan:string; total:number; page:number; page_size:number; candidates:Item[]; report:Report};
 
  let options:Options|null=null, paths:string[]=[], catalog:Catalog|null=null, report:Report|null=null;
- let webRoots:Root[]=[], defaultDestination='';
+ let webRoots:Root[]=[], writableRoots:Root[]=[], defaultDestination='', authorizationDisabled=false;
  let busy=true, running=false, initialError='', error='', excludeAll=false, exceptions=new Set<string>();
  $: chosen=catalog?(excludeAll?exceptions.size:catalog.total-exceptions.size):0;
  $: title=$t('导入 {value0} 产物',{value0:name});
  $: fromChat=agent==='claude-code'&&!web;
  $: customDirectory=options?.sources[0].directory;
  $: hasDirectory=!!customDirectory||!!paths.length;
- $: canScan=!!options?.formats.length&&(fromChat||hasDirectory);
+ $: canScan=!!options?.formats.length&&(fromChat||hasDirectory)&&(!enterprise||!!options.destination);
 
  function setSelected(id:string,selected:boolean){
   const next=new Set(exceptions);
@@ -49,7 +50,7 @@
   excludeAll=false;
   exceptions=new Set();
   error='';
-  if(!next.formats.length||(!fromChat&&!next.sources[0].directory&&!paths.length))return;
+  if(!next.formats.length||(!fromChat&&!next.sources[0].directory&&!paths.length)||(enterprise&&!next.destination))return;
   busy=true;
   try{catalog=await api<Catalog>('agent_artifacts',{action:{type:'scan',options:next}})}
   catch(e){error=String(e)}
@@ -59,13 +60,16 @@
   busy=true;
   initialError='';
   try{
-   const [state,roots]=await Promise.all([
+   const [state,roots,writable]=await Promise.all([
     api<Overview>('agent_artifacts',{action:{type:'status',agent}}),
-    web?api<Root[]>('list_roots'):[],
+    web?api<Root[]>(enterprise?'enterprise_artifact_sources':'list_roots'):[],
+    enterprise?api<Root[]>('enterprise_online_destinations'):[],
    ]);
    webRoots=roots;
+   writableRoots=enterprise?writable:roots;
    defaultDestination=state.default_destination;
    running=state.running;
+   authorizationDisabled=!!state._enterprise_disabled;
    paths=state.detected[0].directories;
    report=state.report;
    const source=state.options.sources[0];
@@ -107,6 +111,7 @@
   error='';
   try{
    report=await api<Report>('agent_artifacts',{action:{type:'start',scan:catalog.scan,exclude_all:excludeAll,exceptions:[...exceptions],auto_sync:autoSync}});
+   authorizationDisabled=false;
    catalog=null;
   }catch(e){error=String(e);catalog=null;return false}
   finally{busy=false}
@@ -179,6 +184,7 @@
     <span>{$t('自动同步')}</span>
     <Switch bind:checked={running} label={$t('自动同步')} disabled={busy||(!running&&!canScan)} onCheckedChange={changeSync}/>
    </div>
+   {#if authorizationDisabled}<p class="artifact-status">{$t('数据源授权已停止，请在配置中重新授权。')}</p>{/if}
    </aside>
    <section class="artifact-history" aria-label={$t('已有产物')}>
     <div class="artifact-list-head">
@@ -242,8 +248,8 @@
    {@html icon('folder')}
    {#if web}
     <select class="artifact-folder-select" aria-label={$t('保存位置')} value={options.destination} disabled={busy} onchange={event=>options&&read({...options,destination:event.currentTarget.value})}>
-     <option value={defaultDestination}>{defaultDestination}</option>
-     {#each webRoots.filter(root=>root.path!==defaultDestination) as root (root.path)}<option value={root.path}>{root.path}</option>{/each}
+     <option value={defaultDestination}>{enterprise?$t('请选择有写入权限的文件夹'):defaultDestination}</option>
+     {#each writableRoots.filter(root=>root.path!==defaultDestination) as root (root.path)}<option value={root.path}>{root.path}</option>{/each}
     </select>
    {:else}
     <strong title={options.destination}>{options.destination}</strong>

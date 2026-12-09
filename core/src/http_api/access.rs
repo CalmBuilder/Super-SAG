@@ -5,7 +5,8 @@ use hyper::StatusCode;
 use sag_protocol::ApiScope;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{collections::HashSet, path::Path, sync::Arc};
+use crate::enterprise::{control::{Control, Scope}, library::{SearchAccess, SourceRevision}};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -15,6 +16,59 @@ pub(super) enum KeyScope {
     Folders {
         directories: Vec<DirectoryGrant>,
     },
+    #[serde(skip)]
+    Enterprise { state: Arc<EnterpriseAccess> },
+}
+
+pub(super) struct EnterpriseAccess {
+    control: Arc<Control>,
+    caller: Scope,
+    access: SearchAccess,
+    cli: Option<(Arc<crate::cli_service::CliService>, u64)>,
+}
+
+impl EnterpriseAccess {
+    fn cli_current(&self) -> bool {
+        self.cli.as_ref().is_none_or(|(cli, version)| {
+            cli.access_version() == *version && cli.access().enabled && cli.access_version() == *version
+        })
+    }
+
+    fn current(&self) -> std::result::Result<(), ApiError> {
+        if !self.cli_current() { return Err(ApiError::unauthorized()); }
+        self.control.read_scoped(&self.caller, |_,_| Ok(())).map_err(|_| ApiError::unauthorized())?;
+        if !self.cli_current() { return Err(ApiError::unauthorized()); }
+        Ok(())
+    }
+
+    fn roots(&self) -> Vec<String> {
+        let mut paths = self.access.folders.keys().cloned().collect::<Vec<_>>();
+        paths.sort();
+        let mut roots: Vec<String> = Vec::new();
+        for path in paths {
+            if !roots.iter().any(|root| Path::new(&path).starts_with(root)) { roots.push(path); }
+        }
+        roots
+    }
+
+    fn check(&self, path: &Path) -> std::result::Result<(), ApiError> {
+        self.current()?;
+        let value = crate::store::path_text(path).map_err(|_| forbidden())?;
+        if self.access.folders.contains_key(&value) {
+            return if path.canonicalize().ok().as_deref() == Some(path) { Ok(()) } else { Err(forbidden()) };
+        }
+        let original = self.access.documents.get(&value).map(String::as_str).unwrap_or(&value);
+        let file = self.access.files.get(original).ok_or_else(forbidden)?;
+        if file.path.canonicalize().ok().as_ref() != Some(&file.path)
+            || !crate::docling::fingerprint(&file.path).is_ok_and(|hash| hash == file.sha256) {
+            return Err(forbidden());
+        }
+        if value != original {
+            let hash = self.access.document_hashes.get(&file.id).ok_or_else(forbidden)?;
+            if !crate::docling::fingerprint(path).is_ok_and(|actual| &actual == hash) { return Err(forbidden()); }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -39,6 +93,42 @@ fn forbidden() -> ApiError {
 }
 
 impl KeyScope {
+    pub(super) fn enterprise(control: Arc<Control>, caller: Scope, access: SearchAccess) -> Self {
+        Self::Enterprise { state: Arc::new(EnterpriseAccess { control, caller, access, cli:None }) }
+    }
+
+    pub(super) fn enterprise_cli(control: Arc<Control>, caller: Scope, access: SearchAccess,
+        cli: Arc<crate::cli_service::CliService>) -> std::result::Result<Self, ApiError> {
+        let version = cli.access_version();
+        let result = Self::Enterprise { state: Arc::new(EnterpriseAccess { control, caller, access, cli:Some((cli, version)) }) };
+        if !result.cli_current() { return Err(ApiError::unauthorized()); }
+        Ok(result)
+    }
+
+    pub(super) fn cli_current(&self) -> bool {
+        match self { Self::Enterprise { state } => state.cli_current(), _ => true }
+    }
+
+    /// Check the exact candidates again immediately before model scoring.
+    pub(super) fn check_candidates(
+        &self,
+        candidates: &[crate::types::Candidate],
+        evidence: &[crate::types::Candidate],
+        selected: &HashSet<String>,
+    ) -> std::result::Result<(), ApiError> {
+        let Self::Enterprise { state } = self else { return Ok(()) };
+        state.current()?;
+        for candidate in candidates.iter().chain(evidence) {
+            if !selected.contains(&candidate.path) { return Err(forbidden()); }
+            let original = state.access.documents.get(&candidate.path).ok_or_else(forbidden)?;
+            if candidate.source_path.as_ref().is_some_and(|source| source != original) { return Err(forbidden()); }
+            let file = state.access.files.get(original).ok_or_else(forbidden)?;
+            if state.access.document_hashes.get(&file.id) != Some(&candidate.hash) { return Err(forbidden()); }
+            state.check(Path::new(&candidate.path))?;
+        }
+        state.current()
+    }
+
     pub(super) fn relocate(&mut self, relocate: &impl Fn(&Path) -> Option<std::path::PathBuf>) -> Result<()> {
         if let Self::Folders { directories } = self {
             for grant in directories {
@@ -86,6 +176,7 @@ impl KeyScope {
             Self::Folders { directories } => ApiScope::Folders {
                 paths: directories.iter().map(|grant| grant.path.clone()).collect(),
             },
+            Self::Enterprise { state } => ApiScope::Folders { paths: state.roots() },
         }
     }
 
@@ -94,6 +185,10 @@ impl KeyScope {
         &self,
         store: &Store,
     ) -> std::result::Result<Option<Vec<String>>, ApiError> {
+        if let Self::Enterprise { state } = self {
+            state.current()?;
+            return Ok(Some(state.roots()));
+        }
         let Self::Folders { directories } = self else {
             return Ok(None);
         };
@@ -119,6 +214,20 @@ impl KeyScope {
         store: &Store,
         requested: &[String],
     ) -> std::result::Result<Vec<String>, ApiError> {
+        if let Self::Enterprise { state } = self {
+            state.current()?;
+            let mut paths = if requested.is_empty() { state.roots() } else { requested.to_vec() };
+            for path in &paths {
+                if !state.access.folders.contains_key(path) { return Err(forbidden()); }
+                state.check(Path::new(path))?;
+            }
+            paths.sort();paths.dedup();
+            let mut selected: Vec<String> = Vec::new();
+            for path in paths {
+                if !selected.iter().any(|root|Path::new(&path).starts_with(root)) { selected.push(path); }
+            }
+            return Ok(selected);
+        }
         let Some(granted) = self.validate(store)? else {
             return scopes(store, requested);
         };
@@ -173,6 +282,26 @@ impl KeyScope {
         requested: &[String],
         exclude: &[String],
     ) -> std::result::Result<(Vec<String>, bool), ApiError> {
+        if let Self::Enterprise { state } = self {
+            let selected = self.resolve(store, requested)?;
+            if selected.is_empty() { return Ok((Vec::new(),true)); }
+            let excluded = if exclude.is_empty() { None } else {
+                Some(store.search_scopes_excluding_each(&selected,exclude).map_err(ApiError::bad)?.into_iter().collect::<HashSet<_>>())
+            };
+            let mut files = Vec::new();
+            for (document,original) in &state.access.documents {
+                if !selected.iter().any(|folder|Path::new(original).starts_with(folder))
+                    || excluded.as_ref().is_some_and(|allowed|!allowed.contains(document)) { continue; }
+                let file = state.access.files.get(original).ok_or_else(unavailable)?;
+                let hash = state.access.document_hashes.get(&file.id).ok_or_else(unavailable)?;
+                let source = SourceRevision {file_id:file.id.clone(),revision:file.revision,sha256:file.sha256.clone(),indexed_sha256:hash.clone()};
+                if !state.access.has_source(&source) { return Err(unavailable()); }
+                state.check(Path::new(document))?;
+                files.push(document.clone());
+            }
+            state.current()?;files.sort();files.dedup();
+            return Ok((files,true));
+        }
         let selected = self.resolve(store, requested)?;
         if matches!(self, Self::All) {
             return Ok((
@@ -237,6 +366,7 @@ impl KeyScope {
         store: &Store,
         path: &Path,
     ) -> std::result::Result<(), ApiError> {
+        if let Self::Enterprise { state } = self { return state.check(path); }
         let Self::Folders { directories } = self else {
             return Ok(());
         };
@@ -252,6 +382,14 @@ impl KeyScope {
 
     pub(super) fn status_roots(&self, store: &Store) -> std::result::Result<Vec<Value>, ApiError> {
         let roots = store.roots().map_err(ApiError::internal)?;
+        if let Self::Enterprise { state } = self {
+            state.current()?;
+            return state.roots().into_iter().map(|path| {
+                let root = roots.iter().find(|root|Path::new(&path).starts_with(&root.path)).ok_or_else(unavailable)?;
+                let count = state.access.documents.values().filter(|source|Path::new(source).starts_with(&path)).count();
+                Ok(json!({"path":path,"status":root.status,"indexed_files":count}))
+            }).collect();
+        }
         let Some(granted) = self.validate(store)? else {
             return Ok(roots
                 .into_iter()
@@ -271,5 +409,48 @@ impl KeyScope {
                 Ok(json!({"path":path,"status":root.status,"indexed_files":count}))
             })
             .collect()
+    }
+
+    pub(super) fn enterprise_folders(&self, path: Option<&str>, page: Option<(usize,usize)>) -> Option<std::result::Result<Value,ApiError>> {
+        let Self::Enterprise { state } = self else { return None };
+        Some((|| {
+            state.current()?;
+            let mut paths = if let Some(path) = path {
+                if !state.access.folders.contains_key(path) { return Err(forbidden()); }
+                state.check(Path::new(path))?;
+                state.access.folders.keys().filter(|candidate|Path::new(candidate).parent()==Some(Path::new(path))).cloned().collect::<Vec<_>>()
+            } else { state.roots() };
+            paths.sort_by(|a,b|state.access.names.get(a).cmp(&state.access.names.get(b)).then(a.cmp(b)));
+            let (limit,offset) = page.unwrap_or((usize::MAX,0));
+            let has_more = paths.len().saturating_sub(offset) > limit;
+            let folders = paths.into_iter().skip(offset).take(limit).map(|path| {
+                json!({"name":state.access.names.get(&path).cloned().unwrap_or_default(),"path":path})
+            }).collect::<Vec<_>>();
+            state.current()?;
+            Ok(if page.is_some() {json!({"next_offset":has_more.then_some(offset+folders.len()),"has_more":has_more,"offset":offset,"folders":folders})}
+                else {json!({"folders":folders})})
+        })())
+    }
+
+    pub(super) fn enterprise_walk_files(&self, selected: &[String]) -> Option<std::result::Result<Vec<String>,ApiError>> {
+        let Self::Enterprise { state } = self else { return None };
+        Some((|| {
+            state.current()?;
+            let mut files = Vec::new();
+            let mut documents = std::collections::HashMap::<&str, Vec<&str>>::new();
+            for (document, source) in &state.access.documents {
+                documents.entry(source.as_str()).or_default().push(document.as_str());
+            }
+            for path in state.access.files.keys() {
+                if selected.iter().any(|folder|Path::new(path).starts_with(folder)) {
+                    state.check(Path::new(path))?;
+                    if let Some(indexed) = documents.get(path.as_str()) {
+                        for document in indexed { state.check(Path::new(document))?; }
+                    }
+                    files.push(path.clone());
+                }
+            }
+            files.sort();files.dedup();Ok(files)
+        })())
     }
 }

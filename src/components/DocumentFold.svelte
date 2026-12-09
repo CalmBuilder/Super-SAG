@@ -4,12 +4,14 @@
  import {listen} from '../lib/app-events';
  import type {UnlistenFn} from '@tauri-apps/api/event';
  import {api} from '../lib/api';
+ import {enterprise} from '../lib/enterprise-connection';
  import {t,language,interfaceLocales} from '../lib/i18n';
  import {icon} from '../lib/icons';
  import {foldSource,type FoldSource,type FoldResult,type FoldProgress} from '../lib/document-fold';
  import {textfoldData} from '../lib/textfold-reader';
  export let editor:HTMLElement;
  export let path='';
+ export let sourceHash='';
  export let active=false;
  let source:FoldSource|null=null,result:FoldResult|null=null,open=false,busy=false,error='',job='';
  let frame:HTMLIFrameElement,ready=false,level=3,scrollTop=0;
@@ -36,7 +38,7 @@
    });
    if(job!==id){stop();return;}
    progressSubscription!.stop=stop;
-   const folded=await api<FoldResult>('fold_document',{id,document:source.document});
+   const folded=await api<FoldResult>('fold_document',{id,document:source.document,...(enterprise?{path,sourceHash}:{})});
    if(job!==id)return;
    if(JSON.stringify(foldSource(editor,path.split(/[\\/]/).at(-1)).document)!==JSON.stringify(source.document))throw new Error($t('原文已修改，请重新折叠。'));
    result=folded;percent=100;scrollTop=editor.closest('.document-sheet')!.scrollTop;level=3;active=open;

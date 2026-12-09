@@ -13,7 +13,7 @@
  export let performanceTrace:DocumentTrace|undefined=undefined;
  export let editable=true;
  let disposed=false;
- export let searchTerms:string[]=[];export let body='';export let path='';export let initialMatch=0;export let onChange:(body:string)=>void=()=>{};
+ export let searchTerms:string[]=[];export let body='';export let path='';export let sourceHash='';export let initialMatch=0;export let onChange:(body:string)=>void=()=>{};
  let folded=false;
  let host:HTMLDivElement;let editor:Editor;let style='paragraph';let active:string[]=[];let canUndo=false,canRedo=false;
  const modelReady=performanceTrace?.stage('model');const original=splitFrontmatter(body);modelReady?.();
@@ -65,4 +65,4 @@
  </div>
 </div>{/if}
 <div hidden={folded}><MatchNavigation count={matchCount} index={matchIndex} onMove={step=>selectMatch(matchIndex+step)}/></div>
-<DocumentOutline><div bind:this={host} id="rich-editor" hidden={folded} style:display={folded?'none':undefined}></div>{#if editor}<DocumentFold editor={editor.view.dom} {path} bind:active={folded}/>{/if}</DocumentOutline>
+<DocumentOutline><div bind:this={host} id="rich-editor" hidden={folded} style:display={folded?'none':undefined}></div>{#if editor}<DocumentFold editor={editor.view.dom} {path} {sourceHash} bind:active={folded}/>{/if}</DocumentOutline>

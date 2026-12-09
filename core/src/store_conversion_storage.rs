@@ -15,6 +15,11 @@ impl Store {
         let ConversionStorage::Custom { directory } = storage else {
             return Ok(storage.clone());
         };
+        // The existing web interface cannot choose a host directory. Enforce
+        // the same boundary on the server so a forged enterprise request
+        // cannot write conversion results into another tenant's data.
+        anyhow::ensure!(self.enterprise_tenant.is_none(),
+            "企业网页请选择应用数据目录或资料文件夹内");
         anyhow::ensure!(
             Path::new(directory).is_absolute(),
             "请选择资料文件夹之外的目录"
@@ -262,6 +267,25 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn personal_library_keeps_custom_conversion_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let data = temp.path().join("personal");
+        let custom = temp.path().join("custom");
+        fs::create_dir_all(&custom).unwrap();
+        let store = Store::open(&data.join("sag.sqlite")).unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.conversion_storage = ConversionStorage::Custom {
+            directory: path_text(&custom).unwrap(),
+        };
+        store.save_settings(&settings).unwrap();
+        drop(store);
+        let store = Store::open(&data.join("sag.sqlite")).unwrap();
+        assert_eq!(store.settings().unwrap().conversion_storage, ConversionStorage::Custom {
+            directory: path_text(&custom.canonicalize().unwrap()).unwrap(),
+        });
+    }
 
     #[test]
     fn opening_an_index_removes_previously_indexed_private_chat_attachments() {

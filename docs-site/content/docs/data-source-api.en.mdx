@@ -11,7 +11,9 @@ In the desktop app or Linux web interface, open **Settings → Data sources**, t
 1. Enter a connection name and URL, and choose **GET** or **POST**. Expand **Parameters and authentication** to add query parameters and request headers. POST also accepts a JSON body. Enter credentials separately under **Parameters and authentication**. For example, use `Authorization` as the header and `Bearer …` as its value. Enable **Allow local network API** for an API on the host or local network.
 2. Select **Test request** to inspect a JSON sample. Choose the record location, such as `data › items`, then select the fields to keep. A single JSON object can also be treated as one record. Select **Preview Markdown** under **Fields to keep** to see the output for one record.
 3. To clean up the content, select **Enable** under **AI cleanup**, choose a configured answer model, enter a custom prompt, and preview the result. Super-SAG sends the selected fields to the model. With AI cleanup off, Super-SAG writes those fields directly to Markdown.
-4. Choose a destination and [sync schedule](/en/docs/data-source-scheduled-sync), then select **Save and import**. On Linux, the web interface offers the default location and folders already added to Super-SAG on the server.
+4. Choose a destination and [sync schedule](/en/docs/data-source-scheduled-sync), then select **Save and import**. In personal mode, the Linux web interface offers the default location and folders already added to Super-SAG on the server. In enterprise mode, choose a writable folder in the current tenant.
+
+Internal API access is disabled by default for enterprise data sources. A system administrator must enable it under **Settings → System administration → Data source network**, and the connection must also select **Allow local network API**. See [Enterprise knowledge base](/en/docs/enterprise-web).
 
 
 Each connection can create one `YYYY-MM-DD.md` per day, based on the Super-SAG host's local date. Each sync appends the records it successfully processes and updates the index. Super-SAG creates the file when the first record is ready to import.

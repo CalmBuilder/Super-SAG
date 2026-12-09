@@ -25,6 +25,35 @@ pub(super) fn available() -> bool {
     !ASSETS.is_empty()
 }
 
+pub(super) fn asset(path: &str, enterprise: bool) -> Option<HttpResponse> {
+    let path = if path == "/" { "/index.html" } else { path };
+    let (_, bytes) = ASSETS.iter().find(|(route, _)| *route == path)?;
+    let bytes = if path == "/index.html" {
+        let marker = if enterprise { "<html data-sag-web data-sag-enterprise " } else { "<html data-sag-web " };
+        let html = std::str::from_utf8(bytes).expect("Vite outputs UTF-8 HTML");
+        Bytes::from(html.replacen("<html ", marker, 1))
+    } else {
+        Bytes::from_static(bytes)
+    };
+    let content_type = match path.rsplit_once('.').map(|(_, ext)| ext) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("png") => "image/png",
+        Some("svg") => "image/svg+xml",
+        Some("woff2") => "font/woff2",
+        Some("ico") => "image/x-icon",
+        _ => "application/octet-stream",
+    };
+    Some(Response::builder()
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header("x-content-type-options", "nosniff")
+        .header("referrer-policy", "no-referrer")
+        .header("content-security-policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+        .body(Full::new(bytes).boxed()).unwrap())
+}
+
 pub(super) fn external_origin(value: &str) -> anyhow::Result<String> {
     let invalid = || anyhow::anyhow!("请输入完整的 HTTP 或 HTTPS 地址，且不包含路径、查询或账号");
     let (scheme, authority) = value.trim().split_once("://").ok_or_else(invalid)?;
@@ -128,34 +157,7 @@ async fn route(
         if request.method() != Method::GET {
             return Err(missing());
         }
-        let path = if path == "/" { "/index.html" } else { path };
-        let (_, bytes) = ASSETS
-            .iter()
-            .find(|(route, _)| *route == path)
-            .ok_or_else(missing)?;
-        let bytes = if path == "/index.html" {
-            let html = std::str::from_utf8(bytes).expect("Vite outputs UTF-8 HTML");
-            Bytes::from(html.replacen("<html ", "<html data-sag-web ", 1))
-        } else {
-            Bytes::from_static(bytes)
-        };
-        let content_type = match path.rsplit_once('.').map(|(_, ext)| ext) {
-            Some("html") => "text/html; charset=utf-8",
-            Some("js") => "text/javascript; charset=utf-8",
-            Some("css") => "text/css; charset=utf-8",
-            Some("png") => "image/png",
-            Some("svg") => "image/svg+xml",
-            Some("woff2") => "font/woff2",
-            Some("ico") => "image/x-icon",
-            _ => "application/octet-stream",
-        };
-        return Ok(Response::builder()
-            .header(header::CONTENT_TYPE, content_type)
-            .header(header::CACHE_CONTROL, "no-cache")
-            .header("x-content-type-options", "nosniff")
-            .header("referrer-policy", "no-referrer")
-            .header("content-security-policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
-            .body(Full::new(bytes).boxed()).unwrap());
+        return asset(path,false).ok_or_else(missing);
     }
     if !authorized || closed.is_cancelled() {
         return Err(ApiError::unauthorized());

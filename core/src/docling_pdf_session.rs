@@ -54,8 +54,7 @@ impl<'a> PdfSession<'a> {
         cancel: &dyn Fn() -> bool,
     ) -> Result<ImageOutcome> {
         // External/legacy CLI installations retain their existing one-shot path.
-        let Ok(component) =
-            crate::docling_component::active_for(&self.docling.home, DoclingProfile::Documents)
+        let Ok(component) = self.docling.active_component(DoclingProfile::Documents)
         else {
             return Ok(ImageOutcome::Fallback);
         };

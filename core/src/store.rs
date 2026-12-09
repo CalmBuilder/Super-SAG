@@ -167,6 +167,7 @@ pub struct Store {
     deferred_refresh: Arc<Mutex<HashSet<String>>>,
     conversion_storage_access: Arc<RwLock<()>>,
     has_excel_index_settings: bool,
+    enterprise_tenant: Option<String>,
 }
 #[cfg(test)]
 const QUERY_CACHE_ENTRIES: usize = 256;
@@ -483,18 +484,48 @@ fn follows_official_update_language(config: &UpdateSettings) -> bool {
 
 const INDEX_SCHEMA_VERSION: i64 = 13;
 
+enum EnterpriseRemoveIntent<'a> {
+    File { operation: &'a str, file_id: &'a str, delete: bool },
+    Folder { operation: &'a str },
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_with_location(path, &sag_protocol::data_directory_config()?)
     }
     pub(crate) fn open_with_location(path: &Path, location_file: &Path) -> Result<Self> {
+        crate::enterprise::require_personal(path)?;
+        Self::open_index(path, location_file, None)
+    }
+
+    pub(crate) fn open_enterprise(data: &Path, tenant_id: &str) -> Result<Self> {
+        crate::enterprise::validate_tenant(data, tenant_id)?;
+        let store=Self::open_index(&data.join("sag.sqlite"), &data.join("data-directory.json"), Some(tenant_id))?;
+        crate::enterprise::library::database(&store)?;
+        Ok(store)
+    }
+
+    fn open_index(path: &Path, location_file: &Path, tenant: Option<&str>) -> Result<Self> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let mut db = Connection::open(path)?;
+        let schema_version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let enterprise: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master
+            WHERE name='enterprise_identity' AND type='table')", [], |r| r.get(0))?;
+        anyhow::ensure!(schema_version <= INDEX_SCHEMA_VERSION, "索引数据库版本 {schema_version} 高于当前支持的版本 {INDEX_SCHEMA_VERSION}，请使用更新版本的应用");
+        if let Some(tenant) = tenant {
+            anyhow::ensure!(enterprise || schema_version == 0, "该数据库未登记为企业资料库");
+            db.execute_batch("CREATE TABLE IF NOT EXISTS enterprise_identity(
+                id INTEGER PRIMARY KEY CHECK(id=1), tenant_id TEXT NOT NULL)")?;
+            db.execute("INSERT OR IGNORE INTO enterprise_identity VALUES(1,?)", [tenant])?;
+            let stored: String = db.query_row("SELECT tenant_id FROM enterprise_identity WHERE id=1", [], |r| r.get(0))?;
+            anyhow::ensure!(stored == tenant, "企业资料库与当前租户不符");
+        } else {
+            anyhow::ensure!(!enterprise, "企业数据目录只能通过企业模式打开");
+        }
         // Check before journal setup, CREATE/ALTER statements or data migrations:
         // an older application must leave a newer database untouched.
-        let schema_version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if schema_version == 0 {
             // Some old stores have no saved preferences. Remember their layout before
             // schema setup makes them indistinguishable from a new installation.
@@ -504,7 +535,6 @@ impl Store {
                     INSERT OR IGNORE INTO preferences VALUES(1,'{\"conversion_storage\":{\"mode\":\"library\"}}');")?;
             }
         }
-        anyhow::ensure!(schema_version <= INDEX_SCHEMA_VERSION, "索引数据库版本 {schema_version} 高于当前支持的版本 {INDEX_SCHEMA_VERSION}，请使用更新版本的应用");
         register_rank(&db)?;
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
  CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',error TEXT);
@@ -658,6 +688,12 @@ impl Store {
             transaction.execute("ALTER TABLE chat_import_schedules ADD COLUMN interval_minutes INTEGER", [])?;
         }
         transaction.execute("INSERT OR IGNORE INTO preferences VALUES(1,?)", [serde_json::json!({"conversion_storage":storage,"update_source_migrated":true}).to_string()])?;
+        // Include hidden rows by default for both personal and enterprise libraries.
+        // An existing explicit choice remains authoritative. Initializing an older
+        // library also withdraws stale Excel results so startup can rebuild them.
+        if Self::excel_index_choice(&transaction)?.is_none() {
+            Self::change_excel_index_choice(&transaction, true)?;
+        }
         let mut saved: String = transaction.query_row("SELECT value FROM preferences WHERE id=1", [], |row| row.get(0))?;
         let mut preferences: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&saved)?;
         if preferences.get("update_source_migrated").and_then(serde_json::Value::as_bool) != Some(true) {
@@ -702,8 +738,12 @@ impl Store {
         Self::open_read_only_with_location(path, &sag_protocol::data_directory_config()?)
     }
     pub(crate) fn open_read_only_with_location(path: &Path, location_file: &Path) -> Result<Self> {
+        crate::enterprise::require_personal(path)?;
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .context("无法只读打开索引，请先通过 Super-SAG 或 super-sag add 建立索引")?;
+        let enterprise: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master
+            WHERE name='enterprise_identity' AND type='table')", [], |r| r.get(0))?;
+        anyhow::ensure!(!enterprise, "企业数据目录只能通过企业模式打开");
         let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
         anyhow::ensure!(version == INDEX_SCHEMA_VERSION,
             "索引版本 {version} 与当前版本 {INDEX_SCHEMA_VERSION} 不兼容，请先使用匹配版本的 Super-SAG 打开索引");
@@ -726,9 +766,21 @@ impl Store {
         attachment_backups.dedup();
         // A read-only CLI can open an index created before this setting existed.
         let has_excel_index_settings = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='excel_index_settings' AND type='table')", [], |row| row.get(0))?;
+        let enterprise: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='enterprise_identity' AND type='table')", [], |r| r.get(0))?;
+        let enterprise_tenant = if enterprise {
+            Some(db.query_row("SELECT tenant_id FROM enterprise_identity WHERE id=1", [], |r| r.get(0))?)
+        } else { None };
+        let database_path = path.canonicalize()?;
+        let data = database_path.parent().context("资料库路径无效")?;
+        let docling = if enterprise_tenant.is_some() {
+            let root = data.parent().and_then(Path::parent).context("企业组件路径无效")?;
+            crate::docling::Docling::new_enterprise(data, root)
+        } else {
+            crate::docling::Docling::new(data)
+        };
         Ok(Self {
             indexing: crate::index_status::IndexControl::default(),
-            docling: Arc::new(crate::docling::Docling::new(&path.canonicalize()?.parent().unwrap())),
+            docling: Arc::new(docling),
             attachment_backups: Arc::new(attachment_backups),
             db: Arc::new(Mutex::new(db)),
             query_readers,
@@ -740,6 +792,7 @@ impl Store {
             deferred_refresh: Arc::new(Mutex::new(HashSet::new())),
             conversion_storage_access: Arc::new(RwLock::new(())),
             has_excel_index_settings,
+            enterprise_tenant,
         })
     }
     /// A separate progress lane over the same database, parser pool and budgets.
@@ -758,7 +811,27 @@ impl Store {
             deferred_refresh: self.deferred_refresh.clone(),
             conversion_storage_access: self.conversion_storage_access.clone(),
             has_excel_index_settings: self.has_excel_index_settings,
+            enterprise_tenant: self.enterprise_tenant.clone(),
         }
+    }
+    pub(crate) fn is_enterprise(&self) -> bool {
+        self.enterprise_tenant.is_some()
+    }
+
+    fn enterprise_index_active(&self, folder: Option<&str>) -> Result<bool> {
+        let Some(tenant) = &self.enterprise_tenant else { return Ok(true); };
+        let control = self.query_path.ancestors().nth(3).context("企业索引路径无效")?.join("control.sqlite");
+        let db = Connection::open_with_flags(control, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.query_row("SELECT EXISTS(SELECT 1 FROM tenants t WHERE t.id=?1 AND t.state='active'
+            AND (?2 IS NULL OR EXISTS(SELECT 1 FROM folders f WHERE f.tenant_id=t.id AND f.id=?2 AND f.state='active')))",
+            params![tenant, folder], |r| r.get(0)).map_err(Into::into)
+    }
+
+    fn registered_input(&self, source: &Path) -> Result<bool> {
+        if self.enterprise_tenant.is_none() { return Ok(true); }
+        self.connection().query_row("SELECT EXISTS(SELECT 1 FROM managed_files WHERE path=? AND state='active')",
+            [path_text(source)?], |r| r.get(0)).map_err(Into::into)
     }
     fn query_reader(&self, index: usize) -> Result<MutexGuard<'_, Option<Connection>>> {
         let mut slot = self.query_readers[index].lock().expect("query reader mutex poisoned");
@@ -1003,6 +1076,14 @@ impl Store {
         Ok(rules.directory(&directory)?.clone())
     }
     pub fn save_folder_index_options(&self, path: &Path, options: &FolderIndexOptions, rebuild: bool) -> Result<String> {
+        self.save_folder_index_options_inner(path, options, rebuild, None)
+    }
+    pub(crate) fn save_enterprise_folder_index_options(&self, path: &Path, options: &FolderIndexOptions,
+        rebuild: bool, operation: &str, expected_rules: &str) -> Result<String> {
+        self.save_folder_index_options_inner(path, options, rebuild, Some((operation, expected_rules)))
+    }
+    fn save_folder_index_options_inner(&self, path: &Path, options: &FolderIndexOptions,
+        rebuild: bool, intent: Option<(&str, &str)>) -> Result<String> {
         let path = self.authorize(path)?;
         if !path.is_dir() { bail!("请选择文件夹") }
         let previous = self.folder_index_options(&path)?;
@@ -1017,6 +1098,13 @@ impl Store {
         let status: String = tx.query_row("SELECT status FROM roots WHERE path=?", [&root], |row| row.get(0))?;
         if status == "pending" || status == "indexing" || self.indexing.status().tasks.iter().any(|task|task.path==root) { bail!("此文件夹正在索引，请完成后再修改索引设置") }
         crate::folder_index::write(&path, options)?;
+        if let Some((operation, expected_rules)) = intent {
+            crate::enterprise::library::test_file_publish_crash("folder_after_file");
+            let actual = hash(&fs::read(path.join(".sagignore"))?);
+            if actual != expected_rules { bail!("规则文件已被外部修改，请重新加载后再试") }
+            tx.execute("INSERT INTO enterprise_folder_index_commits(operation_id,rules_sha256) VALUES(?,?)",
+                params![operation,actual])?;
+        }
         if rebuild {
             Self::remove_indexed_under_tx(&tx, &root, &path)?;
         }
@@ -1080,6 +1168,133 @@ impl Store {
         tx.commit()?;
         self.reclaim_storage(&db)
     }
+    /// Remove all enterprise roots from search while retaining their identities
+    /// and originals so the existing folder restoration can bring them back.
+    pub(crate) fn exclude_all_enterprise_roots(&self, operation: &str) -> Result<()> {
+        let _storage = self.conversion_storage_access.read().unwrap();
+        let mut db = self.connection();
+        let tx = db.transaction()?;
+        let busy: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM roots WHERE status IN ('pending','indexing'))",
+            [], |row| row.get(0),
+        )?;
+        if busy || !self.indexing.status().tasks.is_empty() {
+            bail!("正在索引，请等待当前任务完成后再移除所有文件夹")
+        }
+        let roots = {
+            let mut query = tx.prepare("SELECT path FROM roots ORDER BY rowid")?;
+            let rows = query.query_map([], |row| row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        tx.execute("DELETE FROM root_exclusions", [])?;
+        for root in &roots {
+            tx.execute("INSERT INTO root_exclusions(path,root) VALUES(?,?)", params![root,root])?;
+            Self::remove_indexed_under_tx(&tx, root, Path::new(root))?;
+        }
+        tx.execute("UPDATE metadata SET version=version+1", [])?;
+        tx.execute("INSERT INTO enterprise_maintenance_commits(operation_id,action) VALUES(?,'remove_roots')", [operation])?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub(crate) fn reclaim_enterprise_indexes(&self) -> Result<()> {
+        let db = self.connection();
+        self.reclaim_storage(&db)
+    }
+    /// Undo only the index records written by a CLI registration whose
+    /// corresponding control transaction did not commit. Originals stay put.
+    pub(crate) fn rollback_enterprise_registration(&self, operation: &str, kind: &str, path: &Path,
+        root: &str, top_level: bool, files: &[(String,String,String)], old_exclusion_root: Option<&str>) -> Result<()> {
+        anyhow::ensure!(self.enterprise_tenant.is_some() && matches!(kind,"folder"|"file"), "企业登记恢复记录无效");
+        let _storage = self.conversion_storage_access.read().unwrap();
+        let mut db = self.connection();
+        let tx = db.transaction()?;
+        let saved: (String,String,String,i64,String,Option<String>) = tx.query_row(
+            "SELECT kind,path,root,top_level,files,old_exclusion_root FROM enterprise_cli_registration_commits WHERE operation_id=?",
+            [operation], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?)))?;
+        anyhow::ensure!(saved.0 == kind && saved.1 == path_text(path)? && saved.2 == root
+            && saved.3 == i64::from(top_level) && saved.4 == serde_json::to_string(files)?
+            && saved.5.as_deref() == old_exclusion_root, "企业登记恢复标记不符");
+        for (id, file_path, sha) in files {
+            let record: Option<(String,String,String)> = tx.query_row("SELECT path,sha256,state FROM managed_files WHERE id=?",
+                [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+            anyhow::ensure!(record == Some((file_path.clone(),sha.clone(),"active".into())), "待回滚文件登记已改变");
+        }
+        if top_level {
+            let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM roots WHERE path=?)", [root], |r| r.get(0))?;
+            anyhow::ensure!(kind == "folder" && path_text(path)? == root && exists, "待回滚根目录已改变");
+            self.indexing.cancel_root(root);
+            tx.execute("DELETE FROM chunk_fts WHERE rowid IN (SELECT c.id FROM chunks c JOIN documents d ON d.id=c.document_id WHERE d.root=?)",[root])?;
+            tx.execute("DELETE FROM documents WHERE root=?", [root])?;
+            tx.execute("DELETE FROM roots WHERE path=?", [root])?;
+            Self::mark_note_sources_removed_tx(&tx, root, true)?;
+        } else if kind == "folder" || !files.is_empty() {
+            let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM roots WHERE path=?)", [root], |r| r.get(0))?;
+            anyhow::ensure!(exists && path.starts_with(root), "待回滚目录不在原索引根目录内");
+            Self::remove_indexed_under_tx(&tx, root, path)?;
+        }
+        for (id, _, _) in files {
+            anyhow::ensure!(tx.execute("DELETE FROM managed_files WHERE id=?", [id])? == 1, "待回滚文件登记已改变");
+        }
+        if let Some(original_root) = old_exclusion_root {
+            tx.execute("INSERT OR REPLACE INTO root_exclusions(path,root) VALUES(?,?)", params![path_text(path)?,original_root])?;
+        }
+        tx.execute("DELETE FROM enterprise_cli_registration_commits WHERE operation_id=?", [operation])?;
+        tx.execute("UPDATE metadata SET version=version+1", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// Reset one enterprise knowledge base without removing its authorized
+    /// folder identities or the server's original files.
+    pub(crate) fn clear_enterprise_data(&self, operation: &str) -> Result<()> {
+        anyhow::ensure!(self.enterprise_tenant.is_some(), "此操作仅适用于企业知识库");
+        let _storage = self.conversion_storage_access.read().unwrap();
+        let mut db = self.connection();
+        db.execute_batch("PRAGMA secure_delete=ON;")?;
+        let tx = db.transaction()?;
+        let busy: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM roots WHERE status IN ('pending','indexing'))",
+            [], |row| row.get(0),
+        )?;
+        if busy || !self.indexing.status().tasks.is_empty() {
+            bail!("正在索引，请等待当前任务完成后再清除所有数据")
+        }
+        let roots = {
+            let mut query = tx.prepare("SELECT path FROM roots ORDER BY rowid")?;
+            let rows = query.query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        tx.execute("DELETE FROM root_exclusions", [])?;
+        for root in &roots {
+            tx.execute("INSERT INTO root_exclusions(path,root) VALUES(?,?)", params![root,root])?;
+            Self::remove_indexed_under_tx(&tx, root, Path::new(root))?;
+        }
+        tx.execute_batch("DELETE FROM conversations;
+            DELETE FROM index_history;
+            DELETE FROM drafts;
+            DELETE FROM preferences;
+            DELETE FROM excel_index_settings;
+            INSERT INTO excel_index_settings VALUES(1,1);
+            DELETE FROM chat_imports;
+            DELETE FROM agent_artifact_settings;
+            DELETE FROM agent_artifact_items;
+            DELETE FROM enterprise_artifact_files;
+            DELETE FROM online_sources;
+            DELETE FROM chat_import_schedules;
+            INSERT INTO preferences VALUES(1,'{\"conversion_storage\":{\"mode\":\"app_data\"},\"update_source_migrated\":true}');
+            DELETE FROM chunk_fts;
+            DELETE FROM documents;
+            DELETE FROM index_issues;
+            DELETE FROM conversions;
+            DELETE FROM conversion_states;
+            DELETE FROM conversion_failures;
+            DELETE FROM root_watch_errors;
+            UPDATE metadata SET version=version+1;")?;
+        tx.execute("INSERT INTO enterprise_maintenance_commits(operation_id,action) VALUES(?,'clear')", [operation])?;
+        tx.commit()?;
+        *self.runtime.write().expect("runtime settings poisoned") = Default::default();
+        Ok(())
+    }
     pub fn clear_all_data(&self) -> Result<()> {
         let _storage = self.conversion_storage_access.read().unwrap();
         let mut db = self.connection();
@@ -1095,6 +1310,7 @@ impl Store {
             DELETE FROM drafts;
             DELETE FROM preferences;
             DELETE FROM excel_index_settings;
+            INSERT INTO excel_index_settings VALUES(1,1);
             DELETE FROM chat_imports;
             DELETE FROM agent_artifact_settings;
             DELETE FROM agent_artifact_items;
@@ -1180,9 +1396,14 @@ impl Store {
     }
     pub(crate) fn restore_removed_file(&self, path: &Path) -> Result<String> {
         let canonical = path.canonicalize().context("无法打开这个文件")?;
-        self.include_file(path, canonical, true)
+        self.include_file(path, canonical, true, None)
     }
-    fn include_file(&self, path: &Path, canonical: PathBuf, require_exclusion: bool) -> Result<String> {
+    pub(crate) fn restore_enterprise_file(&self, path: &Path, operation: &str, file_id: &str) -> Result<String> {
+        let canonical = path.canonicalize().context("无法打开这个文件")?;
+        self.include_file(path, canonical, true, Some((operation,file_id)))
+    }
+    fn include_file(&self, path: &Path, canonical: PathBuf, require_exclusion: bool,
+        intent: Option<(&str,&str)>) -> Result<String> {
         anyhow::ensure!(!self.is_private_attachment(&canonical), "聊天照片不能添加到知识库");
         anyhow::ensure!(path.symlink_metadata()?.is_file() && !crate::docling::in_output(&canonical), "请选择原文件路径");
         let requested: PathBuf = path.components().collect();
@@ -1213,6 +1434,10 @@ impl Store {
             |row| row.get(0),
         ).optional()?;
         anyhow::ensure!(!Self::path_excluded(&tx, &value)?, "请先重新添加已移除的上级目录");
+        if let Some((operation,file_id)) = intent {
+            tx.execute("INSERT INTO enterprise_file_action_commits(operation_id,action,file_id) VALUES(?,'restore',?)",
+                params![operation,file_id])?;
+        }
         tx.commit()?;
         Ok(restored_root.unwrap_or(root))
     }
@@ -1305,7 +1530,7 @@ impl Store {
                 "资料文件夹不能包含自定义转换结果目录");
         }
         if path.is_file() {
-            return self.include_file(requested, path, false);
+            return self.include_file(requested, path, false, None);
         }
         anyhow::ensure!(path.is_dir(), "请选择文件或文件夹");
         let value = path_text(&path)?;
@@ -1358,9 +1583,25 @@ impl Store {
         Ok(())
     }
     pub fn remove_path(&self, path: &Path) -> Result<()> {
+        self.remove_path_inner(path, None)
+    }
+    pub(crate) fn remove_enterprise_file(&self, path: &Path, operation: &str, file_id: &str, delete: bool) -> Result<()> {
+        self.remove_path_inner(path, Some(EnterpriseRemoveIntent::File { operation, file_id, delete }))
+    }
+    pub(crate) fn remove_enterprise_folder(&self, path: &Path, operation: &str) -> Result<()> {
+        anyhow::ensure!(self.enterprise_tenant.is_some() && path.is_dir(), "此操作仅适用于企业文件夹");
+        self.remove_path_inner(path, Some(EnterpriseRemoveIntent::Folder { operation }))
+    }
+    fn remove_path_inner(&self, path: &Path, intent: Option<EnterpriseRemoveIntent<'_>>) -> Result<()> {
         let value = path_text(path)?;
         let roots = self.roots()?;
-        if roots.iter().any(|root| root.path == value) { return self.remove_root(&value); }
+        if roots.iter().any(|root| root.path == value) {
+            return match intent {
+                Some(EnterpriseRemoveIntent::File { .. }) => anyhow::bail!("不能将文件操作用于目录根路径"),
+                Some(EnterpriseRemoveIntent::Folder { operation }) => self.remove_root_inner(&value, Some(operation)),
+                None => self.remove_root(&value),
+            };
+        }
         let _storage = self.conversion_storage_access.read().unwrap();
         let root = roots.iter().find(|root| path.starts_with(&root.path)).context("此路径不在知识库中")?;
         if !path.is_dir() && !path.is_file() { bail!("只能移除知识库中的文件或文件夹") }
@@ -1378,12 +1619,49 @@ impl Store {
         }
         Self::remove_indexed_under_tx(&tx, &root.path, path)?;
         tx.execute("UPDATE metadata SET version=version+1", [])?;
+        match intent {
+            Some(EnterpriseRemoveIntent::File { operation, file_id, delete }) => {
+                if delete {
+                    anyhow::ensure!(tx.execute("UPDATE managed_files SET state='deleted' WHERE id=? AND path=? AND state='active'",
+                        params![file_id,value])? == 1, "文件登记已更改");
+                }
+                tx.execute("INSERT INTO enterprise_file_action_commits(operation_id,action,file_id) VALUES(?,?,?)",
+                    params![operation,if delete {"delete"} else {"remove"},file_id])?;
+            }
+            Some(EnterpriseRemoveIntent::Folder { operation }) => {
+                tx.execute("INSERT INTO enterprise_maintenance_commits(operation_id,action) VALUES(?,'delete_folder')", [operation])?;
+            }
+            None => {}
+        }
         tx.commit()?;
         drop(db);
         if root.status == "partial" { self.finish_indexing(&root.path)?; }
         Ok(())
     }
+    /// Hide an enterprise root without discarding its registered identity.
+    /// The retained root lets the existing add operation restore its contents.
+    pub(crate) fn exclude_enterprise_root(&self, path: &Path) -> Result<()> {
+        let value = path_text(path)?;
+        let _storage = self.conversion_storage_access.read().unwrap();
+        let mut db = self.connection();
+        let tx = db.transaction()?;
+        let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM roots WHERE path=?)", [&value], |row| row.get(0))?;
+        anyhow::ensure!(exists && path.is_dir(), "只能移除已添加的顶层文件夹");
+        anyhow::ensure!(!Self::path_excluded(&tx, &value)?, "此路径已从知识库移除");
+        self.indexing.cancel_root(&value);
+        let prefix = format!("{}{}", value.trim_end_matches(std::path::MAIN_SEPARATOR), std::path::MAIN_SEPARATOR);
+        tx.execute("DELETE FROM root_exclusions WHERE instr(path,?1)=1", [&prefix])?;
+        tx.execute("INSERT INTO root_exclusions(path,root) VALUES(?,?)", params![value,value])?;
+        Self::remove_indexed_under_tx(&tx, &value, path)?;
+        tx.execute("UPDATE metadata SET version=version+1", [])?;
+        tx.commit()?;
+        self.indexing.cancel_root(&value);
+        Ok(())
+    }
     pub fn remove_root(&self, path: &str) -> Result<()> {
+        self.remove_root_inner(path, None)
+    }
+    fn remove_root_inner(&self, path: &str, operation: Option<&str>) -> Result<()> {
         let _storage = self.conversion_storage_access.read().unwrap();
         let settings = self.settings()?;
         let mut c = self.connection();
@@ -1406,6 +1684,9 @@ impl Store {
         tx.execute("DELETE FROM roots WHERE path=?", [path])?;
         Self::mark_note_sources_removed_tx(&tx, path, true)?;
         tx.execute("UPDATE metadata SET version=version+1", [])?;
+        if let Some(operation) = operation {
+            tx.execute("INSERT INTO enterprise_maintenance_commits(operation_id,action) VALUES(?,'delete_folder')", [operation])?;
+        }
         tx.commit()?;
         self.indexing.cancel_root(path);
         Ok(())
@@ -1597,21 +1878,17 @@ impl Store {
             }
         };
         let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
-        let mut output = normalized;
         let mut original_text = None;
         if let Some(bytes) = &old {
             let decoded = crate::document_text::decode(bytes)?;
             if decoded.body == content {
                 return self.document(&target);
             }
-            if decoded.body.contains("\r\n") {
-                output = output.replace('\n', "\r\n")
-            };
             original_text = Some(decoded);
         }
         let output = match original_text {
-            Some(decoded) => decoded.encode(&output)?,
-            None => output.into_bytes(),
+            Some(decoded) => crate::document_text::encode_edited(&decoded, content)?,
+            None => normalized.into_bytes(),
         };
         if target
             .symlink_metadata()
@@ -1922,7 +2199,7 @@ impl Store {
         let changed = if let Some(file) = prepared {
             let mut db = self.connection();
             let tx = db.transaction()?;
-            let changed = Self::write_prepared(&tx, root, file)?;
+            let changed = self.write_prepared(&tx, root, file)?;
             tx.commit()?;
             changed
         } else { false };
@@ -2146,6 +2423,15 @@ impl Store {
             let content = hash.rsplit(':').next().unwrap_or(hash);
             if identity.is_empty() { content.into() } else { format!("{identity}:{content}") }
         }
+        let managed = if self.enterprise_tenant.is_some() {
+            if !self.enterprise_index_active(None)? { return Ok(Vec::new()); }
+            let mut managed=Vec::new();
+            for path in sources {
+                if self.registered_input(path)? { managed.push(path.clone()); }
+            }
+            Some(managed)
+        } else { None };
+        let sources=managed.as_deref().unwrap_or(sources);
         let one = mode == 1;
         let workers = settings.conversion_workers;
         let mut issues = vec![];
@@ -2556,10 +2842,18 @@ impl Store {
             let mut db = self.connection();
             let tx = db.transaction()?;
             anyhow::ensure!(!Self::path_excluded(&tx, &path_text(source)?)?, "原文件已从知识库移除，未发布转换输出");
+            if self.enterprise_tenant.is_some() {
+                let folder: Option<String> = tx.query_row(
+                    "SELECT folder_id FROM managed_files WHERE path=? AND sha256=? AND state='active'",
+                    params![path_text(source)?, source_content_hash], |row| row.get(0),
+                ).optional()?;
+                let folder=folder.context("企业原件已停用或换版，未发布转换输出")?;
+                anyhow::ensure!(self.enterprise_index_active(Some(&folder))?, "企业目录已停用，未发布转换输出");
+            }
             anyhow::ensure!(Self::excel_conversion_current(&tx, source, source_hash)?, "Excel 隐藏行设置已更改，正在按新设置重新索引");
             tx.execute("INSERT INTO conversions(source,root,source_hash,output,output_hash,mtime,size) VALUES(?,?,?,?,?,?,?) ON CONFLICT(source) DO UPDATE SET root=excluded.root,source_hash=excluded.source_hash,output=excluded.output,output_hash=excluded.output_hash,valid=1,mtime=excluded.mtime,size=excluded.size",
                 params![path_text(source)?,root,source_hash,path_text(output)?,output_hash,source_stat.0,source_stat.1])?;
-            let changed = Self::write_prepared(&tx, root, prepared)?;
+            let changed = self.write_prepared(&tx, root, prepared)?;
             tx.execute("DELETE FROM index_issues WHERE path=?", [path_text(source)?])?;
             tx.execute("DELETE FROM conversion_failures WHERE source=?", [path_text(source)?])?;
             if self.indexing.stopped() { bail!("索引已停止") }
@@ -2675,7 +2969,10 @@ impl Store {
                 && converted_only.is_none_or(|converted| converted == crate::docling::in_output(entry.path()))
                 && Self::indexable_path(entry.path(), rules.file(entry.path())?, settings)
                 && (!crate::docling::in_output(entry.path()) || converted.contains(&path_text(entry.path())?)) {
-                files.push(entry.into_path());
+                let path=entry.into_path();
+                if self.enterprise_tenant.is_none() || crate::docling::in_output(&path) || self.registered_input(&path)? {
+                    files.push(path);
+                }
             }
         }
         Ok(DirectoryScan {files,indexed})
@@ -2705,7 +3002,7 @@ impl Store {
                             continue;
                         }
                     }
-                    *changed = Self::write_prepared(&tx, root, file)?;
+                    *changed = self.write_prepared(&tx, root, file)?;
                 }
                 if self.indexing.cancelled(root) { bail!("文件夹索引已停止"); }
                 tx.commit()?;
@@ -2827,7 +3124,7 @@ impl Store {
         };
         let mut db = self.connection();
         let tx = db.transaction()?;
-        let changed = Self::write_prepared(&tx, root, file)?;
+        let changed = self.write_prepared(&tx, root, file)?;
         tx.commit()?;
         Ok(changed)
     }
@@ -2964,6 +3261,7 @@ impl Store {
         }
     }
     fn write_prepared(
+        &self,
         tx: &rusqlite::Transaction<'_>,
         root: &str,
         file: PreparedFile,
@@ -2977,6 +3275,26 @@ impl Store {
             bail!("索引任务已取消：文件夹已移除")
         }
         if Self::path_excluded(tx, &file.path)? { return Ok(false); }
+        let managed = if self.enterprise_tenant.is_some() {
+            let record: Option<(String, i64, String)> = tx.query_row(
+                "SELECT id,revision,folder_id FROM managed_files WHERE path=?1 AND sha256=?2 AND state='active'
+                 UNION ALL SELECT f.id,f.revision,f.folder_id FROM conversions c JOIN managed_files f ON f.path=c.source
+                 WHERE c.output=?1 AND c.output_hash=?2 AND c.valid=1 AND f.state='active'
+                 AND substr(c.source_hash,-64)=f.sha256 LIMIT 1",
+                params![file.path, file.fingerprint], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            ).optional()?;
+            let Some((id, revision, folder))=record else { return Ok(false); };
+            if !self.enterprise_index_active(Some(&folder))? { return Ok(false); }
+            Some((id, revision))
+        } else { None };
+        let link_revision = |document| -> Result<()> {
+            if let Some((file_id, revision)) = &managed {
+                tx.execute("INSERT INTO enterprise_documents(document_id,file_id,revision) VALUES(?,?,?)
+                    ON CONFLICT(document_id) DO UPDATE SET file_id=excluded.file_id,revision=excluded.revision",
+                    params![document, file_id, revision])?;
+            }
+            Ok(())
+        };
         if crate::docling::in_output(Path::new(&file.path)) {
             let conversion: Option<(String, String, String, bool)> = tx.query_row(
                 "SELECT source,source_hash,output_hash,valid FROM conversions WHERE output=?",
@@ -3006,12 +3324,12 @@ impl Store {
         } else {
             false
         };
-        if !refresh && previous.as_ref().is_some_and(|(_, h)| h == &file.fingerprint) {
-            tx.execute(
-                "UPDATE documents SET mtime=?,size=? WHERE path=?",
-                params![file.mtime, file.size, file.path],
-            )?;
-            return Ok(false);
+        if let Some((id, fingerprint)) = &previous {
+            if !refresh && fingerprint == &file.fingerprint {
+                tx.execute("UPDATE documents SET mtime=?,size=? WHERE id=?", params![file.mtime, file.size, id])?;
+                link_revision(*id)?;
+                return Ok(false);
+            }
         }
         let id = if let Some((id, _)) = previous {
             tx.execute(
@@ -3038,6 +3356,7 @@ impl Store {
             )?;
             tx.last_insert_rowid()
         };
+        link_revision(id)?;
         tx.execute("INSERT INTO retrieval_vocabulary(document_id,terms) VALUES(?1,?2) ON CONFLICT(document_id) DO UPDATE SET terms=excluded.terms",
             params![id, serde_json::to_string(&file.retrieval_terms)?])?;
         tx.execute("INSERT INTO explore_summaries(document_id,hash,algorithm,terms) VALUES(?1,?2,?3,?4) ON CONFLICT(document_id) DO UPDATE SET hash=excluded.hash,algorithm=excluded.algorithm,terms=excluded.terms",
@@ -3126,7 +3445,18 @@ impl Store {
         page: usize,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<EntrySearch> {
-        let entries = self.matching_name_entries(query, scope, cancel)?;
+        self.search_name_page(query, scope, page, cancel, None)
+    }
+
+    pub(crate) fn search_name_page(
+        &self,
+        query: &str,
+        scope: &[String],
+        page: usize,
+        cancel: &tokio_util::sync::CancellationToken,
+        visible_names: Option<&HashMap<String,String>>,
+    ) -> Result<EntrySearch> {
+        let entries = self.matching_name_entries(query, scope, cancel, visible_names)?;
         let total = entries.len();
         let page_size = SEARCH_PAGE_SIZE;
         let page = page.clamp(1, total.div_ceil(page_size).max(1));
@@ -3138,6 +3468,7 @@ impl Store {
         query: &str,
         scope: &[String],
         cancel: &tokio_util::sync::CancellationToken,
+        visible_names: Option<&HashMap<String,String>>,
     ) -> Result<Vec<Entry>> {
         let query = query.trim().to_lowercase();
         if query.is_empty() {
@@ -3185,7 +3516,12 @@ impl Store {
                 let Some(kind) = entry.file_type().filter(|kind| kind.is_dir() || kind.is_file()) else {
                     continue;
                 };
-                let name = entry.file_name().to_string_lossy().into_owned();
+                let name = if let Some(visible) = visible_names {
+                    let Some(name) = path.to_str().and_then(|path|visible.get(path)) else { continue };
+                    name.clone()
+                } else {
+                    entry.file_name().to_string_lossy().into_owned()
+                };
                 let folded = name.to_lowercase();
                 let rank = if folded == query { 0 } else if folded.starts_with(&query) { 1 }
                     else if folded.contains(&query) { 2 } else { continue };
@@ -3205,8 +3541,19 @@ impl Store {
         page: usize,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<QuickSearchPage> {
+        self.quick_page_with_access(query,scope,page,cancel,None)
+    }
+
+    pub(crate) fn quick_page_with_access(
+        &self,
+        query: &str,
+        scope: &[String],
+        page: usize,
+        cancel: &tokio_util::sync::CancellationToken,
+        enterprise: Option<(&HashMap<String,String>, &[String])>,
+    ) -> Result<QuickSearchPage> {
         let page_size = SEARCH_PAGE_SIZE;
-        let entries = self.matching_name_entries(query, scope, cancel)?;
+        let entries = self.matching_name_entries(query, scope, cancel, enterprise.map(|(names,_)|names))?;
         let paths = serde_json::to_string(&entries.iter().map(|entry| &entry.path).collect::<Vec<_>>())?;
         let expression = text::match_query(query);
         let fts = if expression.is_empty() {
@@ -3214,7 +3561,8 @@ impl Store {
         } else {
             format!("{{heading body}} : ({expression})")
         };
-        let scope = serde_json::to_string(scope)?;
+        let files_only = enterprise.is_some();
+        let scope = serde_json::to_string(enterprise.map(|(_, files)|files).unwrap_or(scope))?;
         let page = page.max(1).min(i64::MAX as usize);
 
         // Rank one passage per original file, then merge and paginate before reading source text.
@@ -3227,10 +3575,11 @@ impl Store {
                 FROM chunk_fts JOIN chunks c ON c.id=chunk_fts.rowid
                 JOIN documents d ON d.id=c.document_id
                 LEFT JOIN conversions cv ON cv.output=d.path AND cv.valid=1
-                WHERE chunk_fts MATCH ?1 AND (json_array_length(?2)=0 OR EXISTS(
+                WHERE chunk_fts MATCH ?1 AND ((NOT ?6 AND json_array_length(?2)=0) OR EXISTS(
                     SELECT 1 FROM json_each(?2) s
-                    WHERE instr(replace(d.path,char(92),'/')||'/',rtrim(replace(s.value,char(92),'/'),'/')||'/')=1
-                    OR instr(replace(cv.source,char(92),'/')||'/',rtrim(replace(s.value,char(92),'/'),'/')||'/')=1
+                    WHERE CASE WHEN ?6 THEN s.value=COALESCE(cv.source,d.path)
+                    ELSE instr(replace(d.path,char(92),'/')||'/',rtrim(replace(s.value,char(92),'/'),'/')||'/')=1
+                    OR instr(replace(cv.source,char(92),'/')||'/',rtrim(replace(s.value,char(92),'/'),'/')||'/')=1 END
                 ))
             ), best AS MATERIALIZED (
                 SELECT id,path,score FROM (
@@ -3252,7 +3601,7 @@ impl Store {
             FROM page_hits h LEFT JOIN chunks c ON c.id=h.id LEFT JOIN documents d ON d.id=c.document_id
             CROSS JOIN stats ORDER BY h.id IS NULL,h.score,h.id,h.position",
         )?;
-        let mut rows = statement.query(params![fts, scope, paths, page, page_size])?;
+        let mut rows = statement.query(params![fts, scope, paths, page, page_size, files_only])?;
         let mut hits = Vec::new();
         let mut documents = HashMap::new();
         let mut total: usize = 0;
@@ -4047,17 +4396,10 @@ mod tests {
         let notes = notes.canonicalize().unwrap();
         (dir, db, notes)
     }
-    #[test]
-    fn excel_index_choice_rebuilds_without_republishing_stale_rows() {
-        let (dir, store, root) = setup();
-        let root_text = path_text(&root).unwrap();
-        let source = root.join("amounts.xlsx");
-        let note = root.join("other.md");
-        fs::write(&note, "An unrelated note with the controlkeyword.").unwrap();
-        {
+    fn write_excel_with_hidden_row(source: &Path) {
             let fixture = include_bytes!("../tests/fixtures/anydoc/xlsx-sheet.xlsx");
             let mut zip = zip::ZipArchive::new(std::io::Cursor::new(fixture)).unwrap();
-            let mut workbook = zip::ZipWriter::new(fs::File::create(&source).unwrap());
+            let mut workbook = zip::ZipWriter::new(fs::File::create(source).unwrap());
             for index in 0..zip.len() {
                 let mut entry = zip.by_index(index).unwrap();
                 if entry.name() != "xl/worksheets/sheet1.xml" {
@@ -4073,7 +4415,53 @@ mod tests {
                 workbook.write_all(xml.as_bytes()).unwrap();
             }
             workbook.finish().unwrap();
-        }
+    }
+    #[test]
+    fn excel_index_default_upgrades_unset_choice_and_keeps_original() {
+        let (dir, store, root) = setup();
+        let source = root.join("amounts.xlsx");
+        write_excel_with_hidden_row(&source);
+        let source_bytes = fs::read(&source).unwrap();
+        let root_text = path_text(&root).unwrap();
+        assert_eq!(store.settings().unwrap().index_hidden_excel_rows, Some(true));
+        let mut settings = store.settings().unwrap();
+        settings.index_hidden_excel_rows = Some(false);
+        assert!(store.save_client_settings(&settings).unwrap());
+        store.scan(&root_text, |_| {}).unwrap();
+        assert_eq!(store.search_files("dollars", &[], 5).unwrap().len(), 0);
+        assert_eq!(store.search_files("grouped", &[], 5).unwrap().len(), 1);
+        // A missing row models a personal library whose owner never set the option.
+        store.connection().execute("DELETE FROM excel_index_settings", []).unwrap();
+        drop(store);
+        let reopened = Store::open(&dir.path().join("app/db.sqlite")).unwrap();
+        assert_eq!(reopened.settings().unwrap().index_hidden_excel_rows, Some(true));
+        assert_eq!(reopened.search_files("grouped", &[], 5).unwrap().len(), 0);
+        reopened.scan(&root_text, |_| {}).unwrap();
+        assert_eq!(reopened.search_files("dollars", &[], 5).unwrap().len(), 1);
+        assert_eq!(fs::read(source).unwrap(), source_bytes);
+    }
+    #[test]
+    fn excel_index_default_is_restored_after_personal_clear() {
+        let (_dir, store, root) = setup();
+        store.scan(&path_text(&root).unwrap(), |_| {}).unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.index_hidden_excel_rows = Some(false);
+        assert!(store.save_client_settings(&settings).unwrap());
+        store.clear_all_data().unwrap();
+        assert_eq!(store.settings().unwrap().index_hidden_excel_rows, Some(true));
+    }
+    #[test]
+    fn excel_index_choice_rebuilds_without_republishing_stale_rows() {
+        let (dir, store, root) = setup();
+        let root_text = path_text(&root).unwrap();
+        let source = root.join("amounts.xlsx");
+        let note = root.join("other.md");
+        fs::write(&note, "An unrelated note with the controlkeyword.").unwrap();
+        write_excel_with_hidden_row(&source);
+        let mut settings = store.settings().unwrap();
+        assert_eq!(settings.index_hidden_excel_rows, Some(true));
+        settings.index_hidden_excel_rows = Some(false);
+        assert!(store.save_client_settings(&settings).unwrap());
         let source_bytes = fs::read(&source).unwrap();
         let search = |term| store.search_files(term, &[], 5).unwrap().len();
         store.scan(&root_text, |_| {}).unwrap();
@@ -4201,7 +4589,7 @@ mod tests {
         {
             let mut db = store.connection();
             let tx = db.transaction().unwrap();
-            Store::write_prepared(&tx, root.to_str().unwrap(), prepared).unwrap();
+            store.write_prepared(&tx, root.to_str().unwrap(), prepared).unwrap();
             tx.execute("INSERT INTO conversions(source,root,source_hash,output,output_hash) VALUES(?,?,?,?,?)",
                 params![path_text(&source).unwrap(), path_text(&root).unwrap(), "fixture", path_text(&output).unwrap(), crate::docling::fingerprint(&output).unwrap()]).unwrap();
             tx.commit().unwrap();

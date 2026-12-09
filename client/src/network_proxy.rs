@@ -198,6 +198,8 @@ pub fn configure_child_proxy_env(command: &mut Command, proxy: &ModelProxy) -> R
 pub fn saved_proxy(data_dir: &Path) -> Result<ModelProxy> {
     use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
+    sag_protocol::require_personal_data_directory(data_dir)?;
+
     #[derive(serde::Deserialize, Default)]
     #[serde(default)]
     struct Preferences {

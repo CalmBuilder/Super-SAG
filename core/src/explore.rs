@@ -40,6 +40,7 @@ struct Neighborhood {
 
 pub struct Explorer {
     store: Arc<Store>,
+    authorized_files: Option<HashSet<String>>,
     snapshots: Mutex<IndexMap<String, Neighborhood>>,
     frequencies: Mutex<HashMap<(String, i64, String), usize>>,
     graphs: Mutex<IndexMap<String, ExploreGraph>>,
@@ -48,10 +49,15 @@ impl Explorer {
     pub fn new(store: Arc<Store>) -> Self {
         Self {
             store,
+            authorized_files: None,
             snapshots: Mutex::new(IndexMap::new()),
             frequencies: Mutex::new(HashMap::new()),
             graphs: Mutex::new(IndexMap::new()),
         }
+    }
+    /// An isolated explorer whose calculations use only these original files.
+    pub(crate) fn authorized(store: Arc<Store>, files: HashSet<String>) -> Self {
+        Self { authorized_files: Some(files), ..Self::new(store) }
     }
     fn scope(&self, scope: &str) -> Result<String> {
         let path = self.store.authorize(Path::new(scope))?;
@@ -106,6 +112,9 @@ impl Explorer {
                 // Scope, exclusion, and hidden-directory semantics follow the
                 // original source; the stored document row stays the output.
                 let source = source.unwrap_or_else(|| output.clone());
+                if self.authorized_files.as_ref().is_some_and(|files| !files.contains(&source)) {
+                    return None;
+                }
                 let path = Path::new(&source);
                 let relative = path.strip_prefix(scope).expect("scoped document path");
                 let file_type = path

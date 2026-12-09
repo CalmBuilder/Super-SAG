@@ -3,6 +3,9 @@ name = "sag-core"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+test-fault-injection = []
+
 [build-dependencies]
 cc = "1"
 
@@ -36,6 +39,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 notify = "8"
 walkdir = "2"
 sha2 = "0.10"
+argon2 = "0.5.3"
 unicode-normalization = "0.1"
 jieba-rs = "0.11"
 regex = "1"
@@ -68,6 +72,7 @@ unicode-casefold = "0.2"
 ignore = "0.4.33"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 http-body-util = "0.1"
 if-addrs = "0.15"
 subtle = "2"

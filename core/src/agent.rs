@@ -21,6 +21,7 @@ pub struct AgentOptions<'a> {
     pub sag2_enabled: bool,
     pub system_prompt: &'a str,
     pub mcp: Option<&'a McpSession>,
+    pub before_model: Option<&'a (dyn Fn() -> Result<()> + Send + Sync)>,
 }
 impl Default for AgentOptions<'_> {
     fn default() -> Self {
@@ -30,6 +31,7 @@ impl Default for AgentOptions<'_> {
             sag2_enabled: true,
             system_prompt: "",
             mcp: None,
+            before_model: None,
         }
     }
 }
@@ -416,6 +418,7 @@ where
             let attempt = if summary_failed {
                 Err(anyhow::anyhow!("本轮模型摘要已失败，未再次请求"))
             } else {
+                if let Some(check) = options.before_model { check()?; }
                 compaction::compact(client, config, key, &messages, &recent_history, &question, history.len(), &definitions, budget, timeout, runtime, cancel, |status| progress(status, None, message.tool_calls.len(), None)).await
             };
             let compacted = match attempt {
@@ -459,6 +462,7 @@ where
         let generation_started = std::time::Instant::now();
         let mut reasoning_started = false;
         let answer_start = message.answer.len();
+        if let Some(check) = options.before_model { check()?; }
         let turn =
             models::chat_turn_with_runtime(
                 client,
@@ -2031,6 +2035,7 @@ mod tests {
                     sag2_enabled: true,
                     system_prompt: "只使用简体中文，回答保持简洁。",
                     mcp: None,
+                    before_model: None,
                 },
                 |_| async {
                     Ok(SearchOutput {
@@ -2092,6 +2097,7 @@ mod tests {
                     sag2_enabled: true,
                     system_prompt: "",
                     mcp: Some(&session),
+                    before_model: None,
                 },
                 |_| async {
                     Ok(SearchOutput {

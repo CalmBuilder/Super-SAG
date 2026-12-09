@@ -8,6 +8,7 @@
  import {t} from '../lib/i18n';
  import {api} from '../lib/api';
  import {web} from '../lib/web-connection';
+ import {enterprise,enterpriseCanConfigure} from '../lib/enterprise-connection';
  import type {DoclingStatus,MineruConfig,Settings} from '../lib/types';
  export let enabled=false;
  export let remoteParsing:boolean|undefined=undefined;
@@ -84,6 +85,7 @@
   const missing=required.filter(profile=>!profileInstalled(status,profile));
   if(!preserveLegacyAll&&missing.includes('media')&&!status.profiles?.some(profile=>profile.id==='media')){selectionError='当前服务不支持按需安装音视频组件，请更新后台服务后重试';return;}
   if(!preserveLegacyAll&&missing.length){
+   if(enterprise){selectionError='所选格式需要服务器组件，请联系部署者安装后重试。';return;}
    revokeInstall();const version=selectionVersion,chosen=[...selected],chosenWorkers=draftWorkers;
    revokeInstall=openDoclingDownload(missing,chosen,async installValid=>{
     if(!installValid()||disposed||!details||version!==selectionVersion)return;
@@ -126,6 +128,7 @@
   <div class="docling-component">
    <a href="https://docling.ai/" target="_blank" rel="noreferrer" on:click={openDocling}>Docling {@html icon('externalLink')}</a>
    <div class="docling-component-actions">
+    {#if enterprise}<span class="settings-help">{$t('组件由服务器部署者管理')}</span>{:else}
     {#if !profileInstalled(status,'documents')}
      {#if status.running}
       <Button.Root type="button" class="outline" onclick={()=>openDoclingDownload(['documents'],[])}>{$t('查看安装进度')}</Button.Root>
@@ -135,6 +138,7 @@
     {/if}
     {#if status.installed||status.profiles?.some(profile=>profile.installed)}
      <Button.Root type="button" class="outline uninstall-docling" disabled={status.running||uninstalling} onclick={()=>{uninstallError='';confirmUninstall=true;}}>{$t('卸载相关组件')}</Button.Root>
+    {/if}
     {/if}
    </div>
   </div>
@@ -167,8 +171,9 @@
   {/if}
   <div class="conversion-workers">
    <label for="conversion-workers"><strong>{$t('转换并行数')}</strong><p>{$t('默认 {value0}，可设为 1–16。受共享资源预算限制，下次索引生效。',{value0:defaultConversionWorkers})}</p></label>
-   <Input id="conversion-workers" aria-label={$t('转换并行数')} type="number" min="1" max="16" required disabled={workersLoading||applying} oninput={invalidateInstall} bind:value={draftWorkers}/>
+   <Input id="conversion-workers" aria-label={$t('转换并行数')} type="number" min="1" max="16" required disabled={workersLoading||applying||enterprise&&!enterpriseCanConfigure()} oninput={invalidateInstall} bind:value={draftWorkers}/>
   </div>
+  {#if enterprise&&!enterpriseCanConfigure()}<p class="settings-help">{$t('转换并行数由租户管理员设置')}</p>{/if}
  </div>
  {#if selectionError||uninstallError&&!confirmUninstall}<p class="format-dialog-error form-error" role="alert">{$t(selectionError||uninstallError)}</p>{/if}
  <div class="dialog-footer formats-footer">
@@ -180,7 +185,7 @@
   {/if}
   <div class="formats-footer-actions">
    <Button.Root type="button" disabled={applying} onclick={closeDetails}>{$t('取消')}</Button.Root>
-   <Button.Root type="button" class="primary" disabled={workersLoading||applying||!workersReady||(!preserveLegacyAll&&selected.length===0&&!enabled)} onclick={applyFormats}>{$t(needsInstall?'安装并应用':'应用')}</Button.Root>
+   <Button.Root type="button" class="primary" disabled={workersLoading||applying||!workersReady||(!preserveLegacyAll&&selected.length===0&&!enabled)} onclick={applyFormats}>{$t(!enterprise&&needsInstall?'安装并应用':'应用')}</Button.Root>
   </div>
  </div>
 </Modal>{/if}

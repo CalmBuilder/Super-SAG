@@ -1,0 +1,158 @@
+---
+title: "Enterprise knowledge base"
+description: "Start the Linux enterprise web app with LAN HTTPS and tenant and folder permissions."
+---
+
+## Start the enterprise web app
+
+On Linux, prepare an enterprise deployment directory that includes Docling (see the build instructions below), and run the following commands from that directory. The server needs OpenSSL; the launcher uses system Python 3 or the Python included in the bundle. Replace the example IP with the server's actual LAN IPv4 address and choose a data directory writable by the service account:
+
+```sh
+export SAG_ENTERPRISE_DATA_DIR=/srv/super-sag-enterprise
+export SAG_ENTERPRISE_LAN_IP=192.168.1.20
+./app.sh init --login admin --tenant Workspace
+./app.sh start
+./app.sh status
+./app.sh certificate
+```
+
+Enter a password for the first account during initialization and note the tenant ID. `./app.sh` and `./app.sh start` are equivalent. The default port is 8367; set `SAG_ENTERPRISE_PORT` to change it. If `SAG_ENTERPRISE_LAN_IP` is omitted, the launcher attempts to select the host's outbound IPv4; set it explicitly on a host with multiple network interfaces. Open the `https://server-IP:8367` address shown by `status`. Computers and phones must have network access to the host and port.
+
+The first start creates a local CA and a server certificate for the enterprise instance. Copy only the **CA certificate** shown by `certificate` to each device through a trusted channel, check its SHA-256 fingerprint, and follow that device's instructions to trust it as a root certificate. Some devices require a separate trust toggle. Keep the private keys in `<enterprise-data-directory>/tls/` on the server. If the server IP changes, set the new IP and restart to issue a new server certificate under the same CA.
+
+Use `./app.sh stop`, `restart`, and `status` to manage the service with the same data directory and IP environment variables. An existing HTTPS reverse proxy can still use the advanced `./app.sh enterprise --data-dir /srv/super-sag-enterprise serve --origin https://knowledge.example.org` command: its internal HTTP listener is loopback-only and the proxy must preserve the browser's `Host` header. A phone does not need an SSH tunnel.
+
+The Windows, macOS, and Linux desktop apps continue to serve personal knowledge bases and do not need to sign in to the enterprise service. To use an enterprise knowledge base, open its address in a browser on a computer or phone.
+
+`./app.sh init` makes the first account a system administrator and owner of the first tenant. For an existing enterprise instance, a deployment operator can run `./app.sh enterprise --data-dir /srv/super-sag-enterprise system-admin grant --login USERNAME`. Use `system-admin revoke --login USERNAME` to remove the privilege. The last enabled system administrator is protected.
+
+After signing in, a system administrator can open **System administration** before choosing a workspace. After choosing one, open **Settings → System administration** in the existing workspace. The **Users** and **Tenants** pages create accounts, freeze or unfreeze accounts, create tenants with an initial owner, and pause or resume tenants. Transfer ownership and folder management before freezing an account that would leave a tenant without a manager.
+
+## Online sources (in development)
+
+Configure a connection under **Settings → Data sources** in the current workspace, and choose a destination folder you can write to. The creator manages the connection; tenant owners and administrators who can write to that folder can manage it too. Imported content is registered in that tenant's folder. If a member has edited a destination file, sync reports a conflict and keeps their changes. Scheduled jobs use the configuring member's tenant and folder permissions. They cannot continue writing after that member is demoted, disabled, or loses folder write access. Removing a connection keeps imported files.
+
+Internal API access is disabled by default for enterprise data sources. A system administrator can enable it under **Settings → System administration → Data source network**. A member with write access to the destination must also select **Allow local network API** in the individual connection. Turning off the system switch stops affected syncs. The switch applies to the enterprise service and does not change personal-mode settings.
+
+Feishu and Lark data sources are not yet available in the enterprise web app; their entries show **Not yet available**. The Windows, macOS, and Linux personal desktop apps retain their existing Feishu and Lark data source workflows.
+
+The API source and [Agent artifact import](/en/docs/data-sources#agent-artifacts) have passed intermediate checks with isolated tenants and a real browser. The API check used a mock endpoint. The other connectors with configuration entries and Apify still need individual external integration checks.
+
+## Switch workspaces and manage members
+
+Personal and enterprise modes share the Super-SAG workspace. After signing in, use the workspace button in the top right to switch tenants or open member management. On a narrow screen, the globe icon opens the same controls.
+
+- The first account owns the first tenant. System administrators create users on the web. Tenant owners and administrators invite members, who accept their invitations in the browser. File access follows the selected tenant and folder permissions. System administration alone does not grant access to tenant files.
+
+## Folders and originals
+
+Open a folder from the sidebar or the **Files** tab. Use the same **Create folder**, **Upload file**, and **Upload folder** actions as in personal mode. **Go up** returns to the parent folder. Folder and file menus show permission, rename, download, replacement, and restore actions based on your access.
+
+Folder managers can open **Index settings** from the folder menu to choose file types, save, or reindex. Since changes can affect subfolders, saving also requires Manage access to every descendant. Existing handwritten `.sagignore` rules and original files are preserved.
+
+Members with folder Write access can open a parsed file and choose **Edit converted text**. Saving updates the converted text and index without changing the original on the server; read-only members can view it.
+
+Optional formats such as scanned PDFs, images, audio, and video require conversion components on the server. Folder managers can choose formats in the existing **Index settings → Choose more file formats** dialog. If a component is missing, ask the server operator to install it. The tenant administrator controls the number of conversion workers.
+
+The enterprise deployment bundle includes one shared document conversion component. During initial setup or startup, the server verifies and installs it under `<enterprise-data-directory>/docling/` for all tenants. Originals, converted files, caches, and indexes remain separate per tenant. The source tree and ordinary CLI build do not include this large component.
+
+The `scripts/package-docling-component.py` script can assemble an offline document component for `linux-x86_64` or `linux-aarch64`. Prepare an independent Python 3.12 runtime for the target architecture, the packages locked by `scripts/docling/requirements-documents-linux-<architecture>.txt`, and the document recognition models first. After building the CLI, create an enterprise deployment directory with the verified component:
+
+```sh
+python scripts/package-enterprise.py --component /path/to/component --output /path/to/enterprise-bundle
+```
+
+Use `./app.sh init` and `./app.sh start` in the deployment directory as shown above. Super-SAG invokes Docling locally on the server; it does not expose a separate port or require a Docker container. Installation includes a runtime probe. If the bundled component differs from the installed component, the service does not replace it silently: the operator must stop the service and explicitly update it. When manually updating a deployment bundle, import the component from its `enterprise-components/docling/` directory; to update to a new version, use a bundle containing that version and import its component. A source-tree deployment can also import a complete offline document component (the directory must contain `manifest.json`). After stopping the service, the operator can install the audio/video component online; this requires network access and sufficient disk space. An online download source for the document component is not currently configured.
+
+```sh
+./app.sh enterprise --data-dir /srv/super-sag-enterprise import-docling \
+  --component /path/to/component
+./app.sh enterprise --data-dir /srv/super-sag-enterprise install-docling-media
+```
+
+Restart the service after installation. These operations apply to the entire platform. To uninstall the shared document and audio/video components, stop the service and run `./app.sh enterprise --data-dir /srv/super-sag-enterprise uninstall-docling`. Originals, converted files, and existing indexes are kept. The bundled document component is installed again when a deployment bundle containing it is next started.
+
+- An owner or administrator can create projects. The project creator receives Manage access to that project. Folders can inherit permissions or define their own. Members receive Read, Write, or Manage access by folder.
+- Projects and uploaded originals live on the server under `<enterprise-data-directory>/tenants/<tenant-id>/web-library/`. Each tenant has its own `sag.sqlite` alongside that directory. A folder keeps its on-disk location when its display name changes.
+- Replacing a file keeps its file ID and increments its revision. **Remove from the knowledge base** keeps the original available for restoration. Restore permitted files from the folder's removed-files list, or files and folders from **Settings → File settings → Removed files and folders**. **Delete original** removes the file from disk.
+
+If an upload, replacement, file or folder removal or restore, original or folder deletion, converted-text save, folder index setting, bulk folder removal, data reset, or CLI registration of new files or folders fails and the workspace reports an unfinished operation, the operator should resolve the storage or database problem and restart the enterprise service. The service checks the relevant records and completes recovery before reopening the affected workspace. While the service is running, other workspaces remain available. For operations that require checking an original or rules file, if that file was changed externally in the meantime, the service preserves it and waits for the operator to resolve the conflict. After an unfinished CLI registration is recovered, check the result and register it again if needed; the originals remain on the server.
+
+![Enterprise web app showing a member's permitted files in a phone browser](/images/product-enterprise-library-mobile.png)
+
+## Search and Q&A
+
+Use the **Search** and **Q&A** tabs. Name, quick, and deep search work within your available files. Q&A defaults to the current tenant’s indexed files you can read. Choose a narrower scope or use an @ reference to focus the question. Conversation history, photos, and drafts are scoped to your tenant membership. The service rechecks access and file revisions when opening a citation or reopening a conversation.
+
+Choose **Save as note** below an answer to save the answer and citations in a folder where you can edit files. Open the note to recheck its citations. Because notes can contain source material, a reader needs access to both the note and all of its dependencies. After a source is updated and indexed, members who still have access can open the note and review changes to its citations.
+
+Under **Settings → Q&A settings**, each member can set their own source-card display, reasoning strength and note preferences. Available reasoning levels depend on the current model and service. Administrators with the required permission continue to manage tenant settings such as prompts, tool bindings and model connections.
+
+Inside a folder, choose **Explore mode** to view relationships between documents and inspect supporting passages. The graph uses only files the current member may read. A change in folder permissions invalidates the old graph snapshot.
+
+Under **Settings → Data and privacy**, you can clear this account's conversations in the current workspace. Other members' conversations, files, indexes and the current question draft are kept. Stop this account's active answer before clearing its history.
+
+An administrator with tenant configuration access can also remove all folders and indexes in the current workspace from that page. Server originals, conversations, drafts, and model settings are kept. Wait for active indexing to finish first. Restore the folders under **Settings → File settings → Removed files and folders**.
+
+On the same page, **Clear all data** deletes all members' server-side conversations, drafts, and photos in the current workspace, removes its folder indexes and data source connections and staging files, resets its settings, and revokes its model credentials and API keys. It also clears the current account's search history in this browser; browser history on other devices is not cleared. Server originals, imported files, members, and folder permissions are kept, and folders can be restored. Other workspaces are unaffected. The tenant owner or an administrator must have management access to all affected folders, and must wait for indexing, data source syncs, and active answers in this workspace to finish. Excel hidden rows remain included by default after the reset.
+
+## Local CLI session (in development)
+
+The enterprise CLI session in the source tree can currently sign in, select a tenant, and sign out. It uses a separate local user session and does not store the password. Fast search, deep search, literal matching, and regex matching use the same CLI. `super-sag status` shows CLI access and Jev configuration for the selected tenant. `super-sag list` lists the folders the account can access and their indexed file counts, while `super-sag check <folder>` checks a permitted folder. The CLI can remove and restore registered files and folders, and register new files or folders already placed in the current tenant's library directory on the deployment host.
+
+```sh
+./app.sh enterprise --data-dir /srv/super-sag-enterprise session login \
+  --server https://192.168.1.20:8367 --login admin \
+  --tenant-id 00000000-0000-4000-8000-000000000001
+./app.sh enterprise --data-dir /srv/super-sag-enterprise session status
+./app.sh enterprise --data-dir /srv/super-sag-enterprise session select \
+  --tenant-id 00000000-0000-4000-8000-000000000001
+./app.sh enterprise --data-dir /srv/super-sag-enterprise session logout
+```
+
+Enter the account password when prompted and replace the example IP with the address shown by `./app.sh status`. The local CLI reads the CA certificate from that enterprise data directory to verify the service. HTTP is limited to a local loopback IP. The account must already belong to the selected tenant.
+
+On the deployment host, select the enterprise instance with an environment variable, then use the regular search command. `--path` is the actual folder path on the server. Results follow the account, selected tenant, and folder permissions. Deep search requires Jev.
+
+```sh
+export SAG_ENTERPRISE_DATA_DIR=/srv/super-sag-enterprise
+super-sag --fast "keyword" --path "/srv/super-sag-enterprise/tenants/<tenant-id>/web-library/<project-folder>"
+super-sag -F "exact text" --path "/srv/super-sag-enterprise/tenants/<tenant-id>/web-library/<project-folder>"
+unset SAG_ENTERPRISE_DATA_DIR
+```
+
+Members with folder write access can use `super-sag remove <file>` to remove one file from the knowledge base. Its original remains on the server; use `super-sag add <file>` to restore the removed original and wait for indexing, or restore it in the web workspace. If a deployment operator has already placed a new file in an authorized folder of the current tenant, `super-sag add <file>` registers and indexes the original without moving it.
+
+A deployment operator can also copy a new directory into the current tenant's `web-library` and run `super-sag add <folder>` to register and index it. Adding a top-level project requires the tenant owner or an administrator; registering a new inherited subfolder requires Write access to its parent. Using `--types md,docx` to change the new folder's index rules also requires Manage access to the parent. The entire tree and its originals are checked before registration. Hidden entries are skipped and symbolic links are rejected. Running `add` again on a registered folder registers new files and subfolders and reindexes the originals; it requires Manage access to that folder and all descendants. Explicitly removed entries stay removed, and hidden entries and symbolic links are skipped during the scan. Removing or restoring a folder also requires Manage access to that folder and all descendants. Files elsewhere on the server must first be placed in an authorized library folder of the current tenant; the enterprise CLI does not fall back to a personal knowledge base.
+
+An administrator with tenant configuration access can enable or disable the current tenant's CLI access under **Settings → CLI**, configure its Jev using `super-sag config`, or re-enable CLI access with `super-sag config --enable`. Disabling it stops that tenant's active CLI queries; the API and MCP are unaffected by this switch. Other members can view its status but cannot change tenant configuration.
+
+## Connect to the API and MCP
+
+In the current workspace, open **Settings → Remote service** to create an API key. Select folders you have permission to manage and optionally set an expiration. The list shows when each key was created, its expiration, and its last use. The full key is shown only once, when it is created. Store it securely; you can also copy an MCP connection configuration at that time.
+
+Each key belongs to the current tenant and its issuing member. It can only read files that are both within the selected folders and currently readable by that member. A restricted subfolder does not become accessible merely because its parent was selected. Changes to member permissions or the key scope take effect immediately and cancel in-flight requests. A revoked key cannot be restored.
+
+Use the service address on that page for the read-only `/v1/status`, `/v1/folders`, and `/v1/search` endpoints, or use the MCP address with the `folders`, `search`, and `match` tools. Requests authenticate with `Authorization: Bearer <API_KEY>`. Fast search and text matching do not require Jev. For remote access, use the HTTPS address configured above. See the [API reference](/en/docs/api) for request parameters.
+
+In the enterprise web workspace, conversion results can be kept in the current tenant's application data directory or inside its library folders. The web workspace cannot specify a custom directory on the server.
+
+Enterprise tenants index hidden Excel rows by default. An administrator with tenant configuration access can change and save this in **Settings → File settings**. A deployment operator can also stop the enterprise service and run the following command. Super-SAG updates the affected Excel indexes when the service starts. Use `--hidden-rows include` to include hidden rows again.
+
+```sh
+./app.sh enterprise --data-dir /srv/super-sag-enterprise configure-excel \
+  --tenant-id 00000000-0000-4000-8000-000000000001 --hidden-rows exclude
+```
+
+An administrator with tenant configuration access can configure the answer model and Jev under **Settings → Models**. A deployment operator can also use the following commands, which prompt for credentials. Replace the example tenant ID, URL, and model with your deployment settings.
+
+```sh
+./app.sh enterprise --data-dir /srv/super-sag-enterprise configure-model \
+  --tenant-id 00000000-0000-4000-8000-000000000001 --kind answer \
+  --url https://models.example.org/v1 --model answer-model
+./app.sh enterprise --data-dir /srv/super-sag-enterprise configure-model \
+  --tenant-id 00000000-0000-4000-8000-000000000001 --kind jev \
+  --url https://api.302ai.cn/typesafeai/v1 --model jev-latest
+```
+
+With an answer model configured, the built-in tools can still match and read indexed text and calculate. Jev enables SAG2 semantic search and reranking. For other setup options, see [personal Web service](/en/docs/remote-access) and [models](/en/docs/models).

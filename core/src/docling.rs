@@ -208,6 +208,9 @@ enum InstallSource {
 
 pub struct Docling {
     home: PathBuf,
+    // Enterprise tenants keep their own work directory while reading one
+    // platform-managed, immutable component installation.
+    shared_home: Option<PathBuf>,
     ocr_workers: Arc<crate::docling_worker::WorkerPool>,
     source: Mutex<Option<PathBuf>>,
     status: Arc<Mutex<DoclingStatus>>,
@@ -257,6 +260,7 @@ impl Docling {
             .min(4);
         Self {
             home: data.join("docling"),
+            shared_home: None,
             ocr_workers: Arc::new(crate::docling_worker::WorkerPool::new(worker_capacity)),
             source: Mutex::new(None),
             status: Arc::new(Mutex::new(DoclingStatus::default())),
@@ -267,6 +271,18 @@ impl Docling {
             usage: RwLock::new(()),
         }
     }
+    pub(crate) fn new_enterprise(data: &Path, enterprise_root: &Path) -> Self {
+        let mut converter = Self::new(data);
+        converter.shared_home = Some(enterprise_root.join("docling"));
+        converter
+    }
+    fn component_home(&self, profile: DoclingProfile) -> PathBuf {
+        let root = self.shared_home.as_deref().unwrap_or(&self.home);
+        if profile == DoclingProfile::Media { root.join("media") } else { root.to_path_buf() }
+    }
+    fn active_component(&self, profile: DoclingProfile) -> Result<crate::docling_component::Runtime> {
+        crate::docling_component::active_for(&self.component_home(profile), profile)
+    }
     fn binary(&self, name: &str) -> PathBuf {
         self.home.join("bin").join(if cfg!(windows) {
             format!("{name}.exe")
@@ -275,7 +291,8 @@ impl Docling {
         })
     }
     pub fn installed(&self) -> bool {
-        crate::docling_component::active(&self.home).is_ok() || self.legacy_installed()
+        self.active_component(DoclingProfile::Documents).is_ok()
+            || (self.shared_home.is_none() && self.legacy_installed())
     }
     fn legacy_installed(&self) -> bool {
         crate::docling_component::read_control(&self.home.join("ready"), 256, "组件就绪标记")
@@ -288,7 +305,7 @@ impl Docling {
         match profile {
             DoclingProfile::Documents => self.installed(),
             DoclingProfile::Media => {
-                crate::docling_component::active_for(&self.home.join("media"), profile).is_ok()
+                self.active_component(profile).is_ok()
             }
         }
     }
@@ -351,6 +368,7 @@ impl Docling {
         Ok(())
     }
     pub fn uninstall(&self) -> Result<()> {
+        if self.shared_home.is_some() { bail!("企业共享组件由服务器部署者统一管理") }
         let mut status = self.status.lock().unwrap();
         if status.running {
             bail!("Docling 正在安装，请先取消下载再卸载")
@@ -390,7 +408,7 @@ impl Docling {
     pub fn import_component(self: &Arc<Self>, path: PathBuf, proxy: ModelProxy) -> Result<()> {
         if path.join("manifest.json").is_file() {
             let source = InstallSource::Component(path.canonicalize()?);
-            return self.start_profiles_from(vec![DoclingProfile::Documents], Some(source), proxy);
+            return self.start_profiles_from(vec![DoclingProfile::Documents], Some(source), proxy, false);
         }
         // Extracting the archive may add one folder level, e.g. uv-<platform>/uv.
         let uv = walkdir::WalkDir::new(&path)
@@ -403,20 +421,27 @@ impl Docling {
             bail!("所选目录既不是完整组件（缺少 manifest.json），也不包含 {UV_EXECUTABLE}，请选择解压后的目录")
         };
         let source = InstallSource::Uv(uv.path().canonicalize()?);
-        self.start_profiles_from(vec![DoclingProfile::Documents], Some(source), proxy)
+        self.start_profiles_from(vec![DoclingProfile::Documents], Some(source), proxy, false)
+    }
+    pub(crate) fn replace_component(self: &Arc<Self>, path: PathBuf, proxy: ModelProxy) -> Result<()> {
+        if !path.join("manifest.json").is_file() { bail!("预构建组件缺少 manifest.json") }
+        let source = InstallSource::Component(path.canonicalize()?);
+        self.start_profiles_from(vec![DoclingProfile::Documents], Some(source), proxy, true)
     }
     pub fn start_profiles(self: &Arc<Self>, profiles: Vec<DoclingProfile>, proxy: ModelProxy) -> Result<()> {
-        self.start_profiles_from(profiles, None, proxy)
+        self.start_profiles_from(profiles, None, proxy, false)
     }
     pub fn start_from_resource(self: &Arc<Self>, profiles: Vec<DoclingProfile>, proxy: ModelProxy) -> Result<()> {
-        self.start_profiles_from(profiles, Some(InstallSource::Resource), proxy)
+        self.start_profiles_from(profiles, Some(InstallSource::Resource), proxy, false)
     }
     fn start_profiles_from(
         self: &Arc<Self>,
         profiles: Vec<DoclingProfile>,
         source: Option<InstallSource>,
         proxy: ModelProxy,
+        replace: bool,
     ) -> Result<()> {
+        if self.shared_home.is_some() { bail!("企业共享组件由服务器部署者统一管理") }
         let profiles: Vec<_> = [DoclingProfile::Documents, DoclingProfile::Media]
             .into_iter()
             .filter(|profile| profiles.contains(profile))
@@ -437,7 +462,7 @@ impl Docling {
         if status.running {
             bail!("Docling 正在下载")
         }
-        if profiles.iter().all(|profile| self.has_profile(*profile)) {
+        if !replace && profiles.iter().all(|profile| self.has_profile(*profile)) {
             return Ok(());
         }
         self.cancel.store(false, Ordering::Relaxed);
@@ -452,7 +477,7 @@ impl Docling {
         let this = self.clone();
         std::thread::spawn(move || {
             let result = profiles.into_iter().try_for_each(|profile| {
-                if this.has_profile(profile) {
+                if !replace && this.has_profile(profile) {
                     return Ok(());
                 }
                 let mut view = this.profile_view(profile);
@@ -496,6 +521,7 @@ impl Docling {
             } else {
                 self.home.clone()
             },
+            shared_home: self.shared_home.clone(),
             ocr_workers: self.ocr_workers.clone(),
             source: Mutex::new(self.source.lock().unwrap().clone()),
             status: self.status.clone(),
@@ -1257,8 +1283,7 @@ impl Docling {
         runtime: &sag_protocol::runtime::RuntimeSettings,
         cancel: &dyn Fn() -> bool,
     ) -> Result<crate::docling_worker::ImageOutcome> {
-        let component =
-            crate::docling_component::active_for(&self.home, DoclingProfile::Documents).ok();
+        let component = self.active_component(DoclingProfile::Documents).ok();
         let legacy_python = self.home.join(if cfg!(windows) {
             "tools/docling-slim/Scripts/python.exe"
         } else {
@@ -1268,8 +1293,7 @@ impl Docling {
             .as_ref()
             .map(|component| (component.root.clone(), component.models.clone()))
             .or_else(|| {
-                legacy_python
-                    .is_file()
+                (self.shared_home.is_none() && legacy_python.is_file())
                     .then(|| (legacy_python.clone(), self.home.join("models")))
             })
         else {
@@ -1392,11 +1416,7 @@ impl Docling {
             };
             return Err(ComponentMissing(message.into()).into());
         }
-        let component_home = if profile == DoclingProfile::Media {
-            self.home.join("media")
-        } else {
-            self.home.clone()
-        };
+        let component_home = self.component_home(profile);
         let cancelled = || cancel();
         if fs::metadata(source)?.len() > runtime.conversion_input_mib as u64 * 1024 * 1024 {
             return Err(crate::process_supervisor::Failure::new(

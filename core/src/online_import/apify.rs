@@ -509,16 +509,12 @@ struct Counts {
     empty: usize,
 }
 
-async fn import(
-    service: &Service,
-    apify: &Apify<'_>,
-    run: &str,
-    directory: &str,
-    offset: usize,
-    preset: bool,
-    mut mapping: ApifyMapping,
-    saved: Option<Source>,
+async fn import_with_commit(
+    service: &Service, apify: &Apify<'_>, run: &str, directory: &str, offset: usize,
+    preset: bool, mut mapping: ApifyMapping, saved: Option<Source>,
+    commit: Option<super::EnterpriseSave<'_>>,
 ) -> Result<Value> {
+    ensure!(!service.store.is_enterprise() || saved.is_some(), "企业导入需要已授权的连接");
     let _access = service
         .online_import
         .access
@@ -561,7 +557,12 @@ async fn import(
         let mut credentials = saved_credentials(service, &source.id)?;
         credentials.mapping = Some(mapping);
         let secret = serde_json::to_string(&credentials)?;
-        models::save_online_secret(&service.data_dir, &source.id, Some(&secret))?;
+        if let Some(commit) = commit {
+            commit(&source, Some(&secret), None)?;
+        } else {
+            ensure!(!service.store.is_enterprise(), "企业数据源需要目录授权");
+            models::save_online_secret(&service.data_dir, &source.id, Some(&secret))?;
+        }
     }
     Ok(json!({
         "directory": source.directory, "imported": counts.imported, "updated": counts.updated,
@@ -602,11 +603,12 @@ fn write_page(
                     indexed_root =
                         ensure_index_root(service, source, directory, documents.as_deref(), true)?;
                 }
-                let root = indexed_root.as_ref().context("无法添加 Apify 导入目录")?;
-                service.scan.send(indexer::IndexRequest::Paths {
-                    root: root.clone(),
-                    paths: vec![path.canonicalize()?],
-                })?;
+                if let Some(root) = indexed_root.as_ref() {
+                    service.scan.send(indexer::IndexRequest::Paths {
+                        root: root.clone(),
+                        paths: vec![path.canonicalize()?],
+                    })?;
+                }
             }
         }
     }
@@ -723,6 +725,13 @@ pub(super) async fn handle(
     connection: Option<&str>,
     action: ApifyAction,
 ) -> Result<Value> {
+    handle_with_commit(service, token, connection, action, None).await
+}
+
+pub(super) async fn handle_with_commit(
+    service: &Service, token: &str, connection: Option<&str>, action: ApifyAction,
+    commit: Option<super::EnterpriseSave<'_>>,
+) -> Result<Value> {
     let token = token.trim();
     match action {
         ApifyAction::Store { search, offset } => {
@@ -838,14 +847,20 @@ pub(super) async fn handle(
                 input,
                 mapping,
             })?;
-            models::save_online_secret(&service.data_dir, &source.id, Some(&credentials))?;
-            service.store.connection().execute(
-                "INSERT INTO online_sources(id,config,next_at) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET config=excluded.config,next_at=excluded.next_at",
-                params![source.id, serde_json::to_string(&source)?,next],
-            )?;
+            if let Some(commit) = commit {
+                commit(&source, Some(&credentials), next)?;
+            } else {
+                ensure!(!service.store.is_enterprise(), "企业数据源需要目录授权");
+                models::save_online_secret(&service.data_dir, &source.id, Some(&credentials))?;
+                service.store.connection().execute(
+                    "INSERT INTO online_sources(id,config,next_at) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET config=excluded.config,next_at=excluded.next_at",
+                    params![source.id, serde_json::to_string(&source)?,next],
+                )?;
+            }
             return Ok(json!(source));
         }
         ApifyAction::RemoveConnection => {
+            ensure!(!service.store.is_enterprise(), "企业数据源需要目录授权");
             let id = connection.context("连接不存在")?;
             let _access = service
                 .online_import
@@ -885,14 +900,22 @@ pub(super) async fn handle(
         origin: ORIGIN,
         token,
     };
-    execute(service, &apify, action, saved).await
+    execute_with_commit(service, &apify, action, saved, commit).await
 }
 
+#[cfg(test)]
 async fn execute(
     service: &Service,
     apify: &Apify<'_>,
     action: ApifyAction,
     saved: Option<Source>,
+) -> Result<Value> {
+    execute_with_commit(service, apify, action, saved, None).await
+}
+
+async fn execute_with_commit(
+    service: &Service, apify: &Apify<'_>, action: ApifyAction, saved: Option<Source>,
+    commit: Option<super::EnterpriseSave<'_>>,
 ) -> Result<Value> {
     match action {
         ApifyAction::Describe { actor } => apify.describe(&actor).await,
@@ -948,8 +971,8 @@ async fn execute(
             preset,
             mapping,
         } => {
-            import(
-                service, apify, &run, &directory, offset, preset, mapping, saved,
+            import_with_commit(
+                service, apify, &run, &directory, offset, preset, mapping, saved, commit,
             )
             .await
         }

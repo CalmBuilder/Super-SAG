@@ -5,6 +5,7 @@
  import Switch from './ui/Switch.svelte';
  import {api} from '../lib/api';
  import {web} from '../lib/web-connection';
+ import {enterprise} from '../lib/enterprise-connection';
  import {icon} from '../lib/icons';
  import {t} from '../lib/i18n';
  import {displayPath} from '../lib/domain';
@@ -13,6 +14,7 @@
  export let access:CliAccess|undefined=undefined;
  export let pending=false;
  export let saving=false;
+ export let readonly=false;
  export let connection='';
  export let connectionOpen=false;
  export let connectionSuccessUntil=0;
@@ -25,7 +27,7 @@
  let savedAccess:CliAccess|undefined;
  const successFadeDuration=window.matchMedia('(prefers-reduced-motion: reduce)').matches?0:800;
  const names:Record<string,string>={'claude-code':'Claude Code',codex:'Codex',opencode:'OpenCode'};
- $: disabled=pending||saving;
+ $: disabled=pending||saving||readonly;
  $: unsaved=!!access&&!!savedAccess&&access.enabled!==savedAccess.enabled;
  $: integrations=installations.filter(item=>item.name in names);
  $: showConnectionFeedback(connection,connectionSuccessUntil);
@@ -96,7 +98,7 @@
      <div><strong>{$t('启用 CLI')}</strong>{#if !web}<p>{$t('首次启动自动安装并启用。搜索当前目录下已加入知识库的内容。')}</p>{/if}</div>
      <Switch checked={access.enabled} onCheckedChange={enabled=>{access={enabled};if(!enabled)clearConnection();}} disabled={disabled} label={$t('启用 CLI')}/>
     </div>
-    <p class="cli-auto-scope">{$t('无需选择授权范围。Agent 可运行 super-sag add，将当前项目加入知识库后搜索。')}</p>
+    <p class="cli-auto-scope">{$t(enterprise?'CLI 使用已登录账号的当前租户，并受目录权限约束。':'无需选择授权范围。Agent 可运行 super-sag add，将当前项目加入知识库后搜索。')}</p>
     {#if unsaved&&!web}<p class="cli-auto-scope">{$t('请先保存 CLI 开关，再测试连接。')}</p>{/if}
     {#if connection}
      <div class="cli-connection-result">

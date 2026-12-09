@@ -251,13 +251,18 @@ fn match_documents(
         }));
     }
     let bases: Vec<PathBuf> = resolved.iter().map(PathBuf::from).collect();
+    let walk_scope = access.enterprise_walk_files(&resolved).transpose()?.unwrap_or_else(|| resolved.clone());
+    if walk_scope.is_empty() {
+        return Ok(json!({"mode":input.mode,"elapsed_ms":started.elapsed().as_millis() as u64,
+            "matched":false,"truncated":false,"results":[]}));
+    }
     let settings = store.settings().map_err(ApiError::internal)?;
     let tools = SagTools {
         store: store.clone(),
         http,
         data_dir,
         settings,
-        scope: resolved,
+        scope: walk_scope,
         references: vec![],
         enabled: vec![],
         cancel: cancel.clone(),
@@ -482,6 +487,7 @@ impl ServerHandler for StdioTools {
                     cancel,
                     started,
                     id,
+                    super::SearchExecution::default(),
                 )
                 .await
             }
@@ -541,11 +547,13 @@ pub(super) async fn handle(
     started: Instant,
     id: &str,
     local: SocketAddr,
+    external_host: Option<String>,
 ) -> Result<HttpResponse, ApiError> {
     let mut hosts = vec![local.to_string()];
     if local.ip().is_loopback() {
         hosts.push(format!("localhost:{}", local.port()));
     }
+    if let Some(host) = external_host { if !hosts.contains(&host) { hosts.push(host); } }
     let handler = ApiTools {
         service,
         access,

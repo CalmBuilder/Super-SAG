@@ -1,0 +1,1800 @@
+use super::{listen_http, response, web, ApiError, HttpResponse};
+use crate::enterprise::{
+    control::{self, Control, Rejected, Scope, Session},
+    library::{
+        FolderCreation, KeyCreate, KeyRevoke, KeyUpdate, Permissions, QuestionDraft, Rename,
+        SearchAccess, SourceRevision, StoredChat, Upload,
+    },
+};
+use anyhow::{ensure, Result};
+use http_body_util::{BodyExt, Limited, StreamBody};
+use hyper::{
+    body::{Bytes, Frame, Incoming},
+    header, Method, Request, Response, StatusCode,
+};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::{Arc, Mutex, Weak},
+    time::{Duration, Instant},
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::{
+    net::TcpListener,
+    sync::{mpsc, Semaphore},
+    task::JoinSet,
+};
+use tokio_rustls::{rustls, TlsAcceptor};
+use tokio_util::sync::CancellationToken;
+
+mod settings;
+mod workspace;
+mod notes;
+mod explore;
+mod program;
+mod cli;
+mod online;
+mod artifact;
+mod fold;
+
+const COOKIE: &str = "sag_enterprise";
+
+struct Http {
+    control: Arc<Control>,
+    library: crate::enterprise::library::Library,
+    origin: Option<String>,
+    direct_tls: bool,
+    passwords: Semaphore,
+    undo: Mutex<HashMap<String, workspace::ChatUndo>>,
+    summary_sources: Mutex<HashMap<String, SummarySource>>,
+    graphs: Mutex<HashMap<String, explore::GraphTicket>>,
+    history_locks: Mutex<HashMap<(String, String), Weak<tokio::sync::RwLock<()>>>>,
+    tenant_history_locks: Mutex<HashMap<String, Weak<tokio::sync::RwLock<()>>>>,
+    artifact_tickets: Mutex<HashMap<String, artifact::Ticket>>,
+}
+
+impl Http {
+    fn tenant_history_lock(&self, caller: &Scope) -> Result<Arc<tokio::sync::RwLock<()>>> {
+        let mut locks = self.tenant_history_locks.lock().map_err(|_| control::stale())?;
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(&caller.tenant_id).and_then(Weak::upgrade) { return Ok(lock); }
+        let lock = Arc::new(tokio::sync::RwLock::new(()));
+        locks.insert(caller.tenant_id.clone(), Arc::downgrade(&lock));
+        Ok(lock)
+    }
+
+    fn history_lock(&self, caller: &Scope) -> Result<Arc<tokio::sync::RwLock<()>>> {
+        let mut locks = self.history_locks.lock().map_err(|_| control::stale())?;
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let key = (caller.tenant_id.clone(), caller.member_id.clone());
+        if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) { return Ok(lock); }
+        let lock = Arc::new(tokio::sync::RwLock::new(()));
+        locks.insert(key, Arc::downgrade(&lock));
+        Ok(lock)
+    }
+}
+
+#[derive(Clone)]
+struct SummarySource {
+    session: String,
+    tenant: String,
+    scope_version: i64,
+    acl_version: i64,
+    created: Instant,
+    candidate: sag_protocol::types::Candidate,
+    source: SourceRevision,
+}
+
+pub async fn serve_enterprise(
+    data: PathBuf,
+    listen: SocketAddr,
+    origin: Option<String>,
+    stop: CancellationToken,
+) -> Result<()> {
+    serve_enterprise_inner(data, listen, origin, None, stop).await
+}
+
+/// Direct TLS for the Linux enterprise listener. The existing loopback HTTP
+/// entry remains available for deployments using their own HTTPS proxy.
+pub async fn serve_enterprise_tls(
+    data: PathBuf,
+    listen: SocketAddr,
+    origin: String,
+    certificate: PathBuf,
+    private_key: PathBuf,
+    stop: CancellationToken,
+) -> Result<()> {
+    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    let certificates = CertificateDer::pem_file_iter(&certificate)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    ensure!(!certificates.is_empty(), "HTTPS 证书文件中没有证书");
+    let key = PrivateKeyDer::from_pem_file(&private_key)?;
+    let config = rustls::ServerConfig::builder_with_provider(
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+    )
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(certificates, key)?;
+    serve_enterprise_inner(data, listen, Some(origin), Some(TlsAcceptor::from(Arc::new(config))), stop).await
+}
+
+async fn serve_enterprise_inner(
+    data: PathBuf,
+    listen: SocketAddr,
+    origin: Option<String>,
+    tls: Option<TlsAcceptor>,
+    stop: CancellationToken,
+) -> Result<()> {
+    let origin = origin.as_deref().map(web::external_origin).transpose()?;
+    ensure!(
+        origin
+            .as_ref()
+            .is_none_or(|origin| origin.starts_with("https://")),
+        "企业外部网页地址须使用 HTTPS"
+    );
+    ensure!(
+        tls.is_some() || listen.ip().is_loopback(),
+        "企业服务内部 HTTP 只能监听回环地址；请通过 HTTPS 反向代理提供外部访问"
+    );
+    ensure!(tls.is_none() || origin.is_some(), "直接提供 HTTPS 时必须指定浏览器访问地址");
+    let control = Control::open(&data)?;
+    let _instance = crate::cli_service::lock_instance(&control.data)?;
+    crate::enterprise::library::recover_all_file_intents(&control)?;
+    ensure!(web::available(), "请先构建包含 Web 页面的开发版 CLI");
+    let listener = TcpListener::bind(listen).await?;
+    println!(
+        "企业知识库：{}",
+        origin
+            .clone()
+            .unwrap_or_else(|| format!("http://{}", listener.local_addr().unwrap()))
+    );
+    let http = Arc::new(Http {
+        control: Arc::new(control),
+        library: Default::default(),
+        origin,
+        direct_tls: tls.is_some(),
+        passwords: Semaphore::new(2),
+        undo: Default::default(),
+        summary_sources: Default::default(),
+        graphs: Default::default(),
+        history_locks: Default::default(),
+        tenant_history_locks: Default::default(),
+        artifact_tickets: Default::default(),
+    });
+    let online_stop = stop.child_token();
+    let online_scheduler = tokio::spawn(online::schedule(http.clone(), online_stop.clone()));
+    let artifact_stop = stop.child_token();
+    let artifact_scheduler = tokio::spawn(artifact::schedule(http.clone(), artifact_stop.clone()));
+    let state = http.clone();
+    let handler = move |request, disconnected, local| {
+        let http = state.clone();
+        async move {
+            let request_id = uuid::Uuid::new_v4().to_string();
+            match route(&http, request, local, &request_id, disconnected).await {
+                Ok(result) => result,
+                Err(error) => api_error(error).response(&request_id),
+            }
+        }
+    };
+    let result = match tls {
+        Some(acceptor) => listen_https(listener, stop, acceptor, handler).await,
+        None => listen_http(listener, stop, handler).await,
+    };
+    online_stop.cancel();
+    artifact_stop.cancel();
+    online_scheduler.await?;
+    artifact_scheduler.await?;
+    http.library.finish().await?;
+    result
+}
+
+async fn listen_https<F, H>(listener: TcpListener, stop: CancellationToken, acceptor: TlsAcceptor, handler: F) -> Result<()>
+where
+    F: Fn(Request<Incoming>, CancellationToken, SocketAddr) -> H + Clone + Send + 'static,
+    H: std::future::Future<Output = HttpResponse> + Send + 'static,
+{
+    let connections = Arc::new(Semaphore::new(64));
+    let mut jobs = JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => break,
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                let Ok(permit) = connections.clone().try_acquire_owned() else { continue };
+                let local = stream.local_addr()?;
+                let handler = handler.clone();
+                let acceptor = acceptor.clone();
+                let shutdown = stop.clone();
+                jobs.spawn(async move {
+                    let _permit = permit;
+                    let stream = tokio::select! {
+                        _ = shutdown.cancelled() => return,
+                        result = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)) => {
+                            match result { Ok(Ok(stream)) => stream, _ => return }
+                        }
+                    };
+                    let disconnected = CancellationToken::new();
+                    let _guard = disconnected.clone().drop_guard();
+                    let disconnect = disconnected.clone();
+                    let service = hyper::service::service_fn(move |request| {
+                        let response = handler(request, disconnected.clone(), local);
+                        async move { Ok::<_, std::convert::Infallible>(response.await) }
+                    });
+                    let mut builder = hyper::server::conn::http1::Builder::new();
+                    builder.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(10));
+                    let connection = builder.serve_connection(TokioIo::new(stream), service);
+                    tokio::pin!(connection);
+                    let result = tokio::select! {
+                        result = &mut connection => result,
+                        _ = shutdown.cancelled() => { connection.as_mut().graceful_shutdown(); connection.await },
+                    };
+                    disconnect.cancel();
+                    if let Err(error) = result {
+                        if !error.is_incomplete_message() && !error.is_closed() {
+                            eprintln!("企业 HTTPS 连接结束：{error}");
+                        }
+                    }
+                });
+            },
+            result = jobs.join_next(), if !jobs.is_empty() => { result.unwrap()?; },
+        }
+    }
+    drop(listener);
+    while let Some(result) = jobs.join_next().await { result?; }
+    Ok(())
+}
+
+fn api_error(error: anyhow::Error) -> ApiError {
+    if let Some(Rejected(status, code, message)) = error.downcast_ref::<Rejected>() {
+        return ApiError::new(
+            StatusCode::from_u16(*status).expect("known HTTP status"),
+            code,
+            message,
+        );
+    }
+    if error.is::<crate::models::DecisionRequestError>() {
+        eprintln!("企业检索模型请求失败：{error:#}");
+        return ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "decision_request_failed",
+            "检索模型请求失败，请检查租户评分服务配置",
+        );
+    }
+    eprintln!("企业请求失败：{error:#}");
+    ApiError::internal("企业操作失败")
+}
+
+fn origin(http: &Http, request: &Request<Incoming>, local: SocketAddr, program: bool) -> Result<bool> {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .ok_or_else(control::denied)?;
+    let authority: hyper::http::uri::Authority = host.parse().map_err(|_| control::denied())?;
+    let name = authority.host().trim_matches(['[', ']']);
+    let secure = http.origin.as_ref().is_some_and(|configured| {
+        web::external_origin(&format!("https://{host}")).is_ok_and(|actual| &actual == configured)
+    });
+    if http.direct_tls && !secure { return Err(control::denied()); }
+    let expected = if secure {
+        http.origin.clone().expect("verified configured origin")
+    } else {
+        let local_host = name.eq_ignore_ascii_case("localhost")
+            || name.parse::<IpAddr>().ok() == Some(local.ip());
+        if !local.ip().is_loopback()
+            || !local_host
+            || authority.port_u16().unwrap_or(80) != local.port()
+        {
+            return Err(control::denied());
+        }
+        web::external_origin(&format!("http://{host}")).map_err(|_| control::denied())?
+    };
+    let request_origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok());
+    if request_origin.is_some_and(|value| value != expected)
+        || !program && request.method() != Method::GET && request_origin != Some(expected.as_str())
+    {
+        return Err(control::denied());
+    }
+    Ok(secure)
+}
+
+fn cookie(request: &Request<Incoming>) -> Option<&str> {
+    request
+        .headers()
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == COOKIE)
+        .map(|(_, value)| value)
+        .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+fn set_cookie(response: &mut HttpResponse, token: &str, secure: bool) {
+    let seconds = if token.is_empty() { 0 } else { 12 * 3600 };
+    let secure = if secure { "; Secure" } else { "" };
+    let value =
+        format!("{COOKIE}={token}; Path=/; Max-Age={seconds}; HttpOnly; SameSite=Strict{secure}");
+    response
+        .headers_mut()
+        .insert(header::SET_COOKIE, value.parse().expect("valid cookie"));
+}
+
+pub(super) async fn body<T: serde::de::DeserializeOwned>(request: Request<Incoming>) -> Result<T> {
+    body_with_limit(request, 16 * 1024).await
+}
+
+async fn body_with_limit<T: serde::de::DeserializeOwned>(request: Request<Incoming>, limit: usize) -> Result<T> {
+    if !request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|kind| kind.split(';').next() == Some("application/json"))
+    {
+        return Err(control::invalid());
+    }
+    let body = tokio::time::timeout(
+        Duration::from_secs(15),
+        Limited::new(request.into_body(), limit).collect(),
+    )
+    .await
+    .map_err(|_| control::invalid())?
+    .map_err(|_| control::invalid())?;
+    serde_json::from_slice(&body.to_bytes()).map_err(|_| control::invalid())
+}
+
+fn view(control: &Control, session: &Session) -> Result<Value> {
+    let acl_version = session
+        .tenant_id
+        .as_ref()
+        .and_then(|tenant| control.scope(session, tenant, session.scope_version).ok())
+        .map(|caller| caller.acl_version);
+    Ok(json!({
+        "login":session.login, "tenant_id":session.tenant_id, "member_id":session.member_id,
+        "scope_version":session.scope_version, "acl_version":acl_version,
+        "is_system_admin":session.is_system_admin, "memberships":control.memberships(session)?
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Login {
+    login: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlatformUserState {
+    login: String,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlatformTenant {
+    tenant_id: uuid::Uuid,
+    name: String,
+    owner: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlatformTenantState {
+    tenant_id: String,
+    enabled: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlatformNetwork {
+    allow_lan_api: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Switch {
+    tenant_id: String,
+    scope_version: i64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Accept {
+    member_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Invite {
+    login: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeMember {
+    member_id: String,
+    action: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderId {
+    folder_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderIndexSave {
+    folder_id: String,
+    options: sag_protocol::types::FolderIndexOptions,
+    rebuild: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConvertedSave {
+    file_id: String,
+    revision: i64,
+    expected_hash: String,
+    body: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileAction {
+    file_id: String,
+    revision: Option<i64>,
+    action: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Search {
+    query: String,
+    mode: String,
+    page: Option<usize>,
+    #[serde(default)]
+    scope: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SummaryRequest {
+    question: String,
+    tickets: Vec<String>,
+    #[serde(default)]
+    reasoning_effort: Option<sag_protocol::types::ReasoningEffort>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ask {
+    question: String,
+    conversation_id: Option<String>,
+    #[serde(default)]
+    images: Vec<String>,
+    #[serde(default)]
+    scope: Vec<String>,
+    #[serde(default)]
+    references: Vec<String>,
+    replace_from: Option<usize>,
+    model: Option<String>,
+    #[serde(default)]
+    help: bool,
+    reasoning_effort: Option<sag_protocol::types::ReasoningEffort>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiscardPhotos {
+    ids: Vec<String>,
+}
+
+async fn route(
+    http: &Arc<Http>,
+    request: Request<Incoming>,
+    local: SocketAddr,
+    request_id: &str,
+    disconnected: CancellationToken,
+) -> Result<HttpResponse> {
+    let path = request.uri().path().to_owned();
+    let method = request.method().clone();
+    let is_program = path == "/mcp" || path.starts_with("/v1/");
+    let secure = origin(http, &request, local, is_program)?;
+    if is_program {
+        return program::handle(http,request,local,request_id,disconnected).await;
+    }
+    if !path.starts_with("/enterprise/") {
+        if method == Method::GET {
+            return web::asset(&path, true).ok_or_else(control::missing);
+        }
+        return Err(control::missing());
+    }
+    let control = &http.control;
+    if path == "/enterprise/login" && method == Method::POST {
+        let previous = cookie(&request).map(str::to_owned);
+        let input = body::<Login>(request).await?;
+        let permit = http
+            .passwords
+            .try_acquire()
+            .map_err(|_| Rejected(429, "busy", "请稍后重试"))?;
+        let http = http.clone();
+        let token = tokio::task::spawn_blocking(move || {
+            http.control.sign_in(&input.login, &input.password)
+        })
+        .await??;
+        drop(permit);
+        if let Some(old) = previous {
+            control.sign_out(&old)?;
+        }
+        let mut result = response(StatusCode::OK, view(control, &control.session(&token)?)?);
+        set_cookie(&mut result, &token, secure);
+        return Ok(result);
+    }
+    let token = cookie(&request)
+        .ok_or_else(control::unauthenticated)?
+        .to_owned();
+    if path == "/enterprise/logout" && method == Method::POST {
+        control.sign_out(&token)?;
+        let mut result = response(StatusCode::OK, Value::Null);
+        set_cookie(&mut result, "", secure);
+        return Ok(result);
+    }
+    let session = control.session(&token)?;
+    let value = match (method, path.as_str()) {
+        (Method::GET, "/enterprise/session") => view(control, &session)?,
+        (Method::GET, "/enterprise/platform/users") => control.platform_users(&session)?,
+        (Method::GET, "/enterprise/platform/tenants") => control.platform_tenants(&session)?,
+        (Method::GET, "/enterprise/platform/network") => control.platform_network(&session)?,
+        (Method::POST, "/enterprise/platform/network") => {
+            let input = body::<PlatformNetwork>(request).await?;
+            control.platform_set_network(&session, input.allow_lan_api, request_id)?;
+            Value::Null
+        }
+        (Method::POST, "/enterprise/platform/users") => {
+            let input = body::<Login>(request).await?;
+            let permit = http.passwords.try_acquire().map_err(|_| Rejected(429, "busy", "请稍后重试"))?;
+            let control = control.clone();
+            let session = session.clone();
+            let id = request_id.to_owned();
+            let user = tokio::task::spawn_blocking(move ||
+                control.platform_add_user(&session, &input.login, &input.password, &id)).await??;
+            drop(permit);
+            json!({"id":user})
+        }
+        (Method::POST, "/enterprise/platform/user/state") => {
+            let input = body::<PlatformUserState>(request).await?;
+            control.platform_set_user_enabled(&session, &input.login, input.enabled, request_id)?;
+            Value::Null
+        }
+        (Method::POST, "/enterprise/platform/tenants") => {
+            let input = body::<PlatformTenant>(request).await?;
+            let control = control.clone();
+            let session = session.clone();
+            let id = request_id.to_owned();
+            tokio::task::spawn_blocking(move || control.platform_create_tenant(
+                &session, input.tenant_id, &input.name, &input.owner, &id)).await??;
+            Value::Null
+        }
+        (Method::POST, "/enterprise/platform/tenant/state") => {
+            let input = body::<PlatformTenantState>(request).await?;
+            control.platform_set_tenant_enabled(&session, &input.tenant_id, input.enabled, request_id)?;
+            Value::Null
+        }
+        (Method::POST, "/enterprise/switch") => {
+            let input = body::<Switch>(request).await?;
+            control.switch(&session, &input.tenant_id, input.scope_version)?;
+            view(control, &control.session(&token)?)?
+        }
+        (Method::POST, "/enterprise/accept") => {
+            let input = body::<Accept>(request).await?;
+            control.accept(&session, &input.member_id, request_id)?;
+            view(control, &control.session(&token)?)?
+        }
+        (
+            method,
+            action @ ("/enterprise/members" | "/enterprise/invite" | "/enterprise/member"),
+        ) => {
+            let tenant = request
+                .headers()
+                .get("x-sag-tenant")
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(control::stale)?;
+            let version = request
+                .headers()
+                .get("x-sag-scope")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(control::stale)?;
+            let caller = control.scope(&session, tenant, version)?;
+            match (method, action) {
+                (Method::GET, "/enterprise/members") => json!(control.members(&caller)?),
+                (Method::POST, "/enterprise/invite") => {
+                    let input = body::<Invite>(request).await?;
+                    json!({"member_id":control.invite(&caller,&input.login,request_id)?})
+                }
+                (Method::POST, "/enterprise/member") => {
+                    let input = body::<ChangeMember>(request).await?;
+                    control.edit_member(&caller, &input.member_id, &input.action, request_id)?;
+                    view(control, &control.session(&token)?)?
+                }
+                _ => return Err(control::missing()),
+            }
+        }
+        _ => return library_route(http.clone(), request, &session, request_id, disconnected).await,
+    };
+    Ok(response(StatusCode::OK, value))
+}
+
+fn query(request: &Request<Incoming>, name: &str) -> Result<String> {
+    let raw = request.uri().query().unwrap_or_default();
+    let url =
+        reqwest::Url::parse(&format!("http://local/?{raw}")).map_err(|_| control::invalid())?;
+    url.query_pairs()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
+        .ok_or_else(control::invalid)
+}
+
+fn citation(access: &SearchAccess, candidate: &sag_protocol::types::Candidate) -> Result<Value> {
+    if candidate.path.starts_with("sag-help/") {
+        return Ok(
+            json!({"name":candidate.title,"candidate":workspace::candidate(access,candidate)?}),
+        );
+    }
+    let path = candidate.source_path.as_deref().unwrap_or(&candidate.path);
+    let file = access.files.get(path).ok_or_else(control::stale)?;
+    Ok(
+        json!({"file_id":file.id,"name":file.name,"sha256":file.sha256,"revision":file.revision,"indexed_sha256":candidate.hash,
+        "heading":candidate.heading,"content":candidate.content,"start_line":candidate.start_line,
+        "end_line":candidate.end_line,"source_spans":candidate.source_spans,"table_row":candidate.table_row,
+        "candidate":workspace::candidate(access, candidate)?}),
+    )
+}
+
+fn search_citation(http: &Http, caller: &Scope, access: &SearchAccess, candidate: &sag_protocol::types::Candidate) -> Result<Value> {
+    let mut result = citation(access, candidate)?;
+    let path = candidate.source_path.as_deref().unwrap_or(&candidate.path);
+    let file = access.files.get(path).ok_or_else(control::stale)?;
+    let source = SourceRevision {
+        file_id: file.id.clone(), revision: file.revision, sha256: file.sha256.clone(),
+        indexed_sha256: candidate.hash.clone(),
+    };
+    if !access.has_source(&source) { return Err(control::stale()); }
+    let ticket = control::id();
+    let mut saved = http.summary_sources.lock().map_err(|_| control::stale())?;
+    saved.retain(|_, value| value.created.elapsed() < Duration::from_secs(1800));
+    while saved.len() >= 4096 {
+        if let Some(oldest) = saved.iter().min_by_key(|(_, value)| value.created).map(|(id, _)| id.clone()) {
+            saved.remove(&oldest);
+        }
+    }
+    saved.insert(ticket.clone(), SummarySource {
+        session: caller.session.digest.clone(), tenant: caller.tenant_id.clone(),
+        scope_version: caller.session.scope_version, acl_version: caller.acl_version,
+        created: Instant::now(), candidate: candidate.clone(), source,
+    });
+    result["candidate"]["summary_ticket"] = json!(ticket);
+    Ok(result)
+}
+
+fn named(access: &SearchAccess, entry: sag_protocol::types::Entry) -> Result<Value> {
+    let id = if entry.directory {
+        access.folders.get(&entry.path)
+    } else {
+        access.files.get(&entry.path).map(|record| &record.id)
+    };
+    Ok(
+        json!({"name":entry.name,"directory":entry.directory,"resource_id":id.ok_or_else(control::stale)?}),
+    )
+}
+
+async fn deep(
+    service: &Arc<crate::service::Service>,
+    indexed: &[String],
+    query: String,
+    cancel: CancellationToken,
+    authorize: &(dyn Fn() -> Result<()> + Send + Sync),
+) -> Result<Vec<sag_protocol::types::Candidate>> {
+    if indexed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let settings = service.store.settings()?;
+    if settings.jev.model.is_empty()
+        || (settings.jev.auth_mode != sag_protocol::types::ModelAuthMode::None
+            && !crate::models::has_secret(&service.data_dir, "jev")?)
+    {
+        return Err(Rejected(409, "decision_not_configured", "请先配置租户检索模型").into());
+    }
+    let tools = crate::sag_mcp::SagTools {
+        store: service.store.clone(),
+        http: service.model_http(),
+        data_dir: service.data_dir.clone(),
+        settings,
+        scope: indexed.to_vec(),
+        references: Vec::new(),
+        enabled: vec!["search".into()],
+        cancel,
+        progress: Arc::new(|_, _| {}),
+    };
+    Ok(tools
+        .search_authorized(json!({"query":query}), authorize)
+        .await?
+        .sources)
+}
+
+async fn guarded<T>(
+    http: &Http,
+    caller: &Scope,
+    disconnected: &CancellationToken,
+    cancel: &CancellationToken,
+    work: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let mut clock = tokio::time::interval(Duration::from_millis(100));
+    tokio::pin!(work);
+    loop {
+        tokio::select! {
+            biased;
+            _=disconnected.cancelled()=>{cancel.cancel();return Err(control::stale());}
+            _=clock.tick()=>{
+                if let Err(error)=http.control.read_scoped(caller,|_,_|Ok(())) {
+                    cancel.cancel();
+                    return Err(error);
+                }
+            }
+            value=&mut work=>{
+                http.control.read_scoped(caller,|_,_|Ok(()))?;
+                return value;
+            }
+        }
+    }
+}
+
+async fn search(
+    http: &Http,
+    caller: &Scope,
+    search: Search,
+    disconnected: &CancellationToken,
+) -> Result<Value> {
+    if search.query.trim().is_empty() || search.query.chars().count() > 2000 {
+        return Err(control::invalid());
+    }
+    let started = std::time::Instant::now();
+    let (service, mut access) = http.library.search_access(&http.control, caller)?;
+    access.restrict(&search.scope)?;
+    let terms = crate::text::search_terms(&search.query);
+    let page = search.page.unwrap_or(1).max(1);
+    let cancel = CancellationToken::new();
+    let result = guarded(http, caller, disconnected, &cancel, async {
+        let value = match search.mode.as_str() {
+            "name" => {
+                let page = service.store.search_name_page(
+                    &search.query,
+                    &[],
+                    page,
+                    &cancel,
+                    Some(&access.names),
+                )?;
+                let hits = page
+                    .entries
+                    .into_iter()
+                    .map(|entry| named(&access, entry))
+                    .collect::<Result<Vec<_>>>()?;
+                json!({"hits":hits,"pagination":page.pagination,"terms":terms})
+            }
+            "quick" => {
+                use sag_protocol::types::QuickSearchHit;
+                let originals = access.documents.values().cloned().collect::<Vec<_>>();
+                let page = service.store.quick_page_with_access(
+                    &search.query,
+                    &[],
+                    page,
+                    &cancel,
+                    Some((&access.names, &originals)),
+                )?;
+                let hits = page
+                    .hits
+                    .into_iter()
+                    .map(|hit| match hit {
+                        QuickSearchHit::Entry(entry) => named(&access, entry),
+                        QuickSearchHit::Candidate(candidate) => search_citation(http, caller, &access, &candidate),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                json!({"hits":hits,"pagination":page.pagination,"terms":page.terms})
+            }
+            "deep" => {
+                let authorize = || http.control.read_scoped(caller, |_, _| Ok(()));
+                let candidates = deep(
+                    &service,
+                    &access.indexed,
+                    search.query,
+                    cancel.clone(),
+                    &authorize,
+                )
+                .await?;
+                let hits = candidates
+                    .iter()
+                    .map(|candidate| search_citation(http, caller, &access, candidate))
+                    .collect::<Result<Vec<_>>>()?;
+                json!({"hits":hits,"terms":terms,"elapsed_ms":started.elapsed().as_millis() as u64})
+            }
+            _ => return Err(control::invalid()),
+        };
+        Ok(value)
+    })
+    .await;
+    cancel.cancel();
+    result
+}
+
+fn public_turn(access: &SearchAccess, turn: &sag_protocol::types::Message) -> Result<Value> {
+    Ok(
+        json!({"question":turn.question,"answer":turn.answer,"model":turn.model,
+        "images":turn.images.iter().map(|photo|json!({"id":photo.id,"name":photo.name})).collect::<Vec<_>>(),
+        "citations":turn.evidence.iter().map(|source|citation(access,source)).collect::<Result<Vec<_>>>()?}),
+    )
+}
+
+async fn answer(
+    http: &Http,
+    caller: &Scope,
+    input: Ask,
+    disconnect: &CancellationToken,
+    request_id: &str,
+    cancel: &CancellationToken,
+    events: &mpsc::Sender<Value>,
+) -> Result<Value> {
+    use crate::agent::{self, AgentOptions, AnswerDelta};
+    use sag_protocol::types::Message;
+    let question = input.question.trim();
+    if question.is_empty() && input.images.is_empty() || question.chars().count() > 2000 {
+        return Err(control::invalid());
+    }
+    if input.help
+        && (!input.scope.is_empty() || !input.references.is_empty() || !input.images.is_empty())
+    {
+        return Err(control::invalid());
+    }
+    let tenant_lock = http.tenant_history_lock(caller)?;
+    let _tenant_access = tenant_lock.read().await;
+    let (service, visible) = http.library.search_access(&http.control, caller)?;
+    let history_lock = http.history_lock(caller)?;
+    let _history_access = history_lock.read().await;
+    let mut access = visible.clone();
+    access.restrict(&input.scope)?;
+    let references: Vec<_> = input
+        .references
+        .iter()
+        .map(|id| {
+            access
+                .documents
+                .iter()
+                .find(|(_, original)| {
+                    access
+                        .files
+                        .get(*original)
+                        .is_some_and(|file| &file.id == id)
+                })
+                .map(|(path, _)| path.clone())
+                .ok_or_else(control::missing)
+        })
+        .collect::<Result<_>>()?;
+    let mut chat = if let Some(id) = input.conversation_id.as_ref() {
+        http.library
+            .chat(&http.control, caller, &service, &visible, id)?
+    } else {
+        StoredChat::new(if question.is_empty() {
+            "照片提问"
+        } else {
+            question
+        })
+    };
+    if chat
+        .conversation
+        .messages
+        .iter()
+        .any(|message| message.help != input.help)
+    {
+        return Err(control::invalid());
+    }
+    let mut settings = service.store.settings()?;
+    if let Some(model) = input.model {
+        if model != settings.answer.model && !settings.answer.models.contains(&model) {
+            return Err(control::invalid());
+        }
+        settings.answer.model = model;
+    }
+    if input.reasoning_effort.is_some() {
+        settings.answer.reasoning_effort = input.reasoning_effort;
+    }
+    let image_ids = if let Some(index) = input.replace_from {
+        chat.conversation
+            .messages
+            .get(index)
+            .ok_or_else(control::missing)?
+            .images
+            .iter()
+            .map(|image| image.id.clone())
+            .collect()
+    } else {
+        input.images
+    };
+    let resolved = if image_ids.is_empty() {
+        Vec::new()
+    } else {
+        let directory = http
+            .library
+            .member_photos(&http.control, caller, &service)?;
+        for photo in &image_ids {
+            http.library
+                .check_photo(&http.control, caller, &service, photo, Some(&chat))?;
+        }
+        crate::chat_image::resolve(&directory, &image_ids, &settings.runtime, &|| {
+            cancel.is_cancelled()
+        })
+        .map_err(|_| Rejected(400, "attachment_unavailable", "照片附件不可用，请重新选择"))?
+    };
+    let undo = input.replace_from.map(|_| chat.clone());
+    if let Some(index) = input.replace_from {
+        chat.conversation.messages.truncate(index);
+        chat.sources.truncate(index);
+    }
+    let mut message = Message {
+        help: input.help,
+        created_at: Some(crate::store::now()),
+        question: question.into(),
+        answer: String::new(),
+        images: resolved.iter().map(|image| image.meta.clone()).collect(),
+        image_data: resolved.into_iter().map(|image| image.data_url).collect(),
+        reasoning: String::new(),
+        reasoning_blocks: Vec::new(),
+        evidence: Vec::new(),
+        model: settings.answer.model.clone(),
+        scope: input.scope,
+        references: input.references,
+        status: "running".into(),
+        error: None,
+        retrieval_question: question.into(),
+        tool_calls: Vec::new(),
+        context: None,
+        note_path: None,
+    };
+    let authorize = || http.control.read_scoped(caller, |_, _| Ok(()));
+    let notify = |stage: &str,
+                  delta: Option<AnswerDelta<'_>>,
+                  count: usize,
+                  tool: Option<(&sag_protocol::types::ToolCallRecord, bool)>| {
+        if cancel.is_cancelled() || authorize().is_err() {
+            cancel.cancel();
+            return;
+        }
+        let mut value = match delta {
+            Some(AnswerDelta::Append(text)) => json!({"type":"append","text":text}),
+            Some(AnswerDelta::Replace(text)) => json!({"type":"replace","text":text}),
+            Some(AnswerDelta::Reasoning(text, block)) => {
+                json!({"type":"reasoning","text":text,"block":block})
+            }
+            _ => json!({"type":"status","text":stage}),
+        };
+        value["stage"] = json!(stage);
+        value["count"] = json!(count);
+        if let Some((call, finished)) = tool {
+            let mut call = call.clone();
+            call.result = None;
+            call.error = call.error.as_ref().map(|_| "工具执行未完成".into());
+            value["tool"] = json!({"call":call,"finished":finished});
+        }
+        let _ = events.try_send(value);
+    };
+    if input.help {
+        guarded(
+            http,
+            caller,
+            disconnect,
+            cancel,
+            crate::help::answer_for_product(
+                &service,
+                &settings,
+                &mut message,
+                &chat.conversation.messages,
+                cancel,
+                Some(&authorize),
+                notify,
+            ),
+        )
+        .await?;
+        if cancel.is_cancelled() || disconnect.is_cancelled() {
+            return Err(control::stale());
+        }
+        return save_answer(
+            http,
+            caller,
+            &service,
+            &visible,
+            chat,
+            message,
+            Vec::new(),
+            request_id,
+            undo,
+        );
+    }
+    if access.indexed.is_empty() && (image_ids.is_empty() || access.names.is_empty()) {
+        message.answer = "当前没有可用于问答的已索引资料。".into();
+        return save_answer(
+            http,
+            caller,
+            &service,
+            &visible,
+            chat,
+            message,
+            Vec::new(),
+            request_id,
+            undo,
+        );
+    }
+    if settings.answer.model.is_empty()
+        || (settings.answer.auth_mode != sag_protocol::types::ModelAuthMode::None
+            && !crate::models::has_secret(&service.data_dir, "answer")?)
+    {
+        return Err(Rejected(409, "answer_not_configured", "请先配置租户问答模型").into());
+    }
+    let key = if settings.answer.auth_mode == sag_protocol::types::ModelAuthMode::None {
+        String::new()
+    } else {
+        crate::models::secret(&service.data_dir, "answer")?
+    };
+    let client = service.model_http().client(&settings.model_proxy)?;
+    let profile = settings
+        .model_profiles
+        .get(&settings.answer.model)
+        .cloned()
+        .unwrap_or_default();
+    let enabled = if profile.sag2_enabled {
+        profile
+            .mcp_tools
+            .get(crate::sag_mcp::ID)
+            .cloned()
+            .unwrap_or_else(|| {
+                crate::sag_mcp::NAMES
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect()
+            })
+    } else {
+        Vec::new()
+    };
+    let access = Arc::new(access);
+    let tools = crate::enterprise::tools::TenantTools::new(
+        crate::sag_mcp::SagTools {
+            store: service.store.clone(),
+            http: service.model_http(),
+            data_dir: service.data_dir.clone(),
+            settings: settings.clone(),
+            scope: access.indexed.clone(),
+            references,
+            enabled,
+            cancel: cancel.clone(),
+            progress: Arc::new(|_, _| {}),
+        },
+        http.control.clone(),
+        caller.clone(),
+        access.clone(),
+    );
+    let mut mcp = crate::mcp::McpSession::open_with_proxy(
+        Vec::new(),
+        &client,
+        &settings.model_proxy,
+        settings.timeout_secs,
+        cancel,
+        &profile.mcp_tools,
+    )
+    .await?;
+    mcp.attach_tenant_tools(tools.clone());
+    let started = std::time::Instant::now();
+    guarded(
+        http,
+        caller,
+        disconnect,
+        cancel,
+        agent::answer(
+            &client,
+            &settings.answer,
+            &key,
+            &mut message,
+            &chat.conversation.messages,
+            settings.answer_context_tokens,
+            settings
+                .answer_output_tokens
+                .min(settings.answer_context_tokens / 4),
+            settings.timeout_secs,
+            cancel,
+            AgentOptions {
+                runtime: Some(&settings.runtime),
+                max_tool_calls: settings.max_tool_calls,
+                sag2_enabled: false,
+                system_prompt: &profile.system_prompt,
+                mcp: Some(&mcp),
+                before_model: Some(&authorize),
+            },
+            |_| async { anyhow::bail!("企业检索通过授权工具调用") },
+            |_, _| async { Ok(false) },
+            notify,
+        ),
+    )
+    .await?;
+    if let Some(context) = &mut message.context {
+        context.elapsed_ms = Some(started.elapsed().as_millis() as u64);
+    }
+    let mut dependencies: Vec<_> = chat.sources.iter().flatten().cloned().collect();
+    dependencies.extend(tools.sources()?);
+    for candidate in &message.evidence {
+        let path = candidate.source_path.as_deref().unwrap_or(&candidate.path);
+        let source = access.files.get(path).ok_or_else(control::stale)?;
+        dependencies.push(SourceRevision {
+            file_id: source.id.clone(),
+            revision: source.revision,
+            sha256: source.sha256.clone(),
+            indexed_sha256: candidate.hash.clone(),
+        });
+    }
+    dependencies.sort_by(|a, b| (&a.file_id, a.revision).cmp(&(&b.file_id, b.revision)));
+    dependencies.dedup();
+    if cancel.is_cancelled() || disconnect.is_cancelled() {
+        return Err(control::stale());
+    }
+    save_answer(
+        http,
+        caller,
+        &service,
+        &visible,
+        chat,
+        message,
+        dependencies,
+        request_id,
+        undo,
+    )
+}
+
+fn save_answer(
+    http: &Http,
+    caller: &Scope,
+    service: &crate::service::Service,
+    access: &SearchAccess,
+    mut chat: StoredChat,
+    mut message: sag_protocol::types::Message,
+    dependencies: Vec<SourceRevision>,
+    request_id: &str,
+    undo: Option<StoredChat>,
+) -> Result<Value> {
+    message.status = "complete".into();
+    let turn = public_turn(access, &message)?;
+    chat.conversation.messages.push(message);
+    chat.conversation.updated = crate::store::now();
+    chat.sources.push(dependencies);
+    http.library
+        .save_chat(&http.control, caller, service, access, &chat, request_id)?;
+    let undo = undo.map(|prior| workspace::remember_chat(http, caller, prior));
+    Ok(
+        json!({"conversation_id":chat.conversation.id,"request_id":request_id,"turn":turn,"undo":undo,
+        "conversation":workspace::conversation(access,&chat.conversation)?}),
+    )
+}
+
+fn launch_answer(
+    http: Arc<Http>,
+    caller: Scope,
+    input: Ask,
+    disconnect: CancellationToken,
+    request_id: String,
+) -> HttpResponse {
+    let (tx, rx) = mpsc::channel(32);
+    let cancel = CancellationToken::new();
+    let task_cancel = cancel.clone();
+    let check_id = request_id.clone();
+    let state = http.clone();
+    let scope = caller.clone();
+    tokio::spawn(async move {
+        let result = answer(
+            &state,
+            &scope,
+            input,
+            &disconnect,
+            &check_id,
+            &task_cancel,
+            &tx,
+        )
+        .await;
+        if !task_cancel.is_cancelled() {
+            let event = match result {
+                Ok(value) => json!({"type":"complete","value":value}),
+                Err(error) => {
+                    let error = api_error(error);
+                    json!({"type":"error","message":error.message,"code":error.code,"request_id":check_id})
+                }
+            };
+            let _ = tx.send(event).await;
+        }
+    });
+    let frames = futures_util::stream::unfold(
+        (rx, http, caller, cancel.clone().drop_guard()),
+        |(mut rx, http, scope, guard)| async move {
+            let value = rx.recv().await?;
+            if http.control.read_scoped(&scope, |_, _| Ok(())).is_err() {
+                return None;
+            }
+            let bytes = Bytes::from(format!("{value}\n"));
+            Some((
+                Ok::<_, std::convert::Infallible>(Frame::data(bytes)),
+                (rx, http, scope, guard),
+            ))
+        },
+    );
+    Response::builder()
+        .header(header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("x-request-id", request_id)
+        .body(StreamBody::new(frames).boxed())
+        .expect("answer stream response")
+}
+
+async fn summarize(
+    http: &Http,
+    caller: &Scope,
+    input: SummaryRequest,
+    disconnect: &CancellationToken,
+    cancel: &CancellationToken,
+    events: &mpsc::Sender<Value>,
+) -> Result<Value> {
+    if input.question.trim().is_empty() || input.question.chars().count() > 2000 || input.tickets.is_empty() {
+        return Err(control::invalid());
+    }
+    let (service, access) = http.library.search_access(&http.control, caller)?;
+    let settings = service.store.settings()?;
+    if !settings.search_summary_enabled {
+        return Err(Rejected(409, "summary_disabled", "自动总结已关闭").into());
+    }
+    let sources = {
+        let saved = http.summary_sources.lock().map_err(|_| control::stale())?;
+        input.tickets.iter().take(settings.search_summary_sources).map(|ticket| {
+            let entry = saved.get(ticket).ok_or_else(control::stale)?;
+            if entry.session != caller.session.digest || entry.tenant != caller.tenant_id
+                || entry.scope_version != caller.session.scope_version || entry.acl_version != caller.acl_version
+                || entry.created.elapsed() >= Duration::from_secs(1800) || !access.has_source(&entry.source) {
+                return Err(control::stale());
+            }
+            Ok(entry.clone())
+        }).collect::<Result<Vec<_>>>()?
+    };
+    let candidates = sources.iter().map(|entry| entry.candidate.clone()).collect::<Vec<_>>();
+    let mut config = settings.answer.clone();
+    if !settings.search_summary_model.is_empty() { config.model.clone_from(&settings.search_summary_model); }
+    config.reasoning_effort = settings.model_profiles.get(&config.model).and_then(|profile| profile.reasoning_effort);
+    if input.reasoning_effort.is_some() { config.reasoning_effort = input.reasoning_effort; }
+    let key = if config.auth_mode == sag_protocol::types::ModelAuthMode::None {
+        String::new()
+    } else {
+        crate::models::secret(&service.data_dir, "answer")?
+    };
+    let plan = crate::models::prepare_search_summary(&config, &input.question, &candidates,
+        settings.answer_context_tokens, settings.answer_output_tokens.min(settings.answer_context_tokens / 4))?;
+    let client = service.model_http().client(&settings.model_proxy)?;
+    http.control.read_scoped(caller, |_, _| Ok(()))?;
+    let result = guarded(http, caller, disconnect, cancel,
+        crate::models::answer_with_runtime(&client, &config, &key, &plan, settings.timeout_secs,
+            &settings.runtime, cancel, |delta| {
+                if cancel.is_cancelled() || http.control.read_scoped(caller, |_, _| Ok(())).is_err() {
+                    cancel.cancel();
+                    return;
+                }
+                let _ = events.try_send(json!({"type":"append","text":delta}));
+            })).await?;
+    if sources.iter().any(|entry| !access.has_source(&entry.source)) { return Err(control::stale()); }
+    let evidence = plan.evidence.iter().map(|candidate| workspace::candidate(&access, candidate)).collect::<Result<Vec<_>>>()?;
+    let mut context = plan.context;
+    context.input_tokens = result.input_tokens;
+    context.output_tokens = result.output_tokens;
+    Ok(json!({"text":result.text,"evidence":evidence,"context":context}))
+}
+
+fn launch_summary(http: Arc<Http>, caller: Scope, input: SummaryRequest,
+    disconnect: CancellationToken, request_id: String) -> HttpResponse {
+    let (tx, rx) = mpsc::channel(32);
+    let cancel = CancellationToken::new();
+    let task_cancel = cancel.clone();
+    let state = http.clone();
+    let scope = caller.clone();
+    tokio::spawn(async move {
+        let result = summarize(&state, &scope, input, &disconnect, &task_cancel, &tx).await;
+        if !task_cancel.is_cancelled() {
+            let event = match result {
+                Ok(value) => json!({"type":"complete","value":value}),
+                Err(error) => {
+                    let error = api_error(error);
+                    json!({"type":"error","message":error.message,"code":error.code})
+                }
+            };
+            let _ = tx.send(event).await;
+        }
+    });
+    let frames = futures_util::stream::unfold((rx, http, caller, cancel.drop_guard()),
+        |(mut rx, http, scope, guard)| async move {
+            let value = rx.recv().await?;
+            if http.control.read_scoped(&scope, |_, _| Ok(())).is_err() { return None; }
+            Some((Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from(format!("{value}\n")))),
+                (rx, http, scope, guard)))
+        });
+    Response::builder().header(header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store").header("x-request-id", request_id)
+        .body(StreamBody::new(frames).boxed()).expect("summary stream response")
+}
+
+async fn library_route(
+    http: Arc<Http>,
+    mut request: Request<Incoming>,
+    session: &Session,
+    request_id: &str,
+    disconnected: CancellationToken,
+) -> Result<HttpResponse> {
+    let tenant = request
+        .headers()
+        .get("x-sag-tenant")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(control::stale)?;
+    let version = request
+        .headers()
+        .get("x-sag-scope")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(control::stale)?;
+    let caller = http.control.scope(session, tenant, version)?;
+    let path = request.uri().path().to_owned();
+    let value = match (request.method().clone(), path.as_str()) {
+        (Method::GET, "/enterprise/folders") => {
+            json!(http.library.folders(&http.control, &caller)?)
+        }
+        (Method::GET, "/enterprise/folders/removed") => {
+            json!(http.library.removed_folders(&http.control, &caller)?)
+        }
+        (Method::GET, "/enterprise/workspace") => {
+            let http = http.clone();
+            tokio::task::spawn_blocking(move || workspace::snapshot(&http, &caller)).await??
+        }
+        (Method::POST, "/enterprise/roots/remove-all") => {
+            let http = http.clone();
+            let id = request_id.to_owned();
+            tokio::task::spawn_blocking(move || http.library.remove_all_roots(&http.control, &caller, &id)).await??;
+            Value::Null
+        }
+        (Method::POST, "/enterprise/data/clear") => {
+            if !http.library.can_configure(&http.control, &caller)? { return Err(control::denied()); }
+            let tenant_lock = http.tenant_history_lock(&caller)?;
+            let _exclusive = tenant_lock.try_write().map_err(|_| Rejected(409, "conversation_busy", "请先停止当前知识库中正在进行的问答，再清除所有数据"))?;
+            let http = http.clone();
+            let id = request_id.to_owned();
+            tokio::task::spawn_blocking(move || http.library.clear_tenant_data(&http.control, &caller, &id)).await??;
+            Value::Null
+        }
+        (Method::GET, "/enterprise/workspace/info") => {
+            http.control.read_scoped(&caller, |_, _| Ok(()))?;
+            json!({"version":sag_protocol::BUILD_VERSION, "data_directory":"web-library"})
+        }
+        (Method::POST, "/enterprise/cli/execute") => {
+            let input = body_with_limit(request, sag_protocol::MAX_REQUEST as usize).await?;
+            cli::execute(&http, &caller, input, request_id, &disconnected).await?
+        }
+        (Method::GET, "/enterprise/api/keys") => http.library.list_keys(&http.control,&caller)?,
+        (Method::POST, "/enterprise/api/keys/create") => {
+            let input: KeyCreate = body(request).await?;
+            http.library.create_key(&http.control,&caller,input,request_id)?
+        }
+        (Method::POST, "/enterprise/api/keys/update") => {
+            let input: KeyUpdate = body(request).await?;
+            http.library.update_key(&http.control,&caller,input,request_id)?;
+            Value::Null
+        }
+        (Method::POST, "/enterprise/api/keys/revoke") => {
+            let input: KeyRevoke = body(request).await?;
+            http.library.revoke_key(&http.control,&caller,input,request_id)?;
+            Value::Null
+        }
+        (Method::POST, "/enterprise/settings/save") => {
+            let input = body(request).await?;
+            let http = http.clone();
+            let id = request_id.to_owned();
+            tokio::task::spawn_blocking(move || settings::save(&http, &caller, input, &id)).await??
+        }
+        (Method::POST, "/enterprise/settings/preferences") => {
+            settings::save_preferences(&http, &caller, body(request).await?, request_id)?
+        }
+        (Method::POST, "/enterprise/settings/operation") => {
+            let input = body(request).await?;
+            settings::operation(&http, &caller, input, request_id, &disconnected).await?
+        }
+        (Method::POST, "/enterprise/online") => {
+            let action = body::<sag_protocol::online_import::Action>(request).await?;
+            online::operation(&http, &caller, action, request_id, &disconnected).await?
+        }
+        (Method::POST, "/enterprise/artifacts") => {
+            let action = body::<sag_protocol::agent_artifacts::Action>(request).await?;
+            artifact::operation(&http,&caller,action,request_id,&disconnected).await?
+        }
+        (Method::GET, "/enterprise/events") => {
+            return workspace::events(http, caller, disconnected);
+        }
+        (Method::GET, "/enterprise/help/document") => {
+            let document =
+                crate::help::document(&query(&request, "path")?).map_err(|_| control::missing())?;
+            http.control.read_scoped(&caller, |_, _| Ok(()))?;
+            json!(document)
+        }
+        (Method::GET, "/enterprise/index/history") => {
+            workspace::index_history(&http, &caller, None)?
+        }
+        (Method::GET, "/enterprise/index/log") => {
+            let id = query(&request, "id")?
+                .parse()
+                .map_err(|_| control::invalid())?;
+            workspace::index_history(&http, &caller, Some(id))?
+        }
+        (Method::POST, "/enterprise/search") => {
+            search(&http, &caller, body(request).await?, &disconnected).await?
+        }
+        (Method::POST, "/enterprise/summary") => {
+            let input = body(request).await?;
+            return Ok(launch_summary(http, caller, input, disconnected, request_id.to_owned()));
+        }
+        (Method::POST, "/enterprise/file/fold") => {
+            let input = body(request).await?;
+            return Ok(fold::launch(http, caller, input, disconnected, request_id.to_owned()));
+        }
+        (Method::GET, "/enterprise/notes") => json!(notes::list(&http, &caller)?),
+        (Method::GET, "/enterprise/note") => json!(notes::get(&http, &caller, &query(&request, "file_id")?)?),
+        (Method::POST, "/enterprise/notes/verify") => json!(notes::verify(&http, &caller, body(request).await?)?),
+        (Method::POST, "/enterprise/note/save") => {
+            let input = body(request).await?;
+            let http = http.clone();
+            let id = request_id.to_owned();
+            json!(tokio::task::spawn_blocking(move || notes::save(&http, &caller, input, &id)).await??)
+        }
+        (Method::POST, "/enterprise/explore/overview") => {
+            explore::overview(&http, &caller, body(request).await?, &disconnected).await?
+        }
+        (Method::POST, "/enterprise/explore/graph") => {
+            explore::graph(&http, &caller, body(request).await?, &disconnected).await?
+        }
+        (Method::POST, "/enterprise/explore/evidence") => {
+            explore::evidence(&http, &caller, body(request).await?, &disconnected).await?
+        }
+        (Method::POST, "/enterprise/ask") => {
+            let input = body(request).await?;
+            return Ok(launch_answer(
+                http,
+                caller,
+                input,
+                disconnected,
+                request_id.to_owned(),
+            ));
+        }
+        (Method::GET, "/enterprise/chats") => json!(http.library.chats(&http.control, &caller)?),
+        (Method::GET, "/enterprise/conversations") => workspace::chats(&http, &caller)?,
+        (Method::POST, "/enterprise/conversations/clear") => {
+            workspace::clear_chats(&http, &caller, request_id).await?
+        }
+        (Method::POST, "/enterprise/conversation/edit") => {
+            workspace::edit_chat(&http, &caller, body(request).await?, request_id)?
+        }
+        (Method::POST, "/enterprise/conversation/undo") => {
+            workspace::undo_chat(&http, &caller, body(request).await?, request_id)?
+        }
+        (Method::GET, "/enterprise/editor/drafts") => {
+            workspace::editor_drafts(&http, &caller, None)?
+        }
+        (Method::POST, "/enterprise/editor/draft") => {
+            workspace::editor_drafts(&http, &caller, Some(body(request).await?))?
+        }
+        (Method::GET, "/enterprise/draft") => {
+            json!(http.library.draft(&http.control, &caller, None)?)
+        }
+        (Method::POST, "/enterprise/draft") => {
+            let draft: QuestionDraft = body(request).await?;
+            json!(http.library.draft(&http.control, &caller, Some(draft))?)
+        }
+        (Method::POST, "/enterprise/attachment") => {
+            let name = query(&request, "name")?;
+            let service = http.library.service(&http.control, &caller)?;
+            let directory = http
+                .library
+                .member_photos(&http.control, &caller, &service)?;
+            let bytes = tokio::time::timeout(
+                Duration::from_secs(30),
+                Limited::new(request.into_body(), sag_protocol::photo::MAX_BYTES).collect(),
+            )
+            .await
+            .map_err(|_| control::invalid())?
+            .map_err(|_| control::invalid())?
+            .to_bytes();
+            let extension = crate::chat_image::detect_extension(&bytes).ok_or(Rejected(
+                400,
+                "invalid_photo",
+                "不支持的聊天图片格式",
+            ))?;
+            if disconnected.is_cancelled() {
+                return Err(control::stale());
+            }
+            let photo = tokio::task::spawn_blocking(move || {
+                http.control.write_scoped(&caller, |_, _| {
+                    let generation =
+                        sag_protocol::photo::AttachmentGeneration::capture(&directory)?;
+                    crate::chat_image::store_upload(
+                        &directory, &name, extension, &bytes, generation,
+                    )
+                    .map_err(|_| Rejected(400, "invalid_photo", "照片格式或尺寸不受支持").into())
+                })
+            })
+            .await??;
+            json!({"id":photo.id,"name":photo.name,"width":photo.width,"height":photo.height})
+        }
+        (Method::POST, "/enterprise/attachment/discard") => {
+            let input: DiscardPhotos = body(request).await?;
+            let service = http.library.service(&http.control, &caller)?;
+            let directory = http
+                .library
+                .member_photos(&http.control, &caller, &service)?;
+            let draft = http.library.draft(&http.control, &caller, None)?;
+            let mut unused = Vec::new();
+            for id in input.ids {
+                if !draft.images.contains(&id)
+                    && http
+                        .library
+                        .check_photo(&http.control, &caller, &service, &id, None)
+                        .is_ok()
+                {
+                    unused.push(id);
+                }
+            }
+            http.control.write_scoped(&caller, |_, _| {
+                crate::chat_image::discard(&directory, &unused)
+            })?;
+            Value::Null
+        }
+        (Method::GET, "/enterprise/attachment") => {
+            let id = query(&request, "image_id")?;
+            let service = http.library.service(&http.control, &caller)?;
+            let chat = if let Ok(conversation) = query(&request, "conversation_id") {
+                let (_, access) = http.library.search_access(&http.control, &caller)?;
+                Some(
+                    http.library
+                        .chat(&http.control, &caller, &service, &access, &conversation)?,
+                )
+            } else {
+                None
+            };
+            http.library
+                .check_photo(&http.control, &caller, &service, &id, chat.as_ref())?;
+            let directory = http
+                .library
+                .member_photos(&http.control, &caller, &service)?;
+            let runtime = service.store.settings()?.runtime;
+            let mut result = tokio::task::spawn_blocking(move || {
+                crate::chat_image::resolve(&directory, &[id], &runtime, &|| {
+                    disconnected.is_cancelled()
+                })
+            })
+            .await?
+            .map_err(|_| control::missing())?;
+            http.control.read_scoped(&caller, |_, _| Ok(()))?;
+            let photo = result.pop().ok_or_else(control::missing)?;
+            json!({"id":photo.meta.id,"name":photo.meta.name,"data_url":photo.data_url})
+        }
+        (Method::GET, "/enterprise/chat") => {
+            let id = query(&request, "conversation_id")?;
+            let (service, access) = http.library.search_access(&http.control, &caller)?;
+            let chat = http
+                .library
+                .chat(&http.control, &caller, &service, &access, &id)?;
+            let turns = chat
+                .conversation
+                .messages
+                .iter()
+                .map(|turn| public_turn(&access, turn))
+                .collect::<Result<Vec<_>>>()?;
+            http.control.read_scoped(&caller, |_, _| Ok(()))?;
+            json!({"conversation_id":id,"turns":turns,
+                "conversation":workspace::conversation(&access,&chat.conversation)?})
+        }
+        (Method::POST, "/enterprise/folder/create") => {
+            let input = body::<FolderCreation>(request).await?;
+            json!({"folder_id":http.library.create(&http.control,&caller,input,request_id)?})
+        }
+        (Method::POST, "/enterprise/folder/restore") => {
+            let input = body::<FolderId>(request).await?;
+            let http = http.clone();
+            let id = request_id.to_owned();
+            let disconnected = disconnected.clone();
+            tokio::task::spawn_blocking(move || http.library.restore_folder(&http.control, &caller, &input.folder_id, &id, &disconnected)).await??;
+            Value::Null
+        }
+        (Method::POST, "/enterprise/folder/rename") => {
+            let input = body::<Rename>(request).await?;
+            http.library
+                .rename(&http.control, &caller, input, request_id)?;
+            Value::Null
+        }
+        (Method::POST, "/enterprise/folder/delete") => {
+            let input = body::<FolderId>(request).await?;
+            http.library
+                .delete_folder(&http.control, &caller, &input.folder_id, request_id)?;
+            Value::Null
+        }
+        (Method::GET, "/enterprise/folder/index") => {
+            let folder = query(&request, "folder_id")?;
+            json!(http.library.folder_index_options(&http.control, &caller, &folder)?)
+        }
+        (Method::POST, "/enterprise/folder/index") => {
+            let input = body::<FolderIndexSave>(request).await?;
+            let http = http.clone();
+            let id = request_id.to_owned();
+            let disconnected = disconnected.clone();
+            tokio::task::spawn_blocking(move || http.library.save_folder_index_options(
+                &http.control, &caller, &input.folder_id, &input.options, input.rebuild, &id, &disconnected,
+            )).await??;
+            Value::Null
+        }
+        (Method::GET, "/enterprise/folder/permissions") => {
+            let folder = query(&request, "folder_id")?;
+            json!({"grants":http.library.grants(&http.control,&caller,&folder)?,
+                "subjects":http.library.grant_subjects(&http.control,&caller,&folder)?})
+        }
+        (Method::POST, "/enterprise/folder/permissions") => {
+            let input = body::<Permissions>(request).await?;
+            http.library
+                .permissions(&http.control, &caller, input, request_id)?;
+            Value::Null
+        }
+        (Method::GET, "/enterprise/files") => {
+            let folder = query(&request, "folder_id")?;
+            let removed = query(&request, "removed").is_ok_and(|value| value == "true");
+            json!(http
+                .library
+                .files(&http.control, &caller, &folder, removed)?)
+        }
+        (Method::GET, "/enterprise/files/removed") => {
+            json!(http.library.removed_files(&http.control, &caller)?)
+        }
+        (Method::POST, "/enterprise/upload") => {
+            const LIMIT: usize = 512 * 1024 * 1024;
+            let input: Upload = serde_json::from_str(&query(&request, "target")?)
+                .map_err(|_| control::invalid())?;
+            let staged = http
+                .library
+                .staging(&http.control, &caller, &input.folder_id)?;
+            let mut target = tokio::fs::File::from_std(staged.reopen()?);
+            let mut size = 0usize;
+            while let Some(frame) =
+                tokio::time::timeout(Duration::from_secs(60), request.body_mut().frame())
+                    .await
+                    .map_err(|_| control::invalid())?
+            {
+                if let Ok(data) = frame.map_err(|_| control::invalid())?.into_data() {
+                    size = size.saturating_add(data.len());
+                    if size > LIMIT {
+                        return Err(Rejected(413, "file_too_large", "文件超过上传大小限制").into());
+                    }
+                    target.write_all(&data).await?;
+                }
+            }
+            target.flush().await?;
+            target.sync_all().await?;
+            drop(target);
+            if disconnected.is_cancelled() {
+                return Err(control::stale());
+            }
+            json!(http
+                .library
+                .upload(&http.control, &caller, input, staged, request_id)?)
+        }
+        (Method::POST, "/enterprise/file/action") => {
+            let input = body::<FileAction>(request).await?;
+            http.library.file_action(
+                &http.control,
+                &caller,
+                &input.file_id,
+                input.revision,
+                &input.action,
+                request_id,
+            )?;
+            Value::Null
+        }
+        (Method::GET, "/enterprise/file/preview") => {
+            let (service, file) = http.library.authorized_file(
+                &http.control,
+                &caller,
+                &query(&request, "file_id")?,
+            )?;
+            if query(&request, "revision").is_ok_and(|rev| rev != file.revision.to_string()) {
+                return Err(Rejected(409, "source_changed", "引用来源已更新").into());
+            }
+            let document = service.store.document(&file.path).map_err(|_| {
+                Rejected(
+                    409,
+                    "preview_unavailable",
+                    "资料尚未完成解析或不支持正文预览",
+                )
+            })?;
+            if document.source_path.is_some() {
+                let verified: bool = service.store.connection().query_row(
+                    "SELECT EXISTS(SELECT 1 FROM conversions WHERE source=? AND output=? AND output_hash=?
+                     AND valid=1 AND substr(source_hash,-64)=?)",
+                    rusqlite::params![crate::store::path_text(&file.path)?,document.path,document.hash,file.sha256],
+                    |row| row.get(0),
+                )?;
+                if !verified { return Err(Rejected(409, "source_changed", "转换稿已更新，请等待索引完成").into()); }
+            }
+            if query(&request, "indexed_sha256").is_ok_and(|hash| hash != document.hash) {
+                return Err(Rejected(409, "source_changed", "引用来源已更新").into());
+            }
+            http.control.read_scoped(&caller, |_, _| Ok(()))?;
+            json!({"name":file.name,"body":document.body,"file_id":file.id,"revision":file.revision,
+                "id":document.id,"hash":document.hash,"converted":document.source_path.is_some()})
+        }
+        (Method::POST, "/enterprise/file/converted") => {
+            let input = body::<ConvertedSave>(request).await?;
+            let http = http.clone();
+            let id = request_id.to_owned();
+            let disconnected = disconnected.clone();
+            let document = tokio::task::spawn_blocking(move || http.library.save_converted_document(
+                &http.control, &caller, &input.file_id, input.revision, &input.expected_hash,
+                &input.body, &id, &disconnected,
+            )).await??;
+            json!({"id":document.id,"name":document.name,"body":document.body,"hash":document.hash})
+        }
+        (Method::GET, "/enterprise/file/download") => {
+            let (_, file) = http.library.authorized_file(
+                &http.control,
+                &caller,
+                &query(&request, "file_id")?,
+            )?;
+            if query(&request, "revision").is_ok_and(|rev| rev != file.revision.to_string()) {
+                return Err(Rejected(409, "source_changed", "引用来源已更新").into());
+            }
+            let source = tokio::fs::File::open(&file.path).await?;
+            let name = percent_encoding::utf8_percent_encode(
+                &file.name,
+                percent_encoding::NON_ALPHANUMERIC,
+            )
+            .to_string();
+            http.control.read_scoped(&caller, |_, _| Ok(()))?;
+            let frames = futures_util::stream::unfold(
+                (source, http, caller, disconnected),
+                |(mut file, http, caller, disconnected)| async move {
+                    let mut buffer = vec![0; 64 * 1024];
+                    let count = file.read(&mut buffer).await.ok()?;
+                    if count == 0
+                        || disconnected.is_cancelled()
+                        || http.control.read_scoped(&caller, |_, _| Ok(())).is_err()
+                    {
+                        return None;
+                    }
+                    buffer.truncate(count);
+                    Some((
+                        Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from(buffer))),
+                        (file, http, caller, disconnected),
+                    ))
+                },
+            );
+            return Ok(Response::builder()
+                .header(header::CONTENT_TYPE, "application/octet-stream")
+                .header(
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename*=UTF-8''{name}"),
+                )
+                .header(header::CACHE_CONTROL, "no-store")
+                .header("x-content-type-options", "nosniff")
+                .body(StreamBody::new(frames).boxed())
+                .expect("download response"));
+        }
+        _ => return Err(control::missing()),
+    };
+    Ok(response(StatusCode::OK, value))
+}

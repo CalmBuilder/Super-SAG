@@ -51,7 +51,9 @@ async function testIntake(browser){
  console.log('Browser: empty library setup, subfolders, file and folder upload, and duplicate handling passed');
 }
 (async()=>{
- const browser=await chromium.launch({channel:process.env.PLAYWRIGHT_BROWSER_CHANNEL||'chrome',headless:true,args:['--no-proxy-server']});
+ const browser=await chromium.launch({...(process.env.PLAYWRIGHT_EXECUTABLE_PATH
+  ?{executablePath:process.env.PLAYWRIGHT_EXECUTABLE_PATH}
+  :{channel:process.env.PLAYWRIGHT_BROWSER_CHANNEL||'chrome'}),headless:true,args:['--no-proxy-server']});
  try {
   if(process.env.SAG_WEB_TEST_INTAKE){await testIntake(browser);return;}
   const context=await browser.newContext({locale:'zh-CN',viewport:{width:1280,height:900}}),page=await context.newPage();

@@ -78,8 +78,7 @@ pub fn read(root: &Path) -> Result<Option<FolderIndexOptions>> {
     Ok(Some(serde_json::from_str(json).context("无法解析 .sagignore 中的索引选项")?))
 }
 
-pub fn write(root: &Path, options: &FolderIndexOptions) -> Result<()> {
-    let path = root.join(".sagignore");
+pub(crate) fn render(root: &Path, options: &FolderIndexOptions) -> Result<String> {
     let mut content = content(root)?;
     let mut replacement = format!("{START}\n# {}\n", serde_json::to_string(options)?);
     replacement.push_str(END);
@@ -89,6 +88,12 @@ pub fn write(root: &Path, options: &FolderIndexOptions) -> Result<()> {
         content.push_str(&replacement);
         content.push('\n');
     }
+    Ok(content)
+}
+
+pub fn write(root: &Path, options: &FolderIndexOptions) -> Result<()> {
+    let path = root.join(".sagignore");
+    let content = render(root, options)?;
     let mut file = tempfile::NamedTempFile::new_in(root)?;
     if path.exists() { file.as_file().set_permissions(fs::metadata(&path)?.permissions())?; }
     file.write_all(content.as_bytes())?;

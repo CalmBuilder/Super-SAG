@@ -153,6 +153,9 @@ with tempfile.TemporaryDirectory(prefix='sag-web-demo-') as td, ThreadingHTTPSer
   cli('api','stop')
   http('/',expected=200);http('/v1/status',api_key,expected=401)
   code=cli('api','web','code')
+  settings_before_clear=operation('get_settings')
+  settings_before_clear['index_hidden_excel_rows']=False
+  operation('save_settings',{'settings':settings_before_clear,'answer_key':'','jev_key':'','mcp_credentials':{}})
   deadline=time.monotonic()+15
   while operation('get_index_status')['tasks'] or any(root['status'] in ('pending','indexing') for root in operation('list_roots')):
    assert time.monotonic()<deadline,'fixture index did not finish before clearing data'
@@ -161,6 +164,7 @@ with tempfile.TemporaryDirectory(prefix='sag-web-demo-') as td, ThreadingHTTPSer
   assert operation('list_roots')==[]
   assert operation('api',{'action':{'action':'list_keys'}})==[]
   assert operation('get_settings')['answer']['has_key'] is False
+  assert operation('get_settings')['index_hidden_excel_rows'] is True
   assert json.loads(http('/web/session',code))['access_code_required'] is True
   assert 'Browser edit marker' in source.read_text(encoding='utf-8')
   print('Shared settings persist. Clearing data preserves original files and web access.')

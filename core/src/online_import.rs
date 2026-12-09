@@ -16,13 +16,21 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs,
+    future::Future,
     io::Write,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 use tokio_util::sync::CancellationToken;
+
+// Enterprise imports are published through the managed-library authorization
+// path after the existing connector has finished downloading into staging.
+// Personal imports continue to use their original direct-to-directory flow.
+pub(crate) type Publisher = Arc<dyn Fn(String, CancellationToken) ->
+    Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
 
 #[derive(Default)]
 pub(crate) struct Jobs {
@@ -44,6 +52,16 @@ impl Jobs {
 
     pub async fn wait(&self) {
         let _guard = self.access.write().await;
+    }
+
+    pub(crate) fn running(&self, id: &str) -> bool {
+        self.active.lock().unwrap().contains_key(id)
+    }
+
+    pub(crate) fn cancel(&self, id: &str) {
+        if let Some(task) = self.active.lock().unwrap().get(id) {
+            task.cancel();
+        }
     }
 }
 
@@ -141,7 +159,7 @@ fn normalize_resources(source: &mut Source) {
     }
 }
 
-fn source(store: &Store, id: &str) -> Result<(Source, Option<i64>)> {
+pub(crate) fn source(store: &Store, id: &str) -> Result<(Source, Option<i64>)> {
     let (config, next) = store
         .connection()
         .query_row(
@@ -255,7 +273,50 @@ fn documents_dir() -> Option<PathBuf> {
     dirs::document_dir().or_else(|| dirs::home_dir().map(|home| home.join("Documents")))
 }
 
+type EnterpriseSave<'a> = Box<dyn FnOnce(&Source, Option<&str>, Option<i64>) -> Result<()> + Send + 'a>;
+
 pub(crate) async fn handle(service: &Arc<Service>, action: Action) -> Result<Value> {
+    handle_inner(service, action, None).await
+}
+
+pub(crate) async fn save_enterprise<'a>(
+    service: &Arc<Service>, source: Source, secret: Option<String>, commit: EnterpriseSave<'a>,
+) -> Result<Value> {
+    ensure!(service.store.is_enterprise(), "企业数据源需要企业知识库");
+    handle_inner(service, Action::Save { source, secret, auth_session: None }, Some(commit)).await
+}
+
+pub(crate) async fn remove_enterprise(
+    service: &Arc<Service>, id: &str, commit: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    ensure!(service.store.is_enterprise(), "企业数据源需要企业知识库");
+    let _guard = service.online_import.access.clone().try_read_owned().context("正在清除本地数据")?;
+    let _refresh = service.online_import.account_refresh.lock().await;
+    let active = service.online_import.active.lock().unwrap();
+    ensure!(!active.contains_key(id), "请先停止此连接的同步任务");
+    commit()
+}
+
+pub(crate) async fn apify_enterprise<'a>(
+    service: &Arc<Service>, token: &str, connection: Option<&str>,
+    action: sag_protocol::online_import::ApifyAction, commit: Option<EnterpriseSave<'a>>,
+) -> Result<Value> {
+    ensure!(service.store.is_enterprise(), "企业数据源需要企业知识库");
+    apify::handle_with_commit(service, token, connection, action, commit).await
+}
+
+pub(crate) async fn remove_apify_enterprise(
+    service: &Arc<Service>, id: &str, commit: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    ensure!(service.store.is_enterprise(), "企业数据源需要企业知识库");
+    let _guard = service.online_import.access.clone().try_read_owned().context("正在清除本地数据")?;
+    let _import = service.online_import.apify_import.lock().await;
+    let active = service.online_import.active.lock().unwrap();
+    ensure!(!active.contains_key(id), "请先停止此连接的同步任务");
+    commit()
+}
+
+async fn handle_inner(service: &Arc<Service>, action: Action, commit: Option<EnterpriseSave<'_>>) -> Result<Value> {
     let documents = documents_dir();
     match action {
         Action::Apify { token, connection, request } => {
@@ -461,16 +522,20 @@ pub(crate) async fn handle(service: &Arc<Service>, action: Action) -> Result<Val
                     .to_string_lossy()
                     .into_owned();
             }
-            let db = service.store.connection();
-            models::save_online_secret(&service.data_dir, &source.id, token.as_deref())?;
-            db.execute("INSERT INTO online_sources(id,config,next_at) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET config=excluded.config,next_at=excluded.next_at",params![source.id,serde_json::to_string(&source)?,next])?;
+            if let Some(commit) = commit {
+                commit(&source, token.as_deref(), next)?;
+            } else {
+                ensure!(!service.store.is_enterprise(), "企业数据源需要目录授权");
+                let db = service.store.connection();
+                models::save_online_secret(&service.data_dir, &source.id, token.as_deref())?;
+                db.execute("INSERT INTO online_sources(id,config,next_at) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET config=excluded.config,next_at=excluded.next_at",params![source.id,serde_json::to_string(&source)?,next])?;
+            }
             if let Some(session) = auth_session.as_deref() {
                 account_auth::cancel_login(&service.online_import, session);
             }
-            drop(db);
             drop(active);
             drop(_guard);
-            if first_import {
+            if first_import && !service.store.is_enterprise() {
                 start(service, &source.id, false, true)?;
             }
             Ok(json!(source))
@@ -484,6 +549,7 @@ pub(crate) async fn handle(service: &Arc<Service>, action: Action) -> Result<Val
             Ok(Value::Null)
         }
         Action::Remove { id } => {
+            ensure!(!service.store.is_enterprise(), "企业数据源需要目录授权");
             let _guard = service
                 .online_import
                 .access
@@ -528,6 +594,20 @@ fn read_secret(
 }
 
 fn start(service: &Arc<Service>, id: &str, retry: bool, allow_pending: bool) -> Result<bool> {
+    ensure!(!service.store.is_enterprise(), "企业数据源需要目录授权");
+    start_with_publisher(service, id, retry, allow_pending, None)
+}
+
+pub(crate) fn start_enterprise(
+    service: &Arc<Service>, id: &str, retry: bool, allow_pending: bool, publisher: Publisher,
+) -> Result<bool> {
+    ensure!(service.store.is_enterprise(), "企业数据源需要企业知识库");
+    start_with_publisher(service, id, retry, allow_pending, Some(publisher))
+}
+
+fn start_with_publisher(
+    service: &Arc<Service>, id: &str, retry: bool, allow_pending: bool, publisher: Option<Publisher>,
+) -> Result<bool> {
     let guard = service
         .online_import
         .access
@@ -608,7 +688,7 @@ fn start(service: &Arc<Service>, id: &str, retry: bool, allow_pending: bool) -> 
     let service = service.clone();
     tokio::spawn(async move {
         let _guard = guard;
-        if let Err(error) = execute(&service, &source, run, cancel, filter, retry, report).await {
+        if let Err(error) = execute(&service, &source, run, cancel, filter, retry, report, publisher).await {
             eprintln!("记录在线数据源同步结果失败：{error:#}");
         }
         service
@@ -629,8 +709,9 @@ async fn execute(
     filter: Option<Vec<Issue>>,
     retry: bool,
     mut report: Report,
+    publisher: Option<Publisher>,
 ) -> Result<()> {
-    let result = if source.connection.platform == Platform::Apify {
+    let mut result = if source.connection.platform == Platform::Apify {
         apify::sync(service, source, &cancel, &mut report).await
     } else {
         let secret = models::online_secret(&service.data_dir, &source.id);
@@ -657,6 +738,11 @@ async fn execute(
             },
         }
     };
+    if result.is_ok() && !cancel.is_cancelled() {
+        if let Some(publish) = publisher {
+            result = publish(source.id.clone(), cancel.clone()).await;
+        }
+    }
     if source.connection.platform == Platform::Apify && cancel.is_cancelled() {
         if let Err(error) = &result {
             report.issue("", None, error.to_string(), true);
@@ -796,9 +882,9 @@ async fn sync(
                 checked_existing_root = true;
                 index_root = ensure_index_root(service, source, &directory, documents, written.is_some())?;
             }
-            if let Some(path) = written {
+            if let (Some(path), Some(root)) = (written, index_root.as_ref()) {
                 service.scan.send(indexer::IndexRequest::Paths {
-                    root: index_root.as_ref().unwrap().clone(),
+                    root: root.clone(),
                     paths: vec![path.canonicalize()?],
                 })?;
             }
@@ -818,6 +904,11 @@ fn ensure_index_root(
     documents: Option<&Path>,
     wrote_file: bool,
 ) -> Result<Option<String>> {
+    // Enterprise connector output is private staging, never an index root.
+    // Its authorized publisher installs the content as managed files.
+    if service.store.is_enterprise() {
+        return Ok(None);
+    }
     let directory = directory.canonicalize()?;
     let platform = Path::new("super-sag/data-sources").join(platform_slug(source.connection.platform));
     let mut target = directory.clone();
@@ -1045,8 +1136,7 @@ fn install_content(
     }
 }
 
-pub(crate) async fn schedule(service: Arc<Service>) {
-    let recovery = (|| -> Result<()> {
+pub(crate) fn recover_interrupted(service: &Service) -> Result<()> {
         let db = service.store.connection();
         let mut query = db.prepare("SELECT id,result FROM online_runs WHERE finished IS NULL")?;
         let rows = query.query_map([], |row| {
@@ -1062,8 +1152,10 @@ pub(crate) async fn schedule(service: Arc<Service>) {
             )?;
         }
         Ok(())
-    })();
-    if let Err(error) = recovery {
+}
+
+pub(crate) async fn schedule(service: Arc<Service>) {
+    if let Err(error) = recover_interrupted(&service) {
         eprintln!("恢复在线同步记录失败：{error:#}");
     }
     let mut timer = tokio::time::interval(Duration::from_secs(15));

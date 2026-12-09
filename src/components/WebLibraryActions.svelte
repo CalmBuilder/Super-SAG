@@ -14,6 +14,8 @@
  export let onCreateDocument:(()=>void)|undefined=undefined;
  export let creating:boolean;
  export let canUpload:boolean;
+ export let canCreate:boolean|undefined=undefined;
+ $:showCreate=canCreate??(!folder||canUpload);
 
  let filePicker:HTMLInputElement,folderPicker:HTMLInputElement;
  let name='',createError='',saving=false;
@@ -59,9 +61,9 @@
  }
 </script>
 
-{#if !folder||canUpload||onCreateDocument}
+{#if showCreate||onCreateDocument}
  <div class="web-library-action-group">
-  {#if !folder||canUpload}<Button.Root type="button" class="outline library-folder-action" disabled={!!upload} onclick={open}>{@html icon('plus')}{$t('创建文件夹')}</Button.Root>{/if}
+  {#if showCreate}<Button.Root type="button" class="outline library-folder-action" disabled={!!upload} onclick={open}>{@html icon('plus')}{$t('创建文件夹')}</Button.Root>{/if}
   {#if onCreateDocument}<Button.Root type="button" class="outline library-folder-action" onclick={onCreateDocument}>{@html icon('plus')}{$t('新建文档')}</Button.Root>{/if}
  </div>
 {/if}

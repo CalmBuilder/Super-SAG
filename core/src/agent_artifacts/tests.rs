@@ -1,5 +1,35 @@
 use super::*;
 
+#[tokio::test]
+async fn enterprise_scan_hides_restricted_descendants_and_incomplete_html_bundles() {
+    let temporary = tempfile::tempdir().unwrap();
+    let base = temporary.path().canonicalize().unwrap();
+    let source = base.join("source");
+    fs::create_dir_all(source.join("private")).unwrap();
+    fs::create_dir_all(source.join("site")).unwrap();
+    fs::write(source.join("public.md"), "allowed").unwrap();
+    fs::write(source.join("private/secret.md"), "restricted").unwrap();
+    fs::write(source.join("site/index.html"), "<img src=secret.png>").unwrap();
+    fs::write(source.join("site/secret.png"), "restricted").unwrap();
+    let service = Service::open(base.join("service")).unwrap();
+    let allowed = EnterpriseAccess {
+        folders: [source.clone(), source.join("site")].into_iter().collect(),
+        files: [source.join("public.md"), source.join("site/index.html")].into_iter().collect(),
+        namespace: "test-member".into(),
+    };
+    let options = Options {
+        sources: vec![Source {agent:Agent::Codex,enabled:true,directory:Some(source)}],
+        formats: DEFAULT_FORMATS.to_vec(), destination:base.join("archive"),
+    };
+    let detected = Detection {agent:Agent::Codex,directories:vec![]};
+    let result = scan_with_access(&service, options, &detected, false, Some(&allowed), &service.stop).unwrap();
+    assert_eq!(result.candidates.len(), 1);
+    assert_eq!(result.candidates[0].name, "public.md");
+    let page = result.page(0).to_string();
+    assert!(!page.contains("secret") && !page.contains("private"));
+    service.finish().await.unwrap();
+}
+
 fn apply(service: &Service, options: &Options, auto_sync: bool, exceptions: Vec<String>) -> Report {
     let result = handle(
         service,

@@ -5,6 +5,7 @@
  import {icon} from '../lib/icons';
  import {isConversionStage} from '../lib/index-stages';
  import type {ConversionState,IndexFailure,IndexProgress,IndexTask,Root} from '../lib/types';
+ export let controls=true;
  export let active=false,paused=false,retrying=false,retryBusy=false;
  export let retryTotal=0;
  export let task:IndexTask|undefined=undefined;
@@ -38,7 +39,7 @@
 <section class="index-status-card" class:has-failures={!active&&failed} aria-label={$t('文档处理状态')}>
  <div class="card-heading">
   <div class="card-title-row"><span class="index-status-primary" role="status" aria-live="polite" title={ariaCounter}>{title}{counter}</span><div class="card-actions">
-   {#if active||paused||retrying||retryBusy}<button class="pause-button" aria-label={$t(paused?'继续索引':'暂停索引')} title={$t(paused?'继续索引':'暂停索引')} disabled={changingPause} onclick={togglePause}>{@html icon(paused?'play':'pause')}</button>{/if}
+   {#if controls&&(active||paused||retrying||retryBusy)}<button class="pause-button" aria-label={$t(paused?'继续索引':'暂停索引')} title={$t(paused?'继续索引':'暂停索引')} disabled={changingPause} onclick={togglePause}>{@html icon(paused?'play':'pause')}</button>{/if}
    <button class="dismiss-button" aria-label={$t("隐藏索引状态")} title={$t("隐藏索引状态")} onclick={onDismiss}>{@html icon("close")}</button>
   </div></div>
   {#if currentFiles.length}<p class="index-status-current-file" title={currentFiles.map(displayPath).join('\n')}>{basename(currentFiles[0])}{#if currentFiles.length>1}<span> · {$t('等 {value0} 个文件',{value0:currentFiles.length})}</span>{/if}</p>{/if}
@@ -74,7 +75,7 @@
    {#if rootErrors.length}
     {#each rootErrors as root}<p class="failure-reason">{root.name}：{$t(root.error??'')}</p>{/each}
    {/if}
-   {#if failureCount>0||retrying}
+   {#if controls&&(failureCount>0||retrying)}
     <button class="retry-button index-retry-button" disabled={active||paused||retryBusy||retrying} aria-busy={retryBusy||retrying} onclick={onRetry}>{retrying||retryBusy?$t('正在重试…'):$t('重试失败文件')}</button>
     {#if active&&!retrying}<p class="status-note">{$t('当前任务结束后可重试失败文件。')}</p>{/if}
    {/if}

@@ -148,6 +148,7 @@ fn mcp_addresses(status: &Value) -> (String, Vec<String>) {
 
 pub fn run(command: &ApiCommand) -> Result<()> {
     let data = sag_protocol::data_dir()?;
+    sag_core::enterprise::require_personal(&data)?;
     if let ApiCommand::Autostart { action } = command {
         std::fs::create_dir_all(&data)?;
         let enabled = match action {

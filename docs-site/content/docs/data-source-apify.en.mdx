@@ -20,4 +20,4 @@ While the Super-SAG background service is running, it starts the Actor on schedu
 
 Super-SAG reads the Actor's default Dataset. If the Dataset is empty, it looks for a JSON or text record named `OUTPUT` in the default Key-value Store. You can save a connection and run it later with **Sync now**. Super-SAG stores the token with the connection. When editing, leave the token field blank to keep the saved token. Removing a connection preserves the imported files.
 
-Files go under `super-sag/data-sources/apify/` in Documents by default. The desktop app lets you change the destination. Imported files are indexed automatically. A unique ID or source URL lets later imports update the original file. Super-SAG preserves locally edited files.
+In personal mode, files go under `super-sag/data-sources/apify/` in Documents by default, and the desktop app lets you change the destination. In the enterprise web workspace, choose a writable folder in the current tenant; external Apify integration testing is still in progress. Imported files are indexed automatically. A unique ID or source URL lets later imports update the original file. Super-SAG preserves edited files.

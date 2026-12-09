@@ -24,6 +24,7 @@ pub async fn run(data: PathBuf) -> Result<()> {
     run_until(data, CancellationToken::new()).await
 }
 pub async fn run_until(data: PathBuf, shutdown: CancellationToken) -> Result<()> {
+    crate::enterprise::require_personal(&data)?;
     std::fs::create_dir_all(&data)?;
     let _instance = cli_service::lock_instance(&data)?;
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;

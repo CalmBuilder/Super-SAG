@@ -20,4 +20,4 @@ Super-SAG 后台服务运行期间会按计划启动 Actor 并导入结果，每
 
 Super-SAG 读取 Actor 的默认 Dataset。Dataset 为空时，会尝试读取默认 Key-value Store 中名为 `OUTPUT` 的 JSON 或文本。连接可以先保存，再从列表点 **立即同步**。Token 随连接保存，再次配置时留空会沿用已有 Token。移除连接会保留已导入的文件。
 
-默认保存到文档目录的 `super-sag/data-sources/apify/` 下。桌面端可更改位置，导入后自动加入索引。有唯一标识或原文链接时，再次导入可以更新原文件。Super-SAG 会保留已经在本地修改过的文档。
+个人版默认保存到文档目录的 `super-sag/data-sources/apify/` 下，桌面端可更改位置。企业网页选择当前租户中有写入权限的文件夹；企业版 Apify 外部服务联调仍在验收中。导入后自动加入索引。有唯一标识或原文链接时，再次导入可以更新原文件。Super-SAG 会保留已经修改过的文档。

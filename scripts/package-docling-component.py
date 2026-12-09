@@ -22,7 +22,12 @@ COMPONENT_VERSION = "2.140.0-documents.1"
 WINDOWS_COMPONENT_VERSION = "2.140.0-documents.2"
 WINDOWS_PLATFORM = "windows-x86_64"
 WINDOWS_PARSER_MINIMUM = (7, 27, 0)
-PLATFORMS = {"macos-aarch64": "python/bin/python3.12", WINDOWS_PLATFORM: "python/python.exe"}
+PLATFORMS = {
+    "macos-aarch64": "python/bin/python3.12",
+    "linux-x86_64": "python/bin/python3.12",
+    "linux-aarch64": "python/bin/python3.12",
+    WINDOWS_PLATFORM: "python/python.exe",
+}
 
 
 def digest(path):

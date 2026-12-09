@@ -5,8 +5,8 @@
  import type {TransitionConfig} from 'svelte/transition';
  import {icon} from '../lib/icons';
  import {surface} from '../lib/motion';
- import {reasoningLevels,type ReasoningEffort} from '../lib/reasoning';
- let {model,models=[],endpoint,value=null,disabled=false,onChange,onModelChange=()=>{},onCommit=()=>{}}:{model:string;models?:string[];endpoint:string;value?:ReasoningEffort|null;disabled?:boolean;onChange:(value:ReasoningEffort|null)=>void;onModelChange?:(model:string)=>void;onCommit?:()=>void}=$props();
+ import {reasoningLabels,reasoningLevels,type ReasoningEffort} from '../lib/reasoning';
+ let {model,models=[],endpoint,supportedLevels=undefined,value=null,disabled=false,onChange,onModelChange=()=>{},onCommit=()=>{}}:{model:string;models?:string[];endpoint:string;supportedLevels?:ReasoningEffort[];value?:ReasoningEffort|null;disabled?:boolean;onChange:(value:ReasoningEffort|null)=>void;onModelChange?:(model:string)=>void;onCommit?:()=>void}=$props();
  let open=$state(false);
  let panel=$state<'reasoning'|'models'>('reasoning');
  let modelList=$state<HTMLDivElement|null>(null);
@@ -14,7 +14,7 @@
  let resetting=$state(false);
  let resetTimer:ReturnType<typeof setTimeout>|undefined;
  const keyboard=new IsUsingKeyboard();
- const levels=$derived(reasoningLevels(model,endpoint));
+ const levels=$derived(supportedLevels===undefined?reasoningLevels(model,endpoint):[{value:null,label:'默认'},...supportedLevels.map(value=>({value,label:reasoningLabels[value]}))]);
  const index=$derived(Math.max(0,levels.findIndex(level=>level.value===value)));
  const unsupported=$derived(value!==null&&!levels.some(level=>level.value===value));
  const label=$derived(unsupported?$t("未适配"):levels[index].value==='none'?$t('reasoning.off'):$t(levels[index].label));

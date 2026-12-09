@@ -596,12 +596,12 @@ pub(super) async fn sync(
     }
     for (day, records) in pending_for_day(&service.store, &source.id)? {
         let path = append_day(&service.store, &source.id, directory, &day, &records)?;
-        let root = ensure_index_root(service, source, directory, documents_dir().as_deref(), true)?
-            .expect("a written API document has an index root");
-        service.scan.send(indexer::IndexRequest::Paths {
-            root,
-            paths: vec![path.canonicalize()?],
-        })?;
+        if let Some(root) = ensure_index_root(service, source, directory, documents_dir().as_deref(), true)? {
+            service.scan.send(indexer::IndexRequest::Paths {
+                root,
+                paths: vec![path.canonicalize()?],
+            })?;
+        }
         report.imported += records.len();
     }
     Ok(())

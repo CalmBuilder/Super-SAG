@@ -12,7 +12,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{atomic::{AtomicU64, Ordering}, Arc, RwLock},
     time::Duration,
 };
 #[cfg(test)]
@@ -29,6 +29,7 @@ pub struct CliService {
     model_http: Arc<ModelHttp>,
     data: PathBuf,
     access: RwLock<Access>,
+    access_version: AtomicU64,
     token: String,
     stop: CancellationToken,
     _instance: Option<File>,
@@ -55,7 +56,7 @@ impl CliService {
         remove_root: Arc<dyn Fn(&Path) -> Result<()> + Send + Sync>,
     ) -> Result<Arc<Self>> {
         Ok(Arc::new(Self {
-            store, model_http, access: RwLock::new(Self::load_access(&data)?), data,
+            store, model_http, access: RwLock::new(Self::load_access(&data)?), access_version: AtomicU64::new(0), data,
             token: String::new(), stop: CancellationToken::new(), _instance: None,
             preparation: None, add_root, remove_root, standalone: false,
         }))
@@ -65,6 +66,7 @@ impl CliService {
     }
     #[cfg(test)]
     fn local(data: PathBuf) -> Result<Arc<Self>> {
+        sag_protocol::require_personal_data_directory(&data)?;
         fs::create_dir_all(&data)?;
         // Serialize standalone initialization and index writes, not model requests.
         let preparation = OpenOptions::new().create(true).truncate(false).write(true)
@@ -78,6 +80,7 @@ impl CliService {
             store,
             model_http: Arc::new(ModelHttp::default()),
             access: RwLock::new(Self::load_access(&data)?),
+            access_version: AtomicU64::new(0),
             data,
             token: String::new(),
             stop: CancellationToken::new(),
@@ -145,6 +148,7 @@ impl CliService {
             model_http: Arc::new(ModelHttp::default()),
             data,
             access: RwLock::new(access),
+            access_version: AtomicU64::new(0),
             token,
             stop: CancellationToken::new(),
             _instance: Some(instance),
@@ -226,16 +230,24 @@ impl CliService {
     pub fn access(&self) -> Access {
         self.access.read().unwrap().clone()
     }
-    fn save_access(&self, access: &Access) -> Result<()> {
-        let mut temp = tempfile::NamedTempFile::new_in(&self.data)?;
+    pub(crate) fn access_version(&self) -> u64 {
+        self.access_version.load(Ordering::Acquire)
+    }
+    fn save_access_at(data: &Path, access: &Access) -> Result<()> {
+        let mut temp = tempfile::NamedTempFile::new_in(data)?;
         temp.write_all(&serde_json::to_vec(access)?)?;
-        temp.persist(self.data.join("cli-access.json"))?;
+        temp.persist(data.join("cli-access.json"))?;
         Ok(())
+    }
+    pub(crate) fn reset_persisted_access(data: &Path) -> Result<()> {
+        Self::save_access_at(data, &Access::default())
     }
     pub fn configure(&self, access: Access) -> Result<()> {
         let mut current = self.access.write().unwrap();
-        self.save_access(&access)?;
+        Self::save_access_at(&self.data, &access)?;
+        let changed = current.enabled != access.enabled;
         *current = access;
+        if changed { self.access_version.fetch_add(1, Ordering::Release); }
         Ok(())
     }
     fn indexed_scope(&self, requested: &Path) -> Result<(PathBuf, Vec<crate::types::Root>)> {
@@ -317,6 +329,37 @@ impl CliService {
                     || models::has_secret(&self.data, "jev")?),
         })
     }
+    pub(crate) fn configure_model(&self, enable: bool, url: Option<String>, model: Option<String>,
+        key: Option<String>, auth_mode: Option<crate::types::ModelAuthMode>) -> Result<crate::types::ModelConfig> {
+        if enable { self.configure(Access { enabled: true })?; }
+        let mut settings = self.store.settings()?;
+        let previous = settings.jev.clone();
+        let changed = url.is_some() || model.is_some() || key.is_some() || auth_mode.is_some();
+        if changed && !self.access().enabled {
+            bail!("CLI 接入未启用，请运行 super-sag config --enable，或在桌面设置中启用")
+        }
+        if let Some(url) = url { settings.jev.url = url; }
+        if let Some(model) = model { settings.jev.model = model; }
+        if let Some(auth_mode) = auth_mode { settings.jev.auth_mode = auth_mode; }
+        if changed {
+            Store::validate_settings(&settings)?;
+            if settings.jev.auth_mode == crate::types::ModelAuthMode::Bearer {
+                models::check_key_provider(&previous, &settings.jev, key.as_deref().unwrap_or(""), models::has_secret(&self.data, "jev")?)?;
+            }
+            // Clear the previous provider's credential before changing its
+            // address. A failed write must never leave a new URL with an old key.
+            if settings.jev.auth_mode == crate::types::ModelAuthMode::None
+                || reqwest::Url::parse(&previous.url)?.origin() != reqwest::Url::parse(&settings.jev.url)?.origin() {
+                models::clear_secret(&self.data, "jev")?;
+            }
+            self.store.save_settings(&settings)?;
+            if settings.jev.auth_mode == crate::types::ModelAuthMode::Bearer {
+                if let Some(key) = key { models::save_secret(&self.data, "jev", &key)?; }
+            }
+        }
+        settings.jev.has_key = models::has_secret(&self.data, "jev")?;
+        Ok(settings.jev)
+    }
     fn index_ready(&self, requested: &Path) -> Result<bool> {
         let (_, roots) = self.indexed_scope(requested)?;
         Ok(!roots.is_empty() && roots.iter().all(|root| self.search_ready(root)))
@@ -375,7 +418,7 @@ impl CliService {
         // resource failure must not make those files unavailable to -F/-E.
         Ok(!roots.is_empty() && roots.iter().all(|root| matches!(root.status.as_str(), "ready" | "partial")))
     }
-    fn check(&self, requested: &Path) -> Result<CheckOutput> {
+    pub(crate) fn check(&self, requested: &Path) -> Result<CheckOutput> {
         let (path, roots) = self.indexed_scope(requested)?;
         let covering = roots.iter().find(|root| path.starts_with(&root.path));
         let mut excluded = self.store.is_excluded(&path)?;
@@ -427,34 +470,7 @@ impl CliService {
             Command::List => Ok(Response::Roots(self.store.roots()?)),
             Command::Check => Ok(Response::Checked(self.check(&request.path)?)),
             Command::Configure { enable, url, model, key, auth_mode } => {
-                if enable { self.configure(Access { enabled: true })?; }
-                let mut settings = self.store.settings()?;
-                let previous = settings.jev.clone();
-                let changed = url.is_some() || model.is_some() || key.is_some() || auth_mode.is_some();
-                if changed && !self.access().enabled {
-                    bail!("CLI 接入未启用，请运行 super-sag config --enable，或在桌面设置中启用")
-                }
-                if let Some(url) = url { settings.jev.url = url; }
-                if let Some(model) = model { settings.jev.model = model; }
-                if let Some(auth_mode) = auth_mode { settings.jev.auth_mode = auth_mode; }
-                if changed {
-                    Store::validate_settings(&settings)?;
-                    if settings.jev.auth_mode == crate::types::ModelAuthMode::Bearer {
-                        models::check_key_provider(&previous, &settings.jev, key.as_deref().unwrap_or(""), models::has_secret(&self.data, "jev")?)?;
-                    }
-                    // Clear the previous provider's credential before changing its
-                    // address. A failed write must never leave a new URL with an old key.
-                    if settings.jev.auth_mode == crate::types::ModelAuthMode::None
-                        || reqwest::Url::parse(&previous.url)?.origin() != reqwest::Url::parse(&settings.jev.url)?.origin() {
-                        models::clear_secret(&self.data, "jev")?;
-                    }
-                    self.store.save_settings(&settings)?;
-                    if settings.jev.auth_mode == crate::types::ModelAuthMode::Bearer {
-                        if let Some(key) = key { models::save_secret(&self.data, "jev", &key)?; }
-                    }
-                }
-                settings.jev.has_key = models::has_secret(&self.data, "jev")?;
-                Ok(Response::Configured(settings.jev))
+                Ok(Response::Configured(self.configure_model(enable, url, model, key, auth_mode)?))
             }
             Command::Remove => {
                 if !self.access().enabled {

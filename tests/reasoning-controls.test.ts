@@ -100,3 +100,13 @@ it('模型和强度共用入口，展开后可以切换模型',async()=>{
  document.querySelector('.reasoning-model-command')!.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
  await vi.waitFor(()=>expect(document.querySelector('[aria-label="模型列表"]')).toBeNull());
 });
+
+it('可以使用服务端给出的档位而不暴露模型地址',async()=>{
+ const onChange=vi.fn();
+ app=mount(ReasoningControl,{target:document.body,props:{model:'qwen3.8-flash',endpoint:'',
+  supportedLevels:['none','low','medium','high','max'],value:null,onChange}});
+ await tick();
+ document.querySelector<HTMLButtonElement>('[aria-label="思考强度"]')!.click();
+ await vi.waitFor(()=>expect(document.querySelector('[role=slider]')).not.toBeNull());
+ expect(document.body.textContent).not.toContain('此服务与模型暂未适配强度设置');
+});

@@ -70,6 +70,8 @@ pub struct SagTools {
     pub cancel: CancellationToken,
     pub progress: Arc<dyn Fn(&str, usize) + Send + Sync>,
 }
+
+type ScoreGuard<'a> = dyn Fn(&[Candidate], &[Candidate]) -> Result<()> + Send + Sync + 'a;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SearchArgs {
@@ -212,11 +214,17 @@ impl SagTools {
             while let Some(entry) = walker.next() {
                 if self.cancel.is_cancelled() { bail!("已停止") }
                 let entry = entry.with_context(|| format!("无法列出目录：{}", root.display()))?;
+                // Keep the personal workbench's rules for paths inside a project.
+                // Enterprise scopes follow the source, as do conversions stored
+                // outside the project (where its matcher cannot accept the output path).
+                let source_scope = entry.depth() == 0
+                    && (self.store.is_enterprise() || !entry.path().starts_with(&project.path));
+                let ignore_path = if source_scope { source.as_deref().unwrap_or(entry.path()) } else { entry.path() };
                 let skipped = private.iter().any(|path| entry.path().starts_with(path)) || excluded.iter().any(|path| entry.path().starts_with(path))
                     || entry.depth() > 0 && (entry.file_type().is_symlink()
                         || !self.settings.show_hidden && entry.file_name().to_string_lossy().starts_with('.')
                         || entry.file_type().is_dir() && self.settings.excluded.iter().any(|name| entry.file_name() == name.as_str()))
-                    || ignore_rules::is_ignored(&mut ignore, entry.path(), entry.file_type().is_dir())?;
+                    || ignore_rules::is_ignored(&mut ignore, ignore_path, entry.file_type().is_dir())?;
                 if skipped {
                     if entry.file_type().is_dir() { walker.skip_current_dir(); }
                     continue;
@@ -478,6 +486,40 @@ impl SagTools {
         self.execute_with_scope(name, arguments, true, false).await
     }
     async fn execute_with_scope(&self, name: &str, arguments: Value, files_only: bool, table_rows: bool) -> Result<Output> {
+        self.execute_checked(name,arguments,files_only,table_rows,None).await
+    }
+    pub(crate) async fn search_authorized(
+        &self, arguments: Value, before_model: &(dyn Fn() -> Result<()> + Send + Sync),
+    ) -> Result<Output> {
+        before_model()?;
+        self.execute_checked("search",arguments,true,false,Some(&|_,_|before_model())).await
+    }
+    pub(crate) async fn search_with_candidate_guard(
+        &self, arguments: Value, check: &ScoreGuard<'_>,
+    ) -> Result<Output> {
+        check(&[], &[])?;
+        let output = self.execute_checked("search", arguments, true, false, Some(check)).await?;
+        check(&output.sources, &[])?;
+        Ok(output)
+    }
+    pub(crate) async fn execute_authorized(
+        &self, name: &str, arguments: Value, check: &ScoreGuard<'_>,
+    ) -> Result<Output> {
+        check(&[], &[])?;
+        if self.scope.is_empty() && matches!(name, "list" | "read" | "grep") {
+            bail!("当前范围内没有可读取的已索引资料")
+        }
+        if matches!(name, "list" | "read" | "grep") {
+            self.selected_file_paths(None)?;
+        }
+        let output = self.execute_checked(name, arguments, true, true, Some(check)).await?;
+        check(&output.sources, &[])?;
+        Ok(output)
+    }
+    async fn execute_checked(
+        &self, name: &str, arguments: Value, files_only: bool, table_rows: bool,
+        before_score: Option<&ScoreGuard<'_>>,
+    ) -> Result<Output> {
         if !self.enabled.iter().any(|enabled| enabled == name) {
             bail!("当前模型未启用 SAG / {name}")
         }
@@ -524,7 +566,9 @@ impl SagTools {
                 SearchScope::Paths(&scope)
             };
             let version = self.store.version()?;
-            let key = models::jev_secret(&self.data_dir, &self.settings.jev)?;
+            let key = models::jev_secret(&self.data_dir, &self.settings.jev).map_err(|error| {
+                if before_score.is_some() { anyhow::Error::new(models::DecisionRequestError(error)) } else { error }
+            })?;
             let cache_key = store::JevResultKey {
                 query: args.query.clone(),
                 scope: scope.clone(),
@@ -562,6 +606,7 @@ impl SagTools {
                         let query = &args.query;
                         let http = &http;
                         async move {
+                            if let Some(check)=before_score { check(&candidates, &evidence)?; }
                             models::score_with_runtime(
                                 http,
                                 &self.settings.jev,
@@ -939,6 +984,9 @@ pub(crate) mod tests {
         fs::write(&workbook, include_bytes!("../tests/fixtures/anydoc/xlsx-sheet.xlsx")).unwrap();
         let root = store::path_text(&root).unwrap();
         let query = json!({"query":"dollars", "pattern":"*.xlsx"});
+        let mut settings = tools.store.settings().unwrap();
+        settings.index_hidden_excel_rows = Some(false);
+        assert!(tools.store.save_client_settings(&settings).unwrap());
 
         let pending = tools.execute_with_scope("grep", query.clone(), false, true).await.unwrap();
         assert!(pending.sources.is_empty());
@@ -952,7 +1000,6 @@ pub(crate) mod tests {
         let read = tools.execute_with_scope("read", json!({"path":workbook}), false, true).await.unwrap();
         assert!(read.sources.iter().any(|source| source.table_row && source.content.contains("dollars")));
 
-        let mut settings = tools.store.settings().unwrap();
         settings.index_hidden_excel_rows = Some(true);
         assert!(tools.store.save_client_settings(&settings).unwrap());
         assert!(tools.execute_with_scope("grep", query, false, true).await.unwrap().sources.is_empty());

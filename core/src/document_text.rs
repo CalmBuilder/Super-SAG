@@ -115,6 +115,12 @@ impl DecodedText<'_> {
     }
 }
 
+pub(crate) fn encode_edited(decoded: &DecodedText<'_>, content: &str) -> Result<Vec<u8>, DecodeError> {
+    let mut output = content.replace("\r\n", "\n").replace('\r', "\n");
+    if decoded.body.contains("\r\n") { output = output.replace('\n', "\r\n"); }
+    decoded.encode(&output)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

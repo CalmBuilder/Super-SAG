@@ -35,6 +35,8 @@ mod access;
 use access::KeyScope;
 mod mcp;
 mod web;
+mod enterprise;
+pub use enterprise::{serve_enterprise, serve_enterprise_tls};
 
 pub use mcp::serve_stdio as serve_mcp_stdio;
 
@@ -576,6 +578,17 @@ async fn listen(
     api: Arc<ApiService>,
     stop: CancellationToken,
 ) -> Result<()> {
+    let shutdown = stop.clone();
+    listen_http(listener, shutdown, move |request, disconnected, local| {
+        handle_http(request, service.clone(), api.clone(), stop.clone(), disconnected, local)
+    }).await
+}
+
+async fn listen_http<F, H>(listener: TcpListener, stop: CancellationToken, handler: F) -> Result<()>
+where
+    F: Fn(Request<Incoming>, CancellationToken, SocketAddr) -> H + Clone + Send + 'static,
+    H: std::future::Future<Output = HttpResponse> + Send + 'static,
+{
     let connections = Arc::new(Semaphore::new(64));
     let mut jobs = JoinSet::new();
     loop {
@@ -586,14 +599,14 @@ async fn listen(
                 let (stream,_)=accepted?;
                 let Ok(permit)=connections.clone().try_acquire_owned() else {continue};
                 let local=stream.local_addr()?;
-                let service=service.clone();let api=api.clone();let stop=stop.clone();
+                let handler=handler.clone();let stop=stop.clone();
                 jobs.spawn(async move {
                     let _permit=permit;
                     let disconnected=CancellationToken::new();let _guard=disconnected.clone().drop_guard();
                     let disconnect=disconnected.clone();let shutdown=stop.clone();
                     let handler=hyper::service::service_fn(move|request|{
-                        let service=service.clone();let api=api.clone();let stop=stop.clone();let disconnected=disconnected.clone();
-                        async move {Ok::<_,std::convert::Infallible>(handle_http(request,service,api,stop,disconnected,local).await)}
+                        let response=handler(request,disconnected.clone(),local);
+                        async move {Ok::<_,std::convert::Infallible>(response.await)}
                     });
                     let mut builder=hyper::server::conn::http1::Builder::new();
                     builder.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(10));
@@ -644,7 +657,7 @@ async fn handle_http(
     let operation = async {
         if is_mcp {
             request.headers_mut().remove(hyper::header::AUTHORIZATION);
-            mcp::handle(request, service, access, cancel.clone(), started, &id, local).await
+            mcp::handle(request, service, access, cancel.clone(), started, &id, local, None).await
         } else {
             dispatch(request, service, access, cancel.clone(), started, &id).await.map(|value| response(StatusCode::OK, value))
         }
@@ -926,6 +939,7 @@ fn folders(
     access: &KeyScope,
     page: Option<(usize, usize)>,
 ) -> std::result::Result<Value, ApiError> {
+    if let Some(result) = access.enterprise_folders(path, page) { return result; }
     let granted = access.validate(store)?;
     if let Some(path) = path {
         access.resolve(store, &[path.to_owned()])?;
@@ -1000,8 +1014,16 @@ async fn search(
         cancel,
         started,
         id,
+        SearchExecution::default(),
     )
     .await
+}
+
+#[derive(Default)]
+struct SearchExecution {
+    max_hops: Option<usize>,
+    all_excerpts: bool,
+    original_paths: bool,
 }
 
 async fn search_with_store(
@@ -1013,6 +1035,7 @@ async fn search_with_store(
     cancel: CancellationToken,
     started: Instant,
     id: String,
+    execution: SearchExecution,
 ) -> std::result::Result<Value, ApiError> {
     if input.query.trim().is_empty()
         || input.query.chars().count() > 2000
@@ -1032,7 +1055,8 @@ async fn search_with_store(
         .map_err(ApiError::internal)??;
     let canonical_scope = scope.iter().map(|path| Path::new(path).canonicalize())
         .collect::<std::io::Result<Vec<_>>>().map_err(ApiError::internal)?;
-    let settings = store.settings().map_err(ApiError::internal)?;
+    let mut settings = store.settings().map_err(ApiError::internal)?;
+    if let Some(hops) = execution.max_hops { settings.retrieval.max_hops = hops; }
     let jev_configured = !settings.jev.model.trim().is_empty()
         && (settings.jev.auth_mode == crate::types::ModelAuthMode::None
             || crate::models::has_secret(&data_dir, "jev").map_err(ApiError::internal)?);
@@ -1076,7 +1100,13 @@ async fn search_with_store(
         };
         let operation = async {
             let arguments = json!({"query":input.query.trim(),"top_k":input.limit});
-            if files_only { tools.execute_with_file_scope("search", arguments).await }
+            if matches!(&access, KeyScope::Enterprise { .. }) {
+                let selected = scope.iter().cloned().collect();
+                tools.search_with_candidate_guard(arguments, &|candidates, evidence| {
+                    access.check_candidates(candidates, evidence, &selected)
+                        .map_err(|_| anyhow::anyhow!("授权范围或资料已变化，请重新搜索"))
+                }).await
+            } else if files_only { tools.execute_with_file_scope("search", arguments).await }
             else { tools.execute("search", arguments).await }
         };
         tokio::select! {_=cancel.cancelled()=>return Err(ApiError::stopped()),result=operation=>result.map_err(|e| {
@@ -1110,11 +1140,14 @@ async fn search_with_store(
             let lines=crate::text::Lines::new(&document.body);
             for (start,end) in merged {
                 let span=lines.span(&document.body,start,end);
-                let result=json!({"path":document.path,"heading":heading,"start_line":span.start_line,"end_line":span.end_line,"content":document.body[span.start_byte..span.end_byte]});
+                let path = if execution.original_paths {
+                    store::path_text(source.as_deref().unwrap_or(&canonical)).map_err(ApiError::internal)?
+                } else { document.path.clone() };
+                let result=json!({"path":path,"heading":heading,"start_line":span.start_line,"end_line":span.end_line,"content":document.body[span.start_byte..span.end_byte]});
                 bytes+=serde_json::to_vec(&result).map_err(ApiError::internal)?.len()+1;
                 if bytes>sag_protocol::MAX_RESPONSE as usize-1024{return Ok((results,true))}
                 results.push(result);
-                if results.len()==input.limit{return Ok((results,false))}
+                if !execution.all_excerpts && results.len()==input.limit{return Ok((results,false))}
             }
         }
         Ok((results,false))

@@ -1,4 +1,10 @@
 <script lang="ts">
+ import {enterprise,enterpriseIsSystemAdmin,enterpriseMembership} from '../lib/enterprise-connection';
+ import TenantMembers from './TenantMembers.svelte';
+ import TenantFolderAccess from './TenantFolderAccess.svelte';
+ import PlatformUsers from './PlatformUsers.svelte';
+ import PlatformTenants from './PlatformTenants.svelte';
+ import PlatformNetwork from './PlatformNetwork.svelte';
  import {version as appVersion} from '../../src-tauri/tauri.conf.json';
  import {t,setLanguage,languageOptions,resolveLanguage} from '../lib/i18n';
  import {onDestroy} from 'svelte';
@@ -49,13 +55,34 @@
  async function clearData(){clearingData=true;clearDataError='';try{await api('clear_all_data');languageSaved=true;await onDataCleared?.();confirmClearData=false;onClose()}catch(e){clearDataError=$t(String(e))}finally{clearingData=false}}
  let confirmClear=false,clearing=false,clearError='';
  let confirmRemoveRoots=false,removingRoots=false,removeRootsError='';
- async function removeRoots(){removingRoots=true;removeRootsError='';try{await api('remove_all_roots');onFoldersRemoved?.();confirmRemoveRoots=false;status=$t("所有文件夹及索引已移除，本地文件已保留。")}catch(e){removeRootsError=$t(String(e))}finally{removingRoots=false}}
- async function clearConversations(){clearing=true;clearError='';try{await api('clear_conversations');onConversationsCleared?.();confirmClear=false;status=$t("所有对话和日志已永久清空")}catch(e){clearError=$t(String(e))}finally{clearing=false}}
- export let value:Settings;export let initial='general';export let onClose:()=>void;export let onSave:(settings:Settings,answer:string,jev:string,credentials?:Record<string,McpCredentials>,mineruKey?:string)=>Promise<void>;
+ async function removeRoots(){removingRoots=true;removeRootsError='';try{await api('remove_all_roots');onFoldersRemoved?.();confirmRemoveRoots=false;status=$t(enterprise?'已移除文件夹，原文件保留':'所有文件夹及索引已移除，本地文件已保留。')}catch(e){removeRootsError=$t(String(e))}finally{removingRoots=false}}
+ async function clearConversations(){clearing=true;clearError='';try{await api('clear_conversations');onConversationsCleared?.();confirmClear=false;status=$t(enterprise?'当前账号在此知识库的对话和日志已清空':'所有对话和日志已永久清空')}catch(e){clearError=$t(String(e))}finally{clearing=false}}
+ export let value:Settings;export let initial='general';export let onClose:()=>void;export let onSave:(settings:Settings,answer:string,jev:string,credentials?:Record<string,McpCredentials>,mineruKey?:string,sections?:string[])=>Promise<void>;
  let settings={...structuredClone(value),model_proxy:normalizeModelProxy(value.model_proxy),photo_vision:value.photo_vision??false,show_index_details:value.show_index_details??false,show_answer_sources:value.show_answer_sources??true,runtime:{office_text_only:false,...structuredClone(value.runtime??{})},notes:{folder:(value.notes?.folder??'') as string|null,ask_location:value.notes?.ask_location??false},updates:structuredClone(value.updates??defaultUpdateSettings),convert_other_formats:value.convert_other_formats??false,search_summary_enabled:value.search_summary_enabled??true,search_summary_model:value.search_summary_model??'',search_summary_sources:value.search_summary_sources??10,language:resolveLanguage(value.language),max_tool_calls:value.max_tool_calls??20,index_workers:value.index_workers??8,conversion_workers:value.conversion_workers??defaultConversionWorkers,file_types:{markdown:true,text:true,code:false,config:false,...value.file_types},model_profiles:structuredClone(value.model_profiles??{}),mcp_servers:structuredClone(value.mcp_servers??[])},profileModel=value.answer.model,mcpDrafts:Record<string,string>={},page=initial==='jev'?'models':initial,answerKey='',jevKey='',mineruKey='',models=settings.answer.models.join('\n'),error='',status='',busy=false,showAnswer=false,showJev=false,mcpTesting='',mcpErrors:Record<string,string>={};
  let cliAccess:CliAccess|undefined=undefined,cliBusy=false,apiBusy=false;
  let indexHiddenExcelRows=value.index_hidden_excel_rows??false;
  $:excelIndexChanged=indexHiddenExcelRows!==(value.index_hidden_excel_rows??false);
+ if(profileModel&&!settings.model_profiles[profileModel])settings.model_profiles[profileModel]={system_prompt:'',sag2_enabled:true,mcp_servers:[],mcp_tools:{}};
+ const initialSettings=structuredClone(settings);
+ function changedSections(){
+  const changed=(keys:(keyof Settings)[])=>keys.some(key=>JSON.stringify(settings[key])!==JSON.stringify(initialSettings[key]));
+  const tenantProfiles=(profiles:NonNullable<Settings['model_profiles']>)=>Object.fromEntries(
+   Object.entries(profiles).map(([model,profile])=>{
+    const {reasoning_effort,...configuration}=profile;
+    return [model,configuration];
+   }).filter(([,configuration])=>{
+    const profile=configuration as NonNullable<Settings['model_profiles']>[string];
+    return !!profile.system_prompt||profile.sag2_enabled===false||!!profile.mcp_servers?.length||!!Object.keys(profile.mcp_tools??{}).length;
+   })
+  );
+  const sections:string[]=[];
+  if(changed(['answer','jev'])||answerKey.trim()||jevKey.trim())sections.push('models');
+  if(changed(['answer_context_tokens','answer_output_tokens','max_tool_calls','timeout_secs'])||JSON.stringify(tenantProfiles(settings.model_profiles))!==JSON.stringify(tenantProfiles(initialSettings.model_profiles)))sections.push('answer');
+  if(changed(['retrieval','runtime','search_summary_enabled','search_summary_model','search_summary_sources']))sections.push('retrieval');
+  if(changed(['document_parser','document_parser_model','document_parser_pdf_prompt','document_parser_image_prompt','photo_vision','convert_other_formats','conversion_formats','conversion_storage','file_types','excluded','watch','show_hidden','show_index_details','runtime','index_workers','conversion_workers','local_ocr','mineru'])||excelIndexChanged||mineruKey.trim())sections.push('files');
+  if(changed(['model_proxy']))sections.push('network');
+  return sections;
+ }
  let dataDirectoryBusy=false;
  let serviceInfo:{data_directory:string;version:string|null}|null=null;
  $:if(web&&(page==='privacy'||page==='about')&&!serviceInfo)void api<{data_directory:string;version:string|null}>('get_service_info').then(info=>serviceInfo=info).catch(e=>error=String(e));
@@ -138,6 +165,9 @@
  function changeProvider(kind:ModelKind,id:string){const current=providerChoice[kind];providerChoice[kind]=id;if(id===current)return;if(kind==='jev'){settings.jev.model=id==='openai'?'gpt-6-luna':id==='302'||id==='official'?'jev-latest':'';if(id==='openai'&&settings.jev.auth_mode==='none')changeJevAuth('bearer');}if(id==='custom')return;changeAddress(kind,providerFor(kind,value[kind].url)===id?value[kind].url:providers[kind].find(provider=>provider.value===id)!.url);}
  $:applyTheme(settings.theme);
  onDestroy(()=>{if(!languageSaved)setLanguage(value.language);applyTheme(value.theme)});
+ const membership=enterpriseMembership();
+ const mayManageMembers=membership?.role==='owner'||membership?.role==='admin';
+ const isSystemAdmin=enterpriseIsSystemAdmin();
  type SettingsPage=[id:string,label:string,glyph:string];
  let pageGroups:{label:string;pages:SettingsPage[]}[];
  $:pageGroups=[
@@ -166,8 +196,16 @@
    ['about',$t('关于'),'info'],
   ]},
  ];
- $:pages=pageGroups.flatMap(group=>group.pages);
- let descriptions:Record<string,string>; $:descriptions={api:$t('供本机与局域网程序搜索知识库。'),clipper:$t('将网页保存为本地 Markdown 文件。'),general:$t("设置启动方式与日常使用习惯。"),appearance:$t("选择适合你的外观与阅读字号。"),files:$t("原文件保留在本地，内容变化自动同步。"),shortcuts:$t("使用键盘完成常用操作。"),models:$t("配置问答模型与 Jev 的连接信息。"),answer:$t("配置提示词、工具绑定与问答请求参数。"),retrieval:$t("调整 SAG2 的召回、扩展与片段设置。"),cli:$t("让 Agent 通过 SAG 搜索本地项目。"),network:$t("设置代理模式、认证和直连地址。"),privacy:$t("查看数据保存方式与本地存储位置。"),about:$t("你的文件，直接成为知识库。")};
+ $:navigation=enterprise?[...pageGroups,...(isSystemAdmin?[{label:$t('系统管理'),pages:[
+  ['platform-users',$t('用户管理'),'chat'] as SettingsPage,
+  ['platform-tenants',$t('租户管理'),'folder'] as SettingsPage,
+  ['platform-network',$t('数据源网络'),'network'] as SettingsPage,
+ ]}]:[]),{label:membership?.name??$t('知识库'),pages:[
+  ...(mayManageMembers?[['tenant-members',$t('成员管理'),'chat'] as SettingsPage]:[]),
+  ['tenant-permissions',$t('目录授权'),'folder'] as SettingsPage,
+ ]}]:pageGroups;
+ $:pages=navigation.flatMap(group=>group.pages);
+ let descriptions:Record<string,string>; $:descriptions={api:$t('供本机与局域网程序搜索知识库。'),clipper:$t('将网页保存为本地 Markdown 文件。'),general:$t("设置启动方式与日常使用习惯。"),appearance:$t("选择适合你的外观与阅读字号。"),files:$t("原文件保留在本地，内容变化自动同步。"),shortcuts:$t("使用键盘完成常用操作。"),models:$t("配置问答模型与 Jev 的连接信息。"),answer:$t(enterprise&&!value.tenant_configurable?"设置个人思考强度、来源显示和笔记偏好。":"配置提示词、工具绑定与问答请求参数。"),retrieval:$t("调整 SAG2 的召回、扩展与片段设置。"),cli:$t("让 Agent 通过 SAG 搜索本地项目。"),network:$t("设置代理模式、认证和直连地址。"),privacy:$t("查看数据保存方式与本地存储位置。"),about:$t("你的文件，直接成为知识库。")};
  let parameters:[keyof Retrieval,string,string,number,number][]; $:parameters=[['candidate_k',$t("每轮候选数量"),$t("问答每轮的新候选上限；深入搜索固定为 100"),10,100],['seed_k',$t("扩展起点数量"),$t("每轮尚未扩展的起点"),1,20],['expansion_term_limit',$t("扩展词上限"),$t("包括词项和完整名称短语"),1,500],['max_hops',$t("扩展轮数"),$t("默认扩展 1 次；加上首次召回，共 2 轮检索"),0,2],['top_k',$t("返回片段数量"),$t("问答工具返回的片段数；深入搜索最多展示 100 个文件"),1,100],['chunk_chars',$t("片段目标字符数"),$t("默认约 512，保留完整句子及相邻上下文；长句可超过目标长度。修改后自动重建索引"),400,12000]];
  let fileTypeOptions:[keyof FileTypes,string,string][]; $:fileTypeOptions=[['markdown','Markdown','.md · .markdown'],['text',$t("文本与文档"),'.txt · .rtf · .docx · .pptx · .xlsx · .odt · .epub · .chm · .pdf'],['code',$t("代码"),'.py · .js · .ts · .rs · .html · .css'],['config',$t("配置文件"),'.json · .yaml · .toml · .xml · .ini']];
  $:indexSettingsChanged=excelIndexChanged||settings.runtime.office_text_only!==(value.runtime?.office_text_only??false)||JSON.stringify(settings.conversion_formats??null)!==JSON.stringify(value.conversion_formats??null)||settings.convert_other_formats!==(value.convert_other_formats??false)||fileTypeOptions.some(([kind])=>settings.file_types[kind]!==({markdown:true,text:true,code:false,config:false,...value.file_types})[kind])||JSON.stringify(settings.excluded)!==JSON.stringify(value.excluded)||settings.retrieval.chunk_chars!==value.retrieval.chunk_chars;
@@ -199,10 +237,19 @@
   };
  }
  async function save(){
+  if(enterprise&&!value.tenant_configurable){
+   busy=true;error='';status='';
+   try{
+    settings.notes={...settings.notes,folder:settings.notes.folder?.trim()||null};
+    await onSave({...settings,index_hidden_excel_rows:undefined},'','',{},'',[]);
+    languageSaved=true;onSaved?.();onClose();
+   }catch(e){error=$t(String(e))}finally{busy=false}
+   return;
+  }
   settings.document_parser_pdf_prompt=visionPrompts.pdf===visionPromptFields[0].defaultPrompt?'':visionPrompts.pdf;
   settings.document_parser_image_prompt=visionPrompts.image===visionPromptFields[1].defaultPrompt?'':visionPrompts.image;
   if(settings.photo_vision&&!settings.document_parser_model){error=$t('请选择照片解析模型');return;}
-  busy=true;error='';status=storageChanged?$t('正在迁移转换结果…'):'';try{if(storage.mode==='custom'&&!storage.directory)throw new Error($t('请先选择转换结果目录'));settings.conversion_storage=storage;if(page==='files'||mineruKey.trim())settings.document_parser=documentParser;checkProviderKey('answer');checkProviderKey('jev');if(settings.model_proxy.mode==='custom'&&!settings.model_proxy.url.trim())throw new Error($t('请填写代理地址，例如 http://127.0.0.1:7890'));if(settings.model_proxy.mode==='custom'&&settings.model_proxy.password&&!settings.model_proxy.username.trim())throw new Error($t('请填写代理用户名'));settings.model_proxy={...settings.model_proxy,url:settings.model_proxy.url.trim(),username:settings.model_proxy.username.trim(),bypass:settings.model_proxy.bypass.trim()};settings.notes={...settings.notes,folder:settings.notes.folder?.trim()||null};settings.answer.models=answerModels;if(!answerModels.includes(settings.search_summary_model))settings.search_summary_model='';if(!settings.answer.models.includes(settings.answer.model))settings.answer.model=settings.answer.models[0]||'';const credentials:Record<string,McpCredentials>={};for(const server of settings.mcp_servers){const parsed=parseMcpCredentials(server,mcpDrafts[server.id]);if(parsed)credentials[server.id]=parsed;}await onSave({...settings,index_hidden_excel_rows:excelIndexChanged?indexHiddenExcelRows:undefined},answerKey,settings.jev.auth_mode==='none'?'':jevKey,credentials,mineruKey);languageSaved=true;answerKey='';jevKey='';if(cliAccess){try{await api('save_cli_settings',{access:cliAccess})}catch(e){throw new Error($t('其他设置已保存，但 CLI 权限未保存：{value0}',{value0:String(e)}))}}onSaved?.();onClose()}catch(e){error=$t(String(e))}finally{busy=false;status=''}
+  busy=true;error='';status=storageChanged?$t('正在迁移转换结果…'):'';try{if(storage.mode==='custom'&&!storage.directory&&(!enterprise||storageChanged))throw new Error($t('请先选择转换结果目录'));settings.conversion_storage=storage;if(page==='files'||mineruKey.trim())settings.document_parser=documentParser;checkProviderKey('answer');checkProviderKey('jev');if(settings.model_proxy.mode==='custom'&&!settings.model_proxy.url.trim())throw new Error($t('请填写代理地址，例如 http://127.0.0.1:7890'));if(settings.model_proxy.mode==='custom'&&settings.model_proxy.password&&!settings.model_proxy.username.trim())throw new Error($t('请填写代理用户名'));settings.model_proxy={...settings.model_proxy,url:settings.model_proxy.url.trim(),username:settings.model_proxy.username.trim(),bypass:settings.model_proxy.bypass.trim()};settings.notes={...settings.notes,folder:settings.notes.folder?.trim()||null};settings.answer.models=answerModels;if(!answerModels.includes(settings.search_summary_model))settings.search_summary_model='';if(!settings.answer.models.includes(settings.answer.model))settings.answer.model=settings.answer.models[0]||'';const credentials:Record<string,McpCredentials>={};for(const server of settings.mcp_servers){const parsed=parseMcpCredentials(server,mcpDrafts[server.id]);if(parsed)credentials[server.id]=parsed;}await onSave({...settings,index_hidden_excel_rows:excelIndexChanged?indexHiddenExcelRows:undefined},answerKey,settings.jev.auth_mode==='none'?'':jevKey,credentials,mineruKey,enterprise?changedSections():undefined);languageSaved=true;answerKey='';jevKey='';if(cliAccess&&(!enterprise||value.tenant_configurable)){try{await api('save_cli_settings',{access:cliAccess})}catch(e){throw new Error($t('其他设置已保存，但 CLI 权限未保存：{value0}',{value0:String(e)}))}}onSaved?.();onClose()}catch(e){error=$t(String(e))}finally{busy=false;status=''}
  }
  async function clearKey(kind:'answer'|'jev'){try{await api('clear_model_key',{kind});settings[kind].has_key=false;status=$t("已移除保存的密钥")}catch(e){error=$t(String(e))}}
  async function test(kind:'answer'|'jev'){busy=true;error='';status=$t("正在测试连接…");try{checkProviderKey(kind);const config:ModelConfig=structuredClone(settings[kind]);if(kind==='answer')config.model=models.split('\n')[0].trim();status=await api<string>('test_model',{kind,config,key:kind==='answer'?answerKey:settings.jev.auth_mode==='none'?'':jevKey,modelProxy:structuredClone(settings.model_proxy)})}catch(e){error=$t(String(e));status=''}finally{busy=false}}
@@ -223,9 +270,9 @@
    <Button.Root class="icon-button settings-close" aria-label={$t("关闭设置")} disabled={apiBusy||busy||dataDirectoryBusy} onclick={onClose}>{@html icon('close')}</Button.Root>
    <Button.Root class="icon-button settings-back" aria-label={$t("返回上一层")} disabled={apiBusy||busy||dataDirectoryBusy} onclick={onClose}>{@html icon('back')}</Button.Root>
   </div>
-  <form on:submit|preventDefault={()=>{if(page!=='api'&&!dataDirectoryBusy)void save();}} class="settings-form">
+  <form on:submit|preventDefault={()=>{if(page!=='api'&&!page.startsWith('tenant-')&&!page.startsWith('platform-')&&!dataDirectoryBusy)void save();}} class="settings-form">
    <nav class="settings-nav" aria-label={$t("设置分类")}>
-    {#each pageGroups as group}
+    {#each navigation as group}
      <div class="settings-nav-group" role="group" aria-label={group.label}>
       <p class="settings-nav-heading" aria-hidden="true">{group.label}</p>
       {#each group.pages as [id,label,glyph] (id)}
@@ -241,7 +288,20 @@
    {/if}
    <div class="settings-content">
     {#if page!=='api'}<header class="settings-page-heading"><h2>{pages.find(p=>p[0]===page)?.[1]}</h2>{#if descriptions[page]}<p>{descriptions[page]}</p>{/if}</header>{/if}
-    {#if page==='general'}
+    {#if enterprise&&!value.tenant_configurable&&['files','models','retrieval','network'].includes(page)}
+     <p class="settings-help">{$t('此页面由拥有全部相关目录管理权限的租户管理员配置。')}</p>
+     {#if page==='files'}<RemovedDirectories/>{/if}
+    {:else if page==='platform-users'&&isSystemAdmin}
+     <PlatformUsers/>
+    {:else if page==='platform-tenants'&&isSystemAdmin}
+     <PlatformTenants/>
+    {:else if page==='platform-network'&&isSystemAdmin}
+     <PlatformNetwork/>
+    {:else if page==='tenant-members'&&mayManageMembers}
+     <TenantMembers/>
+    {:else if page==='tenant-permissions'&&enterprise}
+     <TenantFolderAccess/>
+    {:else if page==='general'}
      <section class="settings-group">
       {#if !web}<div class="setting-row"><div><strong>{$t("启动页面")}</strong><p>{$t("打开应用时首先显示的页面")}</p></div><Select label={$t("启动页面")} class="start-page-select" bind:value={settings.start_page} items={[{value:"ask",label:$t("问答")},{value:"search",label:$t("搜索")}]}/></div>{/if}
       <div class="setting-row">
@@ -354,18 +414,21 @@
      <section class="settings-group">
       <div class="setting-row"><div><strong>{$t('显示回答底部来源卡片')}</strong><p>{$t('仅控制回答下方的来源卡片；正文中的引用和模型生成的来源文字不受影响。')}</p></div><Switch bind:checked={settings.show_answer_sources} label={$t('显示回答底部来源卡片')}/></div>
      </section>
-     <h3 class="settings-section-title">{$t('提示词')}</h3>
+     <h3 class="settings-section-title">{$t(enterprise&&!value.tenant_configurable?'思考强度':'提示词')}</h3>
      <section class="settings-group settings-fields model-profile-settings">
      <div class="answer-model-selection">
       <label class="field-label">{$t("问答模型")}<Select label={$t("配置问答模型")} bind:value={profileModel} items={profileNames.map(model=>({value:model,label:model}))}/></label>
-      <p class="settings-help">{$t("提示词和工具绑定按模型分别保存；上下文与请求设置对所有模型生效。")}</p>
+      {#if !enterprise||value.tenant_configurable}<p class="settings-help">{$t("提示词和工具绑定按模型分别保存；上下文与请求设置对所有模型生效。")}</p>{/if}
      </div>
       {#if settings.model_profiles[profileModel]}
-       <div class="setting-row model-reasoning-row"><div><strong>{$t("思考强度")}</strong><p>{$t("按模型单独保存；强度越高，回答通常需要更长时间。")}</p></div><ReasoningControl model={profileModel} endpoint={settings.answer.url} value={settings.model_profiles[profileModel].reasoning_effort} onChange={value=>settings.model_profiles[profileModel].reasoning_effort=value}/></div>
+       <div class="setting-row model-reasoning-row"><div><strong>{$t("思考强度")}</strong><p>{$t("按模型单独保存；强度越高，回答通常需要更长时间。")}</p></div><ReasoningControl model={profileModel} endpoint={settings.answer.url} supportedLevels={enterprise&&!value.tenant_configurable?settings.reasoning_levels?.[profileModel]:undefined} value={settings.model_profiles[profileModel].reasoning_effort} onChange={value=>settings.model_profiles[profileModel].reasoning_effort=value}/></div>
+       {#if !enterprise||value.tenant_configurable}
        <label class="field-label">{$t("系统提示词")}<Textarea aria-label={$t("系统提示词")} bind:value={settings.model_profiles[profileModel].system_prompt} rows={6} placeholder={$t("留空使用内置提示词；可设置回答角色、语言和风格。")}/></label>
        <p class="settings-help">{$t("此提示词只用于当前选择的模型。清空后恢复内置提示词。")}</p>
+       {/if}
       {/if}
      </section>
+     {#if !enterprise||value.tenant_configurable}
      <h3 class="settings-section-title">{$t('工具绑定')}</h3>
      <section class="settings-group settings-fields model-tools-settings">
       {#if settings.model_profiles[profileModel]}
@@ -380,13 +443,14 @@
       <div class="setting-row"><label for="answer-context"><strong>{$t("回答上下文预算（tokens）")}</strong><p>{$t("控制问题、历史、工具记录和引用的输入规模。默认 64K，无固定最大值，请按模型支持的上下文大小填写。输出长度由模型服务决定。")}</p></label><Input id="answer-context" aria-label={$t("回答上下文预算（tokens）")} type="number" min="4096" step="1" required bind:value={settings.answer_context_tokens}/></div>
       <div class="setting-row"><label for="model-timeout"><strong>{$t("请求超时")}</strong><p>{$t("单位：秒")}</p></label><Input id="model-timeout" aria-label={$t("请求超时")} type="number" min="10" max="600" bind:value={settings.timeout_secs}/></div>
      </section>
+     {/if}
      <h3 class="settings-section-title">{$t('笔记')}</h3>
      <section class="settings-group note-settings">
-      <div class="setting-row"><label for="notes-folder"><strong>{$t("默认保存文件夹")}</strong><p>{$t("保存回答为笔记时的默认位置。留空使用文稿/super-sag/notes，不存在时自动创建并加入知识库。")}</p></label><Input id="notes-folder" aria-label={$t("默认保存文件夹")} placeholder={$t("文稿/super-sag/notes")} bind:value={settings.notes.folder}/></div>
+      <div class="setting-row"><label for="notes-folder"><strong>{$t("默认保存文件夹")}</strong><p>{$t(enterprise?'留空时保存笔记会让你选择知识库中的文件夹。':"保存回答为笔记时的默认位置。留空使用文稿/super-sag/notes，不存在时自动创建并加入知识库。")}</p></label><Input id="notes-folder" aria-label={$t("默认保存文件夹")} placeholder={$t(enterprise?'请选择有写入权限的文件夹':"文稿/super-sag/notes")} bind:value={settings.notes.folder}/></div>
       <div class="setting-row"><div><strong>{$t("每次询问保存位置")}</strong><p>{$t("关闭后，记住位置的保存会直接写入默认文件夹。")}</p></div><Switch bind:checked={settings.notes.ask_location} label={$t("每次询问保存位置")}/></div>
      </section>
 
-     <RuntimeSettings group="answer" bind:value={settings.runtime}/>
+     {#if !enterprise||value.tenant_configurable}<RuntimeSettings group="answer" bind:value={settings.runtime}/>{/if}
     {:else if page==='retrieval'}
      <section class="settings-group">
       <div class="setting-row"><strong>{$t("搜索结果自动总结")}</strong><Switch bind:checked={settings.search_summary_enabled} label={$t("搜索结果自动总结")}/></div>
@@ -406,13 +470,13 @@
     {:else if page==='network'}
      <NetworkSettings bind:value={settings.model_proxy} testUrl={value.answer.url} saving={busy}/>
     {:else if page==='cli'}
-     <CliSettings bind:access={cliAccess} bind:pending={cliBusy} bind:connection={cliConnection} bind:connectionOpen={cliConnectionOpen} bind:connectionSuccessUntil={cliConnectionSuccessUntil} saving={busy}/>
+     <CliSettings bind:access={cliAccess} bind:pending={cliBusy} bind:connection={cliConnection} bind:connectionOpen={cliConnectionOpen} bind:connectionSuccessUntil={cliConnectionSuccessUntil} saving={busy} readonly={enterprise&&!value.tenant_configurable}/>
     {:else if page==='privacy'}
      {#if web}<section class="settings-group"><div class="setting-row"><div><strong>{$t("应用数据位置")}</strong><p>{$t("SQLite 索引、配置与问答历史")}</p>{#if serviceInfo}<p class="conversion-directory">{serviceInfo.data_directory}</p>{/if}</div><Button.Root type="button" class="outline" disabled={!serviceInfo} onclick={()=>copyText(serviceInfo!.data_directory).catch(e=>error=$t(String(e)))}>{$t("复制")}</Button.Root></div></section>{:else}<DataDirectory bind:pending={dataDirectoryBusy} disabled={busy} onBeforeRestart={onBeforeUpdate}/>{/if}
      <section class="settings-group data-cleanup-settings">
-      <div class="setting-row clear-conversations-settings"><div><strong>{$t("清空所有对话")}</strong><p>{$t("永久删除全部对话、思考过程和工具调用日志，包括此前删除的对话。文件与索引保留。")}</p></div><Button.Root type="button" class="clear-conversations-button" onclick={()=>{clearError='';confirmClear=true}}>{$t("清空所有对话")}</Button.Root></div>
-     <div class="setting-row remove-roots-settings"><div><strong>{$t("移除所有文件夹")}</strong><p>{$t("移除全部已添加的文件夹，同时删除索引。本地文件和会话会保留。")}</p></div><Button.Root type="button" class="remove-roots-button" onclick={()=>{removeRootsError='';confirmRemoveRoots=true}}>{$t("移除所有文件夹")}</Button.Root></div>
-     <div class="setting-row clear-data-settings"><div><strong>{$t("清除所有数据")}</strong><p>{$t("清空所有对话、文件夹及索引、搜索记录、模型设置、密钥和草稿，所有设置恢复默认。本地原文件保留。")}</p></div><Button.Root type="button" class="clear-conversations-button" onclick={()=>{clearDataError='';confirmClearData=true}}>{$t("清除所有数据")}</Button.Root></div>
+      <div class="setting-row clear-conversations-settings"><div><strong>{$t(enterprise?'清空当前账号的对话':'清空所有对话')}</strong><p>{$t(enterprise?'永久删除当前知识库中此账号的对话、思考过程和工具调用日志。文件与索引保留。':'永久删除全部对话、思考过程和工具调用日志，包括此前删除的对话。文件与索引保留。')}</p></div><Button.Root type="button" class="clear-conversations-button" onclick={()=>{clearError='';confirmClear=true}}>{$t(enterprise?'清空当前账号的对话':'清空所有对话')}</Button.Root></div>
+     <div class="setting-row remove-roots-settings"><div><strong>{$t("移除所有文件夹")}</strong><p>{$t(enterprise?'移除当前知识库的文件夹及索引。服务器原件、会话、草稿和模型设置保留，可在文件设置中恢复。':'移除全部已添加的文件夹，同时删除索引。本地文件和会话会保留。')}</p>{#if enterprise&&!value.tenant_configurable}<p>{$t('此页面由拥有全部相关目录管理权限的租户管理员配置。')}</p>{/if}</div><Button.Root type="button" class="remove-roots-button" disabled={enterprise&&!value.tenant_configurable} onclick={()=>{removeRootsError='';confirmRemoveRoots=true}}>{$t("移除所有文件夹")}</Button.Root></div>
+     <div class="setting-row clear-data-settings"><div><strong>{$t("清除所有数据")}</strong><p>{$t(enterprise?'清除当前知识库所有成员的对话、草稿、文件夹索引、模型设置和访问密钥。服务器原件、成员和目录权限保留。':'清空所有对话、文件夹及索引、搜索记录、模型设置、密钥和草稿，所有设置恢复默认。本地原文件保留。')}</p>{#if enterprise&&!value.tenant_configurable}<p>{$t('此页面由拥有全部相关目录管理权限的租户管理员配置。')}</p>{/if}</div><Button.Root type="button" class="clear-conversations-button" disabled={enterprise&&!value.tenant_configurable} onclick={()=>{clearDataError='';confirmClearData=true}}>{$t("清除所有数据")}</Button.Root></div>
      </section>
     {:else if page==='shortcuts'}
      {#if !web}<QuickSearchSettings/>{/if}
@@ -427,7 +491,7 @@
      {#if !web}<AppUpdates config={updateSettingsForLanguage(settings.updates,value.language)} onBeforeInstall={onBeforeUpdate}/>{/if}
     {/if}
    </div>
-   {#if page==='imports'}<div class="settings-footer"><Button.Root type="button" class="primary" onclick={onClose}>{$t('完成')}</Button.Root></div>{:else if page==='api'}<div class="settings-footer api-settings-footer"><span class="settings-status">{$t('更改即时生效')}</span><Button.Root type="button" class="primary" disabled={apiBusy||busy} onclick={onClose}>{$t('完成')}</Button.Root></div>{:else}
+   {#if page==='imports'||page.startsWith('tenant-')||page.startsWith('platform-')||(enterprise&&!value.tenant_configurable&&['files','models','retrieval','network'].includes(page))}<div class="settings-footer"><Button.Root type="button" class="primary" onclick={onClose}>{$t('完成')}</Button.Root></div>{:else if page==='api'}<div class="settings-footer api-settings-footer"><span class="settings-status">{$t('更改即时生效')}</span><Button.Root type="button" class="primary" disabled={apiBusy||busy} onclick={onClose}>{$t('完成')}</Button.Root></div>{:else}
    <div class="settings-footer"><div class="settings-feedback"><span class="form-error" role="alert">{$t(error)}</span><span class="settings-status" role="status">{$t(status)}</span></div><Button.Root type="button" class="settings-cancel" disabled={busy||dataDirectoryBusy} onclick={onClose}>{$t("取消")}</Button.Root><Button.Root type="submit" class="primary" disabled={busy||dataDirectoryBusy||!!mcpTesting||cliBusy}>{$t("保存设置")}</Button.Root></div>{/if}
   </form>
 </Modal>
@@ -488,10 +552,10 @@
  <div class="dialog-footer"><Button.Root type="button" class="primary" onclick={()=>modelCatalog=null}>{$t('完成')}</Button.Root></div>
 </Modal>{/if}
 
-{#if confirmClear}<Modal label={$t("清空所有对话")} onClose={()=>{if(!clearing)confirmClear=false}}>
- <div class="dialog-head"><h2>{$t("清空所有对话")}</h2></div>
- <div class="dialog-body"><p>{$t("所有问答历史、思考过程和工具调用日志将被永久删除，无法恢复。原文件、知识库索引、模型设置和密钥会保留。")}</p>{#if clearError}<p class="form-error clear-history-error" role="alert">{clearError}</p>{/if}</div>
- <div class="dialog-footer"><Button.Root type="button" aria-label={$t("取消清空对话")} disabled={clearing} onclick={()=>confirmClear=false}>{$t("取消")}</Button.Root><Button.Root type="button" class="clear-conversations-button" aria-label={$t("确认清空所有对话")} disabled={clearing} onclick={clearConversations}>{clearing?$t("正在清空…"):$t("确认清空")}</Button.Root></div>
+{#if confirmClear}<Modal label={$t(enterprise?'清空当前账号的对话':'清空所有对话')} onClose={()=>{if(!clearing)confirmClear=false}}>
+ <div class="dialog-head"><h2>{$t(enterprise?'清空当前账号的对话':'清空所有对话')}</h2></div>
+ <div class="dialog-body"><p>{$t(enterprise?'将永久删除当前知识库中此账号的全部对话，包括此前删除的对话。文件、索引和其他成员的对话保留。':'所有问答历史、思考过程和工具调用日志将被永久删除，无法恢复。原文件、知识库索引、模型设置和密钥会保留。')}</p>{#if clearError}<p class="form-error clear-history-error" role="alert">{clearError}</p>{/if}</div>
+ <div class="dialog-footer"><Button.Root type="button" aria-label={$t("取消清空对话")} disabled={clearing} onclick={()=>confirmClear=false}>{$t("取消")}</Button.Root><Button.Root type="button" class="clear-conversations-button" aria-label={$t(enterprise?'确认清空':'确认清空所有对话')} disabled={clearing} onclick={clearConversations}>{clearing?$t("正在清空…"):$t("确认清空")}</Button.Root></div>
 </Modal>{/if}
 
 <style>
@@ -507,12 +571,12 @@
 
 {#if confirmRemoveRoots}<Modal label={$t("移除所有文件夹")} onClose={()=>{if(!removingRoots)confirmRemoveRoots=false}}>
  <div class="dialog-head"><h2>{$t("移除所有文件夹")}</h2></div>
- <div class="dialog-body"><p>{$t("将移除全部已添加的文件夹，同时删除这些文件夹的索引。本地文件、会话、草稿和模型设置会保留。之后可重新添加文件夹。")}</p>{#if removeRootsError}<p class="form-error remove-roots-error" role="alert">{removeRootsError}</p>{/if}</div>
+ <div class="dialog-body"><p>{$t(enterprise?'移除当前知识库的文件夹及索引。服务器原件、会话、草稿和模型设置保留，可在文件设置中恢复。':'将移除全部已添加的文件夹，同时删除这些文件夹的索引。本地文件、会话、草稿和模型设置会保留。之后可重新添加文件夹。')}</p>{#if removeRootsError}<p class="form-error remove-roots-error" role="alert">{removeRootsError}</p>{/if}</div>
  <div class="dialog-footer"><Button.Root type="button" aria-label={$t("取消移除文件夹")} disabled={removingRoots} onclick={()=>confirmRemoveRoots=false}>{$t("取消")}</Button.Root><Button.Root type="button" class="remove-roots-button" aria-label={$t("确认移除所有文件夹")} disabled={removingRoots} onclick={removeRoots}>{removingRoots?$t("正在移除…"):$t("确认移除")}</Button.Root></div>
 </Modal>{/if}
 
 {#if confirmClearData}<Modal label={$t("清除所有数据")} onClose={()=>{if(!clearingData)confirmClearData=false}}>
  <div class="dialog-head"><h2>{$t("清除所有数据")}</h2></div>
- <div class="dialog-body"><p>{$t("所有对话、思考过程、工具调用日志、已添加的文件夹、索引、搜索记录、模型设置、密钥和未保存草稿将被清除，无法恢复。所有设置恢复默认，仅保留本地原文件。")}</p>{#if clearDataError}<p class="form-error clear-data-error" role="alert">{clearDataError}</p>{/if}</div>
+ <div class="dialog-body"><p>{$t(enterprise?'当前知识库所有成员的对话、思考过程、工具调用日志、照片和草稿将被永久删除；文件夹及索引会被移除，模型设置恢复默认，模型密钥和访问密钥失效。当前浏览器的搜索记录也会清除。服务器原件、成员和目录权限保留，文件夹可在文件设置中恢复。其他知识库不受影响。':'所有对话、思考过程、工具调用日志、已添加的文件夹、索引、搜索记录、模型设置、密钥和未保存草稿将被清除，无法恢复。所有设置恢复默认，仅保留本地原文件。')}</p>{#if clearDataError}<p class="form-error clear-data-error" role="alert">{clearDataError}</p>{/if}</div>
  <div class="dialog-footer"><Button.Root type="button" aria-label={$t("取消清除所有数据")} disabled={clearingData} onclick={()=>confirmClearData=false}>{$t("取消")}</Button.Root><Button.Root type="button" class="clear-conversations-button" aria-label={$t("确认清除所有数据")} disabled={clearingData} onclick={clearData}>{clearingData?$t("正在清除…"):$t("确认清除")}</Button.Root></div>
 </Modal>{/if}

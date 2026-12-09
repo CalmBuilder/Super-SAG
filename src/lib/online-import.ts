@@ -16,4 +16,4 @@ export type OnlineSource={id:string;name:string;connection:OnlineConnection;reso
 export type OnlineResource={id:string;title:string;expandable:boolean};
 export type OnlinePage={items:OnlineResource[];cursor:string|null};
 export type OnlineReport={started:number;finished:number|null;result:{status:string;imported:number;updated:number;skipped:number;conflicts:number;failed:number;issues:{resource:string;item:string|null;title:string;reason:string}[]}};
-export type OnlineList={sources:{source:OnlineSource;next_at:number|null;last:OnlineReport|null;running:boolean;pending?:boolean}[];documents:string|null};
+export type OnlineList={sources:{source:OnlineSource;next_at:number|null;last:OnlineReport|null;running:boolean;pending?:boolean;_enterprise_disabled?:boolean}[];documents:string|null};

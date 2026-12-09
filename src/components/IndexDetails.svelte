@@ -1,4 +1,5 @@
 <script lang="ts">
+ import {enterprise,enterpriseCanConfigure} from '../lib/enterprise-connection';
  import SegmentProgress from './SegmentProgress.svelte';
  import {displayPath} from '../lib/domain';
  import {onMount} from 'svelte';
@@ -108,7 +109,7 @@
    <strong class="index-summary-state" aria-live="polite">{$t(state==='loading'?'正在读取索引状态…':state==='finishing'?'正在暂停…':state==='paused'?'索引已暂停':state==='working'?'正在索引':state==='issues'?'索引已完成，部分文件未能处理':'索引已完成')}</strong>
    <span>{state==='working'||state==='paused'||state==='finishing'?$t('暂停后，正在处理的文件完成后停下；已索引内容仍可搜索。'):issueCount?$t('{value0} 个文件夹 · {value1} 个需要处理',{value0:folderCount,value1:issueCount}):$t('{value0} 个文件夹，全部可正常检索',{value0:folderCount})}</span>
   </div>
-  {#if working||status.paused}<Button.Root class="outline index-pause-button" aria-label={$t(status.paused?'继续索引':'暂停索引')} disabled={loading||changing} onclick={togglePause}>{@html icon(status.paused?'play':'pause')}{$t(status.paused?'继续索引':'暂停索引')}</Button.Root>{/if}
+  {#if (!enterprise||enterpriseCanConfigure())&&(working||status.paused)}<Button.Root class="outline index-pause-button" aria-label={$t(status.paused?'继续索引':'暂停索引')} disabled={loading||changing} onclick={togglePause}>{@html icon(status.paused?'play':'pause')}{$t(status.paused?'继续索引':'暂停索引')}</Button.Root>{/if}
  </div>
  <div class="dialog-body index-detail-body">
   {#if activeRoots.length}<section class="index-active" aria-label={$t('当前任务')}>
@@ -132,7 +133,7 @@
   {/each}
   </section>{/if}
   <section class="index-history" aria-label={$t('索引历史')}>
-   <div class="index-history-heading"><h3>{$t('索引历史')}</h3><span>{$t('最近 100 次索引')}</span><Button.Root class="clear-index-history" aria-label={$t('清空索引记录')} title={$t('清空索引记录，仅删除历史，不影响已有索引和当前任务')} disabled={loading||clearing||!history.length} onclick={clearHistory}>{@html icon('delete')}{$t('清空')}</Button.Root></div>
+   <div class="index-history-heading"><h3>{$t('索引历史')}</h3><span>{$t('最近 100 次索引')}</span>{#if !enterprise||enterpriseCanConfigure()}<Button.Root class="clear-index-history" aria-label={$t('清空索引记录')} title={$t('清空索引记录，仅删除历史，不影响已有索引和当前任务')} disabled={loading||clearing||!history.length} onclick={clearHistory}>{@html icon('delete')}{$t('清空')}</Button.Root>{/if}</div>
    {#if latestHistory.length}<div class="index-history-list">
     {#each latestHistory as record (record.path)}<div class="index-root"><IndexHistoryEntry {record}/></div>{/each}
     {#if olderHistory.length}<details class="older-history"><summary>{@html icon('history')}{$t('查看更早记录（{value0}）',{value0:olderHistory.length})}{@html icon('down')}</summary><div class="older-history-list">{#each olderHistory as record (record.id)}<div class="index-root"><IndexHistoryEntry {record}/></div>{/each}</div></details>{/if}

@@ -13,6 +13,7 @@
  import {onlinePlatforms,type OnlinePlatform} from '../lib/online-import';
  import {icon} from '../lib/icons';
  import {web} from '../lib/web-connection';
+ import {enterprise} from '../lib/enterprise-connection';
  import claudeLogo from '../assets/data-sources/claude.webp';
  import codexLogo from '../assets/data-sources/codex.webp';
  import workbuddyLogo from '../assets/data-sources/workbuddy.png';
@@ -87,7 +88,8 @@
 {/snippet}
 {#snippet onlineRow(platform:ScheduledPlatform)}
  {@const name=platform==='apify'?'Apify':$t(onlinePlatforms[platform])}
- <div class="data-import-row"><div class="data-import-name">{@render sourceName(platform,name)}<Button.Root type="button" class="data-import-clock" aria-label={$t('配置 {value0} 定时同步',{value0:name})} title={$t('支持定时同步')} onclick={()=>onlinePlatform=platform}>{@html icon('clock')}</Button.Root></div><Button.Root type="button" class="outline" aria-label={$t('配置 {value0}',{value0:name})} onclick={()=>onlinePlatform=platform}>{$t('配置')}</Button.Root></div>
+ {@const unavailable=enterprise&&(platform==='feishu'||platform==='lark')}
+ <div class="data-import-row"><div class="data-import-name">{@render sourceName(platform,name)}{#if !unavailable}<Button.Root type="button" class="data-import-clock" aria-label={$t('配置 {value0} 定时同步',{value0:name})} title={$t('支持定时同步')} onclick={()=>onlinePlatform=platform}>{@html icon('clock')}</Button.Root>{/if}</div>{#if unavailable}<span class="data-import-unavailable">{$t('暂未开放')}</span>{:else}<Button.Root type="button" class="outline" aria-label={$t('配置 {value0}',{value0:name})} onclick={()=>onlinePlatform=platform}>{$t('配置')}</Button.Root>{/if}</div>
 {/snippet}
 {#if receiving}<ShareDialog onClose={()=>receiving=false} onReceived={path=>onShareReceived?.(path)}/>{/if}
 {#if artifactSource}<AgentArtifacts agent={artifactSource.id} name={artifactSource.name} onClose={()=>artifactSource=null} {onImported}/>{/if}
@@ -103,6 +105,7 @@
  .data-import-row :global(button){flex-shrink:0}
  .data-import-name{display:flex;align-items:center;gap:6px}
  .data-import-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+ .data-import-unavailable{color:var(--color-secondary);font-size:var(--text-ui)}
  .data-import-logo{display:grid;place-items:center;flex:0 0 18px;width:18px;height:18px;margin-inline-end:3px;object-fit:contain;color:var(--color-secondary)}
  .data-import-logo :global(svg){width:16px;height:16px}
  :global([data-theme=dark]) .data-import-logo.monochrome{filter:invert(1)}

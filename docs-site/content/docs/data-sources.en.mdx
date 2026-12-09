@@ -41,11 +41,15 @@ Click **Import** to archive selected artifacts in a separate folder for each sou
 
 Under **Output folder**, select a connected folder on the server. Super-SAG scans that folder and lists the files you can import. The **Save location** defaults to the `agent-artifacts` folder in the web library. You can select another connected folder. Select files and click **Import**, or enable **Automatic sync** to keep collecting new output.
 
+In an [enterprise workspace](/en/docs/enterprise-web), the member needs read access to the output folder and write access to the save location. Scans show only readable files in the current workspace; an HTML bundle containing unreadable content is excluded as a whole. Automatic sync checks membership and folder permissions again. If a member edits an archived copy, it is preserved and the new version is saved separately.
+
 ## Online sources
 
 Click the clock next to a source or choose **Configure**. In the dialog, click **Setup guide** next to the title for the source's instructions.
 
-![Online sources and scheduled sync in Data sources settings](/images/product-online-import-en.png)
+![Online sources and scheduled sync in personal desktop settings](/images/product-online-import-en.png)
+
+The image shows the personal desktop app. Feishu and Lark are not yet available in the enterprise web app; see [Enterprise knowledge base](/en/docs/enterprise-web#online-sources-in-development) for the current status of other enterprise sources.
 
 - [Notion](/en/docs/data-source-notion) · Connect Notion and import authorized pages and their attachments.
 - [Feishu](/en/docs/data-source-feishu) · Import documents from Feishu knowledge bases and Drive.

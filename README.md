@@ -52,9 +52,9 @@ super-sag api web code
 
 ```sh
 npm ci
-./app.sh
-./app.sh status
-./app.sh code
+./app.sh personal
+./app.sh personal status
+./app.sh personal code
 ```
 
 开发服务默认监听 `0.0.0.0:8167`，请打开 `status` 显示的实际地址，不要将 `0.0.0.0` 作为浏览器地址。数据默认与桌面端隔离。[查看开发服务说明](docs-site/content/docs/remote-access.mdx)
@@ -71,14 +71,14 @@ npm ci
 
 ### 网页文件保存在哪里？
 
-网页新建的文件夹和上传的文件保存在**服务端主机**的 `<应用数据目录>/web-library/` 下。例如，在网页创建“产品资料”并上传文件后，路径为 `<应用数据目录>/web-library/产品资料/工作规范.pdf`。可在 **设置 → 数据与隐私** 查看应用数据目录；使用默认 `./app.sh` 开发服务时，它位于仓库的 `.local/super-sag-web/`。
+个人网页新建的文件夹和上传的文件保存在**服务端主机**的 `<应用数据目录>/web-library/` 下。例如，在网页创建“产品资料”并上传文件后，路径为 `<应用数据目录>/web-library/产品资料/工作规范.pdf`。可在 **设置 → 数据与隐私** 查看应用数据目录；使用默认 `./app.sh personal` 开发服务时，它位于仓库的 `.local/super-sag-web/`。企业模式按租户保存，详见[企业网页](docs-site/content/docs/enterprise-web.mdx)。
 
 网页上传只写入网页创建的文件夹。同名文件不会直接覆盖；使用 `super-sag add` 接入的主机已有目录保留在原位置。[了解网页文件管理](docs-site/content/docs/remote-access.mdx)
 
 ## 部署与数据边界
 
-- **当前交付范围：** 现有服务以单主机、共享知识库为主。网页使用共享访问码；API Key 的文件夹范围只约束 API/MCP，不约束网页用户。独立用户、角色、多租户和企业审计尚未形成完整交付能力。
-- **控制访问范围：** 内置 HTTP 服务不提供 TLS，应在可信网络或受控的 HTTPS 反向代理后使用，开启网页访问码并配置防火墙。详见[网页服务](docs-site/content/docs/remote-access.mdx)。
+- **当前交付范围**　发布版的网页服务使用个人模式和共享访问码。开发分支在同一个 Super-SAG 网页工作台中加入[企业模式](docs-site/content/docs/enterprise-web.mdx)，通过包含 Docling 的 Linux 企业部署包启动多租户网页。
+- **控制访问范围：** 企业网页默认使用局域网 HTTPS，首次访问须信任内网 CA；个人网页的内置 HTTP 不加密，应在可信网络或受控的 HTTPS 反向代理后使用，并开启网页访问码。详见[企业网页](docs-site/content/docs/enterprise-web.mdx)和[个人网页服务](docs-site/content/docs/remote-access.mdx)。
 - **了解数据流向：** 添加的本地文件保留在原位置，在线导入和网页上传会生成本地副本。快速搜索在本地处理；深入检索、问答及可选的云端解析会向所配置的服务发送所需数据。详见[数据与隐私](docs-site/content/docs/privacy.mdx)。
 
 ## 文档与开发

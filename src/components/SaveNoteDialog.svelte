@@ -5,6 +5,7 @@
  import Tree from './Tree.svelte';
  import {api} from '../lib/api';
  import {web} from '../lib/web-connection';
+ import {enterprise} from '../lib/enterprise-connection';
  import {icon} from '../lib/icons';
  import {t} from '../lib/i18n';
  import {basename,displayPath,fileName} from '../lib/domain';
@@ -51,7 +52,7 @@
    <label class="save-document-name"><span>{$t('文件名')}</span><Input data-autofocus aria-label={$t('文件名')} bind:value={name} required onfocus={event=>event.currentTarget.select()} oninput={()=>error=''}/></label>
    <p class="save-note-summary">{$t('将写入回答正文')}{#if citedCount} · {$t('{value0} 条引用，来自 {value1} 个文件',{value0:citedCount,value1:citedFiles})}{:else} · {$t('此回答没有引用，保存后不会校验')}{/if}</p>
    {#if roots.length}
-    <p class="save-note-location"><span>{$t('保存位置')}</span><strong>{folder?basename(folder):(web?basename(roots[0].path):$t('默认笔记文件夹'))}</strong>{#if folder}<small title={folder}>{displayPath(folder)}</small>{:else}<small>{$t('文稿 / super-sag / notes，不存在时自动创建并加入知识库')}</small>{/if}</p>
+    <p class="save-note-location"><span>{$t('保存位置')}</span><strong>{folder?basename(folder):(web?basename(roots[0].path):$t('默认笔记文件夹'))}</strong>{#if folder}<small title={folder}>{displayPath(folder)}</small>{:else if !enterprise}<small>{$t('文稿 / super-sag / notes，不存在时自动创建并加入知识库')}</small>{/if}</p>
     <div class="save-folder-tree" role="group" aria-label={$t('保存位置')}><Tree nodes={roots} {expanded} {cache} mode="folder" selected={folder} onbrowse={path=>folder=folder===path?'':path} ontoggle={toggle}/></div>
     <label class="save-note-remember"><Checkbox.Root class="ui-checkbox" bind:checked={remember} disabled={!folder} aria-label={$t('记住此位置，下次直接保存')}>{#snippet children({checked})}{#if checked}{@html icon('check')}{/if}{/snippet}</Checkbox.Root><span>{$t('记住此位置，下次直接保存')}</span></label>
    {:else}

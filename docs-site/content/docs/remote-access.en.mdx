@@ -5,6 +5,8 @@ description: "Use Super-SAG in a browser on this device or your local network."
 
 ## Web app
 
+Personal and [enterprise mode](/en/docs/enterprise-web) share the same Q&A, search, and files workspace. Enterprise mode adds accounts, tenant switching, and folder permissions. This page covers the personal-mode web service.
+
 ### Deployment boundary
 
 Super-SAG uses a single host for its browser/server deployment: the `super-sag` background service owns the knowledge base, index, settings, and model requests, while the CLI serves the embedded Web assets. There is no separate production Node/Vite server, frontend process, or database deployment step. The desktop app is an optional local control surface. Keep the host and its background service running while browsers connect from the host or the LAN.
@@ -64,7 +66,7 @@ Use a trusted LAN because the built-in HTTP connection is unencrypted. Keep the 
 2. In a folder created from the web, **Create folder** and **New document** are grouped together. Next to them, use **Upload file** for a single file or **Upload folder** for an entire directory.
 3. Uploads preserve relative paths and are indexed according to **File settings**. If a file with the same name already exists, Super-SAG reports the conflict and keeps the existing file.
 
-Folders created in the browser and uploaded files are stored under `web-library` in the Super-SAG application data directory on the host. For example, a file uploaded to a new `Project notes` folder lives at `<application data directory>/web-library/Project notes/guide.pdf`. Find the application data directory under **Settings → Data and privacy**. With the default `./app.sh` development service, web files live in the repository's `.local/super-sag-web/web-library/`. Each file can be up to 512 MB. The upload skips hidden files and empty subfolders the browser does not send.
+Folders created in the browser and uploaded files are stored under `web-library` in the Super-SAG application data directory on the host. For example, a file uploaded to a new `Project notes` folder lives at `<application data directory>/web-library/Project notes/guide.pdf`. Find the application data directory under **Settings → Data and privacy**. With the default `./app.sh personal` development service, web files live in the repository's `.local/super-sag-web/web-library/`. Each file can be up to 512 MB. The upload skips hidden files and empty subfolders the browser does not send.
 
 To index an existing folder on the host, continue to use `super-sag add /path/to/folder`. That folder stays where it is and appears in the same web library. Browser uploads go into folders created on the web.
 
@@ -94,16 +96,16 @@ Open the local address shown by `super-sag api status` on the host, or the LAN a
 On Linux, install the Rust toolchain and run `npm ci` in the repository root. Then run:
 
 ```sh
-./app.sh              # build if the development CLI is missing, then start
-./app.sh status       # show local and LAN addresses
-./app.sh code         # show the web access code
-./app.sh restart      # restart using the existing build
-./app.sh stop         # stop the web service and the selected backend
+./app.sh personal          # build if the development CLI is missing, then start
+./app.sh personal status   # show local and LAN addresses
+./app.sh personal code     # show the web access code
+./app.sh personal restart  # restart using the existing build
+./app.sh personal stop     # stop the web service and the selected backend
 ```
 
 The default listener is `0.0.0.0:8167`. Open a local or LAN address shown by `status` in your browser. To change the listener with `SAG_WEB_HOST` or `SAG_WEB_PORT`, stop the service first, then start it with the new environment variables; if the API is enabled for the shared data directory, stop it as well. When running in a virtual machine, the host-to-guest network and firewall must also allow the connection. A new data directory starts with a web access code enabled; existing configurations keep their setting.
 
-This entry point defaults to `.local/super-sag-web/` in the repository, separate from existing desktop data. Set `SAG_DATA_DIR` to choose another data directory, and use the same environment variable for every start, stop, status, and code command. Stop shuts down the entire backend for that directory, disconnecting any other clients sharing it. After updating source, stop the service, then run `./app.sh build` and `./app.sh start`; restart does not rebuild. This development service has no hot reload and does not configure autostart.
+This entry point defaults to `.local/super-sag-web/` in the repository, separate from existing desktop data. Set `SAG_DATA_DIR` to choose another data directory, and use the same environment variable for every start, stop, status, and code command. Stop shuts down the entire backend for that directory, disconnecting any other clients sharing it. After updating source, stop the service, then run `./app.sh personal build` and `./app.sh personal start`; restart does not rebuild. This development service has no hot reload and does not configure autostart.
 
 ## Access via a public IP address or domain
 

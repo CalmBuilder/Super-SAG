@@ -580,11 +580,11 @@ input,select,textarea{font-size:var(--text-ui)}
 .source-dialog .citation-close:hover{background:var(--color-hover);color:var(--color-ink)}
 .source-dialog .panel-footer{display:flex;align-items:center;gap:12px;padding:12px 14px 12px 20px;border-top:1px solid var(--color-rule);background:var(--color-paper)}
 
-.real-client .note-badge{width:8px;height:8px;margin-left:auto;margin-right:4px;border-radius:50%;flex-shrink:0;background:#3f9d63}
+.real-client .note-badge{width:8px;height:8px;margin-left:auto;margin-right:4px;border-radius:50%;flex:0 0 8px;background:#3f9d63}
 .real-client .note-badge[data-state=changed]{background:#d9822b}
 .real-client .note-badge[data-state=missing]{background:#d14343}
 .real-client .note-badge[data-state=unverified]{background:transparent;border:1.5px dashed var(--color-muted)}
-.real-client .note-badge-count{margin-left:auto;margin-right:4px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:color-mix(in srgb,#d9822b 18%,transparent);color:#b5691c;font-size:11px;font-weight:600;line-height:18px;text-align:center;flex-shrink:0}
+.real-client .note-badge-count{margin-left:auto;margin-right:4px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:color-mix(in srgb,#d9822b 18%,transparent);color:#b5691c;font-size:11px;font-weight:600;line-height:18px;text-align:center;flex:0 0 auto}
 .real-client .answer-actions .note-saved{color:var(--color-ink)}
 
 
@@ -616,3 +616,26 @@ input,select,textarea{font-size:var(--text-ui)}
  .real-client .workspace-actions{display:none}
  .real-client .library-files{padding-inline:12px}
 }
+
+.real-client .workspace-tenant {
+  grid-area: 1 / 3;
+  min-width: 0;
+  justify-self: end;
+}
+.real-client .tenant-switch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(188px, 100%);
+  min-height: 34px;
+}
+.real-client .tenant-switch > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.real-client .tenant-switch > .icon { flex: none; }
+.real-client.narrow-layout .workspace-tenant { grid-area: 1 / 1; }
+.real-client.narrow-layout .tenant-switch { padding: 0; width: 40px; height: 40px; justify-content: center; }
+.real-client.narrow-layout .tenant-switch > span,
+.real-client.narrow-layout .tenant-switch > .icon:last-child { display: none; }

@@ -8,6 +8,7 @@ src-tauri/target/
 
 .cache/
 /.local/super-sag-web/
+/.local/super-sag-enterprise/
 
 releases/
 /release-artifacts/
