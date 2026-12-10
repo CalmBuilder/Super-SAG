@@ -59,11 +59,17 @@ def main():
         try:
             with wire.CoreClient(data) as core:
                 settings = core.call('get_settings')
-                settings['index_hidden_excel_rows'] = False
+                # In v0.1.4, setting the already-false default to false does not
+                # create a stored choice. Exercise a real explicit opt-out.
+                settings['index_hidden_excel_rows'] = True
                 settings['answer']['url'] = f'http://127.0.0.1:{server.server_port}/v1'
                 settings['answer']['model'] = 'upgrade-fixture'
                 settings['answer']['models'] = ['upgrade-fixture']
                 core.call('save_settings', {'settings':settings, 'answer_key':'local-test-key', 'jev_key':'', 'mcp_credentials':None})
+                assert core.call('get_settings').get('index_hidden_excel_rows') is True, 'old version did not save explicit opt-in'
+                settings['index_hidden_excel_rows'] = False
+                core.call('save_settings', {'settings':settings, 'answer_key':'local-test-key', 'jev_key':'', 'mcp_credentials':None})
+                assert core.call('get_settings').get('index_hidden_excel_rows') is False, 'old version did not save explicit opt-out'
                 query={'id':str(uuid.uuid4()), 'kind':'ask', 'question':QUESTION, 'scope':[], 'references':[],
                        'model':'upgrade-fixture', 'conversation_id':None, 'replace_from':None, 'page':None, 'images':[]}
                 result=core.call('run_query', {'query':query})
