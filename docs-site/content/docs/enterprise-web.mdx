@@ -5,7 +5,7 @@ description: "在 Linux 开启企业网页，通过局域网 HTTPS 按租户和�
 
 ## 开启企业网页
 
-[企业版 0.1.0](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.0) 已提供 Linux x86_64 部署包。企业版源码位于 `feature/enterprise-tenants` 分支和 `enterprise-v0.1.0` 标签；仓库默认 `main` 分支为个人版源码。从源码构建企业版时，请先检出企业版源码。
+[企业版 0.1.1](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.1) 已提供 Linux x86_64 部署包。企业版源码位于 `feature/enterprise-tenants` 分支和 `enterprise-v0.1.1` 标签；仓库默认 `main` 分支为个人版源码。从源码构建企业版时，请先检出企业版源码。
 
 在 Linux 上准备包含 Docling 的企业部署目录（可下载发布包，构建方式见下文），在该目录中执行以下命令。服务器需要 OpenSSL；启动器使用系统 Python 3，或使用部署包内的 Python。将示例 IP 换成服务器实际的局域网 IPv4，并为运行服务的账号准备可写数据目录：
 
@@ -69,7 +69,7 @@ python3 scripts/build-docling-linux.py --output /path/to/component
 先提交源码并确保工作树干净，再运行 `python3 scripts/build-enterprise-cli.py` 构建正式版 CLI 并记录源码提交和程序摘要。然后用以下命令生成包含已校验组件的企业部署目录；版本号为示例，请替换为实际企业版本：
 
 ```sh
-python3 scripts/package-enterprise.py --enterprise-version 0.1.0 \
+python3 scripts/package-enterprise.py --enterprise-version 0.1.1 \
   --component /path/to/component --output /path/to/enterprise-bundle
 ```
 
@@ -80,7 +80,7 @@ python3 scripts/package-enterprise-release.py \
   --bundle /path/to/enterprise-bundle --output /path/to/enterprise-assets
 ```
 
-在空目录下载同一版本、同一架构的安装包、`.bundle-info.json`、`.SHA256SUMS` 和 `.README.txt`，按说明校验并解压。企业版 0.1.0 只有一个安装包：`.tar.gz.part-0000` 就是完整压缩包，无需寻找其他分卷；GitHub 的 Source code 是源码快照。其他版本如有多个分卷，需全部下载后合并。校验失败或缺少文件时不要继续安装。
+在空目录下载同一版本、同一架构的安装包、`.bundle-info.json`、`.SHA256SUMS` 和 `.README.txt`，按说明校验并解压。企业版 0.1.1 只有一个安装包：`.tar.gz.part-0000` 就是完整压缩包，无需寻找其他分卷；GitHub 的 Source code 是源码快照。其他版本如有多个分卷，需全部下载后合并。校验失败或缺少文件时不要继续安装。
 
 在生成的部署目录中按上面的 `./app.sh init` 和 `./app.sh start` 操作。Docling 由 Super-SAG 在服务器本机调用，不单独开放网络端口，也不需要 Docker 容器。启动器使用随包 Python 时不会在部署包内写入字节码，以保持组件校验有效。导入时会进行运行探测；如果随包组件与服务器上已安装的版本不同，服务不会静默替换，需部署者停止服务后明确更新。在部署包中手动更新时，导入的组件应与当前部署包内的 `enterprise-components/docling/` 一致；要更新到新版本，请使用包含新组件的部署包并导入其中的组件。源码运行也可手动导入完整离线文档组件（目录须包含 `manifest.json`）。音视频组件可在停服后在线安装，需要网络和足够的磁盘空间；文档组件的在线下载源目前未配置。
 
@@ -115,6 +115,14 @@ python3 scripts/package-enterprise-release.py \
 拥有租户配置权限的管理员也可以在同一页面移除当前知识库的所有文件夹和索引。服务器原件、会话、草稿和模型设置会保留；索引进行中需要先等待任务结束。移除的文件夹可在 **设置 → 文件设置 → 已移除的文件和文件夹** 中恢复。
 
 同一页面的 **清除所有数据** 会清除当前知识库所有成员保存在服务端的对话、草稿和照片，移除文件夹索引与数据源连接及其暂存内容，重置设置，并使该知识库的模型密钥和 API Key 失效。当前浏览器中当前账号的搜索记录也会被清除；其他设备的浏览器记录不在清理范围内。服务器原件、已导入的文件、成员和目录权限保留，文件夹可以重新恢复；其他知识库不受影响。此操作需要拥有全部相关目录管理权限的租户所有者或管理员，且须先停止当前知识库进行中的问答、数据源同步并等待索引结束。清除后默认仍包含 Excel 隐藏行。
+
+## 升级已有企业部署
+
+先确认原企业数据目录的**绝对路径**。如果此前未设置 `SAG_ENTERPRISE_DATA_DIR`，默认路径是旧部署目录下的 `.local/super-sag-enterprise`。停止旧服务，按下方备份步骤备份该目录，并确认备份可读取。
+
+将新版本解压到单独目录。在新目录中将 `SAG_ENTERPRISE_DATA_DIR` 设置为原来的绝对路径，沿用原来的服务器地址和端口，然后执行 `./app.sh start`；已有部署不要重新运行 `init`。启动后检查管理员登录、租户权限、资料和索引，再恢复其他写入操作。
+
+如需回退，请先停止服务并将升级前的备份恢复到原绝对路径，再使用对应旧版启动；不要直接让旧版读取已升级的数据。
 
 ## 备份与恢复
 
