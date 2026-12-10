@@ -117,7 +117,7 @@ SAG_DATA_DIR=/path/to/dev-data ./src-tauri/bin/development/sag service status
 
 原生 Rust 测试仅在全部原生源码、测试、依赖、配置及编译环境与上一成功正式版一致，且已核实该版三平台原生任务全部成功时复用。输入有变化、基线不可验证或查询失败时，三平台均运行完整原生单元与集成测试；Python、Safari 原生保存和最终生产安装包检查仍执行。排除不参与安装包的性能探针示例编译，并避免重复执行同一 CLI 进程回归测试。复用结果的轻量任务在 Ubuntu 上记录，不申请 Mac 运行器；Python 和 Safari 原生保存检查在对应平台的生产构建中执行。不增加必需检查或审批。
 
-每次正式 Release 都包含 Windows x64 EXE、Apple Silicon DMG 和 Intel DMG，以及相应更新资源；任一平台缺失时，现有组装和发布检查会阻止发布。Release 正文直接列出三个安装包下载链接；应用内更新说明仍只显示功能变更。
+每次桌面正式 Release 都包含 Windows x64 EXE、Apple Silicon DMG 和 Intel DMG，以及相应更新资源；任一平台缺失时，现有组装和发布检查会阻止发布。Release 正文直接列出三个安装包下载链接；应用内更新说明仍只显示功能变更。
 
 可信 tag 任务会导出仅包含 Rust 依赖的缓存，供后续版本复用，并校验仓库、源码、最新任务 attempt、兼容性和摘要。缓存排除应用与测试可执行文件、本地 Super-SAG 库，保留 14 天；兼容键只忽略本地包版本变化。缓存未命中时正常编译，全部必要测试和安装包检查继续执行。分支 CI 使用独立验证命名空间测量归档开销，不签名或发布。
 
@@ -134,3 +134,21 @@ Desktop 原生测试保留现有 debug=1、非增量 CGU16 基线：已测候选
 内部整理或构建改动无需单独发版时，在合并前给 PR 添加 `release:skip`。必要检查照常执行；本次 main 推送的产品提交全部属于带标签的已合并 PR 时，自动准备才跳过打 tag 和发布。混合推送含普通功能 PR 时正常发布，查询失败则停止准备。支持 merge/squash/rebase；后续功能版本包含积累的改动。标签不撤销已准备的发布，不影响显式 tag 或手动发布。
 
 若 GitHub 尚未更新合并关联，或产品推送无法唯一核实已合并 PR（例如直接推送），准备流程停止且不创建 tag。关联更新后可重试；仍可显式手动发布。
+
+## 企业版独立发布
+
+Linux 企业版与桌面版使用不同的标签和版本号。验收达标后，可从企业分支上的已确认提交创建 `enterprise-vX.Y.Z` 标签，发布为正式版；正式版并不要求标记为预发布。企业 Release 必须显式使用 `--latest=false`，以免影响桌面版的默认下载和更新入口。不要将企业标签交给桌面自动发布流程。
+
+按[企业部署说明](/zh/docs/enterprise-web)在目标 Linux 架构上从干净提交构建正式 CLI、Docling 组件和部署包，再生成分卷并校验。包内 `bundle-info.json` 记录打包时的源码提交、CLI 身份和摘要；发布前应确认它与验收通过的提交一致。两个架构分别构建、分别校验，并只发布已经验收的架构。发布说明应如实列出功能范围、部署方法和尚未完成的验收。
+
+以下示例演示已完成验收后的手动发布；将版本、提交和路径替换为实际值，并先确认目标提交属于远程企业分支。发布动作按项目负责人当次授权执行：
+
+```sh
+git fetch origin feature/enterprise-tenants && \
+git merge-base --is-ancestor <已验收的完整提交SHA> origin/feature/enterprise-tenants && \
+git tag -a enterprise-v0.1.0 <已验收的完整提交SHA> -m '企业版 0.1.0' && \
+git push origin refs/tags/enterprise-v0.1.0 && \
+gh release create enterprise-v0.1.0 /path/to/enterprise-assets/* \
+  --verify-tag --latest=false --title 'Super-SAG 企业版 0.1.0' \
+  --notes-file /path/to/release-notes.md
+```

@@ -56,13 +56,31 @@ Optional formats such as scanned PDFs, images, audio, and video require conversi
 
 The enterprise deployment bundle includes one shared document conversion component. During initial setup or startup, the server verifies and installs it under `<enterprise-data-directory>/docling/` for all tenants. Originals, converted files, caches, and indexes remain separate per tenant. The source tree and ordinary CLI build do not include this large component.
 
-The `scripts/package-docling-component.py` script can assemble an offline document component for `linux-x86_64` or `linux-aarch64`. Prepare an independent Python 3.12 runtime for the target architecture, the packages locked by `scripts/docling/requirements-documents-linux-<architecture>.txt`, and the document recognition models first. After building the CLI, create an enterprise deployment directory with the verified component:
+On a Linux build machine with the target architecture, install `uv` and allow sufficient disk space. The following command downloads an independent Python runtime, locked document dependencies and recognition models, then assembles and verifies the offline component. Linux supports `linux-x86_64` and `linux-aarch64`; build and accept each architecture separately on a matching environment.
 
 ```sh
-python scripts/package-enterprise.py --component /path/to/component --output /path/to/enterprise-bundle
+python3 scripts/build-docling-linux.py --output /path/to/component
 ```
 
-Use `./app.sh init` and `./app.sh start` in the deployment directory as shown above. Super-SAG invokes Docling locally on the server; it does not expose a separate port or require a Docker container. Installation includes a runtime probe. If the bundled component differs from the installed component, the service does not replace it silently: the operator must stop the service and explicitly update it. When manually updating a deployment bundle, import the component from its `enterprise-components/docling/` directory; to update to a new version, use a bundle containing that version and import its component. A source-tree deployment can also import a complete offline document component (the directory must contain `manifest.json`). After stopping the service, the operator can install the audio/video component online; this requires network access and sufficient disk space. An online download source for the document component is not currently configured.
+If you already have an independent Python 3.12 runtime, the dependencies locked by `scripts/docling/requirements-documents-linux-<architecture>.txt`, and the document recognition models, `scripts/package-docling-component.py` can assemble those inputs instead. The component records checksums of the actual models and files.
+
+Commit the source, ensure the worktree is clean, and run `python3 scripts/build-enterprise-cli.py` to build the release CLI and record its source commit and checksum. Create an enterprise deployment directory with the verified component; replace the example version with the actual enterprise version:
+
+```sh
+python3 scripts/package-enterprise.py --enterprise-version 0.1.0 \
+  --component /path/to/component --output /path/to/enterprise-bundle
+```
+
+Packaging checks the CLI release identity and document component, and records the checked-out source commit and file checksums. The deployment directory is ready to use. To create size-limited assets for publication and download, run:
+
+```sh
+python3 scripts/package-enterprise-release.py \
+  --bundle /path/to/enterprise-bundle --output /path/to/enterprise-assets
+```
+
+Download every part and the matching `.bundle-info.json` and `.SHA256SUMS` files for the same version and architecture into an empty directory. Follow the matching `.README.txt` to verify, combine and extract the parts, then work in the extracted directory. Do not install if a file is missing or a checksum fails.
+
+Use `./app.sh init` and `./app.sh start` in the deployment directory as shown above. Super-SAG invokes Docling locally on the server; it does not expose a separate port or require a Docker container. When the launcher uses the bundled Python, it does not write bytecode into the deployment bundle, so the component remains verifiable. Installation includes a runtime probe. If the bundled component differs from the installed component, the service does not replace it silently: the operator must stop the service and explicitly update it. When manually updating a deployment bundle, import the component from its `enterprise-components/docling/` directory; to update to a new version, use a bundle containing that version and import its component. A source-tree deployment can also import a complete offline document component (the directory must contain `manifest.json`). After stopping the service, the operator can install the audio/video component online; this requires network access and sufficient disk space. An online download source for the document component is not currently configured.
 
 ```sh
 ./app.sh enterprise --data-dir /srv/super-sag-enterprise import-docling \
@@ -95,6 +113,32 @@ Under **Settings → Data and privacy**, you can clear this account's conversati
 An administrator with tenant configuration access can also remove all folders and indexes in the current workspace from that page. Server originals, conversations, drafts, and model settings are kept. Wait for active indexing to finish first. Restore the folders under **Settings → File settings → Removed files and folders**.
 
 On the same page, **Clear all data** deletes all members' server-side conversations, drafts, and photos in the current workspace, removes its folder indexes and data source connections and staging files, resets its settings, and revokes its model credentials and API keys. It also clears the current account's search history in this browser; browser history on other devices is not cleared. Server originals, imported files, members, and folder permissions are kept, and folders can be restored. Other workspaces are unaffected. The tenant owner or an administrator must have management access to all affected folders, and must wait for indexing, data source syncs, and active answers in this workspace to finish. Excel hidden rows remain included by default after the reset.
+
+## Backup and restore
+
+The enterprise data directory contains tenant originals, indexes, accounts and permissions, model credentials, the shared Docling component, and the LAN CA. The backup is sensitive; keep it in a protected location. Pause other writers and stop the enterprise service before backing up; do not copy a live database. This example assumes the data directory is `/srv/super-sag-enterprise` and the backup directory is outside it:
+
+```sh
+export SAG_ENTERPRISE_DATA_DIR=/srv/super-sag-enterprise
+mkdir -p /srv/super-sag-backups
+umask 077
+./app.sh stop && \
+tar -C /srv -cpf /srv/super-sag-backups/super-sag-data.tar super-sag-enterprise && \
+(cd /srv/super-sag-backups && sha256sum super-sag-data.tar > super-sag-data.tar.sha256) && \
+./app.sh start
+```
+
+Restore using the same enterprise deployment version. Stop the service and safely move any existing data directory elsewhere first. **Restore to the original absolute path** because registered documents contain server paths. After confirming the original location does not exist, run the following as the service account, using the previous IP and port configuration:
+
+```sh
+export SAG_ENTERPRISE_DATA_DIR=/srv/super-sag-enterprise
+(cd /srv/super-sag-backups && sha256sum -c super-sag-data.tar.sha256) && \
+test ! -e /srv/super-sag-enterprise && test ! -L /srv/super-sag-enterprise && \
+tar -C /srv -xpf /srv/super-sag-backups/super-sag-data.tar && \
+./app.sh start
+```
+
+After restoring, check administrator login, tenant permissions, documents and indexes before resuming other writers. If the server address changes, check the browser's LAN certificate trust as described above. Do not extract over existing data or continue if the backup checksum fails.
 
 ## Local CLI session (in development)
 

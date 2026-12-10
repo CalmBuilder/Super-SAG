@@ -53,10 +53,10 @@ def main():
         root = Path(temporary)
         bundle, data = root/'bundle', root/'data'
         (bundle/'scripts').mkdir(parents=True)
-        (bundle/'src-tauri/bin/development').mkdir(parents=True)
+        (bundle/'src-tauri/bin').mkdir(parents=True)
         shutil.copy2(ROOT/'app.sh', bundle/'app.sh')
         shutil.copy2(ROOT/'scripts/enterprise-launcher.py', bundle/'scripts/enterprise-launcher.py')
-        (bundle/'src-tauri/bin/development/sag').symlink_to(CLI)
+        (bundle/'src-tauri/bin/sag').symlink_to(CLI)
         (bundle/'bundle-info.json').write_text('{}')
         component = bundle/'enterprise-components/docling'
         python = component/'python/bin/python3.12'

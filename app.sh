@@ -4,6 +4,9 @@ set -euo pipefail
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 CALLER_DIR="$PWD"
 CLI="$ROOT_DIR/src-tauri/bin/development/sag"
+if [[ -f "$ROOT_DIR/bundle-info.json" ]]; then
+  CLI="$ROOT_DIR/src-tauri/bin/sag"
+fi
 WEB_HOST="${SAG_WEB_HOST:-0.0.0.0}"
 WEB_PORT="${SAG_WEB_PORT:-8167}"
 DATA_DIR="${SAG_DATA_DIR:-${SAG_DESKTOP_DATA_DIR:-$ROOT_DIR/.local/super-sag-web}}"
@@ -107,7 +110,7 @@ enterprise_launcher() {
     exit 1
   fi
   bundle_environment
-  "$python" "$ROOT_DIR/scripts/enterprise-launcher.py" "$1" --data-dir "$ENTERPRISE_DATA_DIR" \
+  "$python" -B "$ROOT_DIR/scripts/enterprise-launcher.py" "$1" --data-dir "$ENTERPRISE_DATA_DIR" \
     --cli "$CLI" --address "${SAG_ENTERPRISE_LAN_IP:-}" --port "${SAG_ENTERPRISE_PORT:-8367}"
 }
 

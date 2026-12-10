@@ -174,7 +174,7 @@ def main():
             assert any(c.get('file_id')==file['id'] for c in turn['citations']),turn['citations']
             assert digest(source)==args.expected_sha256
             if os.environ.get('SAG_TEST_REPORT'):
-                report={'candidate_sha256':digest(bundle/'src-tauri/bin/development/sag'),
+                report={'candidate_sha256':digest(bundle/'src-tauri/bin/sag'),
                     'component_manifest_sha256':digest(bundle/'enterprise-components/docling/manifest.json'),
                     'source_sha256':args.expected_sha256,'question':args.question,
                     'question_has_no_file_name':True,'scope_or_references_specified':False,
