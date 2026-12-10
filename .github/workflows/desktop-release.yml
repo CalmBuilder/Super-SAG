@@ -8,6 +8,18 @@ on:
         required: true
         default: all
         options: [all, windows, macos, diagnose, availability]
+      product:
+        description: Product to validate
+        type: choice
+        required: true
+        default: all
+        options: [all, personal, enterprise]
+      arch:
+        description: macOS architecture to validate
+        type: choice
+        required: true
+        default: all
+        options: [all, arm64, x86_64]
 permissions:
   contents: read
   actions: read
@@ -20,13 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - product: personal
-            run_id: 48512745990
-            source_sha: bd79de0976d2f3f7bd2dbeba015b5833601b9940
-          - product: enterprise
-            run_id: 48512749591
-            source_sha: d50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8
+        product: ${{ fromJSON(inputs.product == 'all' && '["personal","enterprise"]' || format('["{0}"]', inputs.product)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -37,56 +43,33 @@ jobs:
       - name: Download exact candidate installer
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: desktop-windows-${{ matrix.source_sha }}-1
-          run-id: ${{ matrix.run_id }}
+          name: desktop-windows-${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}-1
+          run-id: ${{ matrix.product == 'personal' && '48512745990' || '48512749591' }}
           github-token: ${{ github.token }}
           path: candidate
       - name: Install previous release and upgrade isolated data
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./validation/windows-upgrade.ps1 -Candidate "$env:GITHUB_WORKSPACE/candidate" -SourceSha '${{ matrix.source_sha }}' -Product '${{ matrix.product }}'
+        run: ./validation/windows-upgrade.ps1 -Candidate "$env:GITHUB_WORKSPACE/candidate" -SourceSha '${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}' -Product '${{ matrix.product }}'
       - name: Upload native Windows evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: native-upgrade-windows-${{ matrix.product }}-${{ matrix.source_sha }}
+          name: native-upgrade-windows-${{ matrix.product }}-${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}
           path: evidence/windows-${{ matrix.product }}/
           if-no-files-found: warn
           retention-days: 14
   macos:
     if: inputs.platform == 'all' || inputs.platform == 'macos'
     name: macOS ${{ matrix.arch }} upgrade ${{ matrix.product }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - product: personal
-            arch: arm64
-            platform: macos
-            runner: macos-15
-            run_id: 48512745990
-            source_sha: bd79de0976d2f3f7bd2dbeba015b5833601b9940
-          - product: personal
-            arch: x86_64
-            platform: macos-intel
-            runner: macos-15-intel
-            run_id: 48512745990
-            source_sha: bd79de0976d2f3f7bd2dbeba015b5833601b9940
-          - product: enterprise
-            arch: arm64
-            platform: macos
-            runner: macos-15
-            run_id: 48512749591
-            source_sha: d50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8
-          - product: enterprise
-            arch: x86_64
-            platform: macos-intel
-            runner: macos-15-intel
-            run_id: 48512749591
-            source_sha: d50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8
+        product: ${{ fromJSON(inputs.product == 'all' && '["personal","enterprise"]' || format('["{0}"]', inputs.product)) }}
+        arch: ${{ fromJSON(inputs.arch == 'all' && '["arm64","x86_64"]' || format('["{0}"]', inputs.arch)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -94,20 +77,20 @@ jobs:
       - name: Download exact candidate application
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: desktop-${{ matrix.platform }}-${{ matrix.source_sha }}-1
-          run-id: ${{ matrix.run_id }}
+          name: desktop-${{ matrix.arch == 'arm64' && 'macos' || 'macos-intel' }}-${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}-1
+          run-id: ${{ matrix.product == 'personal' && '48512745990' || '48512749591' }}
           github-token: ${{ github.token }}
           path: candidate
       - name: Install previous release and upgrade isolated data
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./validation/macos-upgrade.sh "$GITHUB_WORKSPACE/candidate" '${{ matrix.source_sha }}' '${{ matrix.product }}' '${{ matrix.arch }}'
+        run: ./validation/macos-upgrade.sh "$GITHUB_WORKSPACE/candidate" '${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}' '${{ matrix.product }}' '${{ matrix.arch }}'
       - name: Upload native macOS evidence and tested image
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: native-upgrade-macos-${{ matrix.arch }}-${{ matrix.product }}-${{ matrix.source_sha }}
+          name: native-upgrade-macos-${{ matrix.arch }}-${{ matrix.product }}-${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}
           path: |
             evidence/macos-${{ matrix.arch }}-${{ matrix.product }}/
             output/macos-${{ matrix.arch }}-${{ matrix.product }}/
