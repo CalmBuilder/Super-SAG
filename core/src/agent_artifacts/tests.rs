@@ -5,12 +5,12 @@ async fn enterprise_scan_hides_restricted_descendants_and_incomplete_html_bundle
     let temporary = tempfile::tempdir().unwrap();
     let base = temporary.path().canonicalize().unwrap();
     let source = base.join("source");
-    fs::create_dir_all(source.join("private")).unwrap();
+    fs::create_dir_all(source.join("restricted_fixture_dir_4826")).unwrap();
     fs::create_dir_all(source.join("site")).unwrap();
     fs::write(source.join("public.md"), "allowed").unwrap();
-    fs::write(source.join("private/secret.md"), "restricted").unwrap();
-    fs::write(source.join("site/index.html"), "<img src=secret.png>").unwrap();
-    fs::write(source.join("site/secret.png"), "restricted").unwrap();
+    fs::write(source.join("restricted_fixture_dir_4826/secret_fixture_4826.md"), "restricted").unwrap();
+    fs::write(source.join("site/index.html"), "<img src=hidden_fixture_4826.png>").unwrap();
+    fs::write(source.join("site/hidden_fixture_4826.png"), "restricted").unwrap();
     let service = Service::open(base.join("service")).unwrap();
     let allowed = EnterpriseAccess {
         folders: [source.clone(), source.join("site")].into_iter().collect(),
@@ -26,7 +26,11 @@ async fn enterprise_scan_hides_restricted_descendants_and_incomplete_html_bundle
     assert_eq!(result.candidates.len(), 1);
     assert_eq!(result.candidates[0].name, "public.md");
     let page = result.page(0).to_string();
-    assert!(!page.contains("secret") && !page.contains("private"));
+    // macOS temporary paths commonly start with /private; check the actual
+    // restricted fixture names instead of a word shared by the parent path.
+    for restricted in ["restricted_fixture_dir_4826", "secret_fixture_4826", "hidden_fixture_4826"] {
+        assert!(!page.contains(restricted), "restricted fixture leaked: {restricted}");
+    }
     service.finish().await.unwrap();
 }
 
