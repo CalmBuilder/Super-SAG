@@ -7,7 +7,7 @@ on:
         type: choice
         required: true
         default: all
-        options: [all, windows, macos, diagnose]
+        options: [all, windows, macos, diagnose, availability]
 permissions:
   contents: read
   actions: read
@@ -155,3 +155,12 @@ jobs:
             rust-v2-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-1.98.1-debug-
       - name: Reproduce image path failure with diagnostic assertions
         run: cargo test --locked --manifest-path core/Cargo.toml --lib figures_beside_app_data_conversions_are_authorized_and_attached -- --nocapture
+
+  availability:
+    name: Check Apple Silicon runner
+    if: inputs.platform == 'availability'
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - name: Report runner architecture
+        run: uname -sm
