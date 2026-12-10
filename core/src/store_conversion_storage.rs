@@ -241,17 +241,24 @@ impl Store {
                                 outputs.push(original);
                             }
                             for output in outputs {
-                                let source: Option<String> = self
-                                    .connection()
-                                    .query_row(
-                                        "SELECT source FROM conversions WHERE output=? AND valid=1",
-                                        [path_text(&output)?],
-                                        |row| row.get(0),
-                                    )
-                                    .optional()?;
-                                if source.is_some_and(|source| {
-                                    self.authorize(Path::new(&source)).is_ok()
-                                }) {
+                                let source = self.conversion_source(&output)?;
+                                // Windows treats forward and backward slashes as the
+                                // same separator, but SQLite compares their bytes.
+                                // Older conversion rows can retain mixed separators.
+                                #[cfg(windows)]
+                                let source = if source.is_some() {
+                                    source
+                                } else {
+                                    self.connection()
+                                        .query_row(
+                                            "SELECT source FROM conversions WHERE valid=1 AND replace(output,char(92),'/')=replace(?1,char(92),'/') LIMIT 1",
+                                            [path_text(&output)?],
+                                            |row| row.get::<_, String>(0),
+                                        )
+                                        .optional()?
+                                        .map(PathBuf::from)
+                                };
+                                if source.is_some_and(|source| self.authorize(&source).is_ok()) {
                                     return Ok(canonical);
                                 }
                             }
@@ -427,6 +434,14 @@ mod tests {
             figures: vec![], bm25: 0., score: 1., previous_score: None, table_row: false,
             order: 0, hash: String::new(),
         };
+        // The database row above intentionally retains the slash from the
+        // joined string; Windows reconstruction uses a backslash instead.
+        #[cfg(windows)]
+        {
+            let reconstructed = output.parent().unwrap().join(output.file_name().unwrap());
+            assert_eq!(reconstructed, output);
+            assert_ne!(path_text(&reconstructed).unwrap(), path_text(&output).unwrap());
+        }
         let raw = crate::figures::manifest_figures(&output, &candidate.source_ranges).unwrap();
         eprintln!("diagnostic root_id={root_id:?}, output={output:?}, source={source:?}");
         eprintln!("diagnostic raw={raw:?}, conversion={:?}, source_authorization={:?}",
@@ -438,8 +453,9 @@ mod tests {
         store.attach_figures(&mut candidate);
         assert_eq!(candidate.figures.len(), 1);
         assert_eq!(candidate.figures[0].caption, "图");
-        assert!(store
-            .authorize_image(Path::new(&candidate.figures[0].path))
-            .is_ok());
+        let figure = PathBuf::from(&candidate.figures[0].path);
+        assert!(store.authorize_image(&figure).is_ok());
+        store.connection().execute("UPDATE conversions SET valid=0 WHERE output=?", [path_text(&output).unwrap()]).unwrap();
+        assert!(store.authorize_image(&figure).is_err(), "invalid conversions must not authorize pictures");
     }
 }
