@@ -1,0 +1,11 @@
+name: macOS runner availability
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  apple-silicon:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - name: Report runner architecture
+        run: uname -sm
