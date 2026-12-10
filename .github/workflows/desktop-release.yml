@@ -1,11 +1,19 @@
 name: Native upgrade acceptance
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform acceptance group
+        type: choice
+        required: true
+        default: all
+        options: [all, windows, macos]
 permissions:
   contents: read
   actions: read
 jobs:
   windows:
+    if: inputs.platform != 'macos'
     name: Windows upgrade ${{ matrix.product }}
     runs-on: windows-2025
     timeout-minutes: 40
@@ -47,6 +55,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
   macos:
+    if: inputs.platform != 'windows'
     name: macOS ${{ matrix.arch }} upgrade ${{ matrix.product }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
