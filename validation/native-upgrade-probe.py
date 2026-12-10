@@ -79,8 +79,15 @@ def main():
         state=json.loads((root/'expected.json').read_text(encoding='utf-8'))
         source=docs/'upgrade.md'
         assert sha256(source.read_bytes()).hexdigest()==state['source_sha256'], 'source changed during upgrade'
-        coverage=json.loads(cli('check',str(docs),'--json'))
-        assert coverage.get('index_ready') and coverage.get('indexed_files',0)>=1, 'index coverage missing'
+        # The new version can rebuild an existing index asynchronously after migration.
+        deadline=time.monotonic()+180
+        while True:
+            check=subprocess.run([str(args.cli.resolve()),'check',str(docs),'--json'],env=env,text=True,encoding='utf-8',capture_output=True,timeout=120)
+            try: coverage=json.loads(check.stdout)
+            except json.JSONDecodeError: coverage={}
+            if check.returncode==0 and coverage.get('index_ready') and coverage.get('indexed_files',0)>=1: break
+            if time.monotonic()>=deadline: raise AssertionError(f'index not ready after upgrade: {coverage}; {check.stderr}')
+            time.sleep(1)
         with wire.CoreClient(data) as core:
             settings=core.call('get_settings')
             assert settings.get('index_hidden_excel_rows') is False, 'explicit off choice was not preserved'
