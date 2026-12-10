@@ -427,6 +427,14 @@ mod tests {
             figures: vec![], bm25: 0., score: 1., previous_score: None, table_row: false,
             order: 0, hash: String::new(),
         };
+        let raw = crate::figures::manifest_figures(&output, &candidate.source_ranges).unwrap();
+        eprintln!("diagnostic root_id={root_id:?}, output={output:?}, source={source:?}");
+        eprintln!("diagnostic raw={raw:?}, conversion={:?}, source_authorization={:?}",
+            store.conversion_source(&output), store.authorize(&source));
+        assert_eq!(raw.len(), 1, "manifest must contain the expected figure");
+        let image_auth = store.authorize_image(Path::new(&raw[0].path));
+        eprintln!("diagnostic figure={:?}, image_authorization={image_auth:?}", raw[0].path);
+        assert!(image_auth.is_ok(), "figure authorization failed: {image_auth:?}");
         store.attach_figures(&mut candidate);
         assert_eq!(candidate.figures.len(), 1);
         assert_eq!(candidate.figures[0].caption, "图");

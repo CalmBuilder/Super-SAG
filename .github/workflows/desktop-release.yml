@@ -7,13 +7,13 @@ on:
         type: choice
         required: true
         default: all
-        options: [all, windows, macos]
+        options: [all, windows, macos, diagnose]
 permissions:
   contents: read
   actions: read
 jobs:
   windows:
-    if: inputs.platform != 'macos'
+    if: inputs.platform == 'all' || inputs.platform == 'windows'
     name: Windows upgrade ${{ matrix.product }}
     runs-on: windows-2025
     timeout-minutes: 40
@@ -55,7 +55,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
   macos:
-    if: inputs.platform != 'windows'
+    if: inputs.platform == 'all' || inputs.platform == 'macos'
     name: macOS ${{ matrix.arch }} upgrade ${{ matrix.product }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
@@ -114,3 +114,44 @@ jobs:
           if-no-files-found: warn
           compression-level: 0
           retention-days: 14
+
+  diagnose:
+    name: Diagnose Windows figure paths
+    if: inputs.platform == 'diagnose'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
+      CARGO_PROFILE_TEST_DEBUG: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: '1.98.1'
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src-tauri/target/debug/.fingerprint/*
+            src-tauri/target/debug/build/*
+            src-tauri/target/debug/deps/*.rlib
+            src-tauri/target/debug/deps/*.rmeta
+            src-tauri/target/debug/deps/*.d
+            src-tauri/target/debug/deps/*.a
+            src-tauri/target/debug/deps/*.lib
+            src-tauri/target/debug/deps/*.dll
+            !src-tauri/target/debug/.fingerprint/sag-*
+            !src-tauri/target/debug/build/sag-*
+            !src-tauri/target/debug/deps/libsag_*
+            !src-tauri/target/debug/deps/sag_*
+          key: rust-v2-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-1.98.1-debug1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '**/.cargo/config.toml') }}
+          restore-keys: |
+            rust-v2-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-1.98.1-debug1-
+            rust-v2-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-1.98.1-debug-
+      - name: Reproduce image path failure with diagnostic assertions
+        run: cargo test --locked --manifest-path core/Cargo.toml --lib figures_beside_app_data_conversions_are_authorized_and_attached -- --nocapture
