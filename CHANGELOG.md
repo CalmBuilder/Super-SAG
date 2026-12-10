@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+## 0.1.5
+
+- **回答引用插图**：回答和来源面板可展示相关插图，支持查看和放大；已保存回答保留图片快照。并非所有文档或既有转换结果都包含可用图片。
+- **文档转换**：改进 Docling 和 MinerU 图片提取及 PDF 分段转换，修复文档组件输出目录处理。
+- **Excel 隐藏行**：未设置过的用户默认索引筛选和手动隐藏的行；已有手动关闭的选择保持不变，切换设置后会重建相关索引。
+
+### English
+
+- **Figures in cited answers**: Answers and source panels can show relevant figures, with viewing and enlargement. Saved answers retain figure snapshots. Not every document or existing conversion contains usable figures.
+- **Document conversion**: Improve figure extraction with Docling and MinerU and segmented PDF conversion, including document-component output directory handling.
+- **Hidden Excel rows**: Filtered and manually hidden rows are indexed by default when no choice has been saved. Existing opt-out choices are preserved, and changing the setting rebuilds affected indexes.
+
 ## 0.1.4
 
 - **按名称搜索**：在搜索模式中选择「按名称」，可以查找已添加目录中的文件名和文件夹名，包括未索引正文的文件、压缩包和空文件夹。结果支持分页，以及文档和图片预览。
