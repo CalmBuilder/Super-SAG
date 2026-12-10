@@ -7,7 +7,13 @@ description: "Major features and improvements by version."
 
 Major changes by version. See the feature guides for instructions and the [Installation page](/en/docs/installation) for downloads.
 
-<span data-docs-changelog-sha="d13c4174efa933fa70b4240622fd5043bdfa4c013c96bd3d0486a74b98d7b36d" aria-hidden="true" />
+<span data-docs-changelog-sha="d85f36a6095ac02e4ad342d8f90960955c526cab4223be34052779bc086da84c" aria-hidden="true" />
+
+## 0.1.5
+
+- **Figures in cited answers**: Answers and source panels can show relevant figures, with viewing and enlargement. Saved answers retain figure snapshots. Not every document or existing conversion contains usable figures.
+- **Document conversion**: Improve figure extraction with Docling and MinerU and segmented PDF conversion, including document-component output directory handling.
+- **Hidden Excel rows**: Filtered and manually hidden rows are indexed by default when no choice has been saved. Existing opt-out choices are preserved, and changing the setting rebuilds affected indexes.
 
 ## 0.1.4
 
@@ -19,7 +25,7 @@ Major changes by version. See the feature guides for instructions and the [Insta
 
 ## 0.1.3
 
-- **Excel filtered rows**: Turn on **Index filtered Excel rows** under **Settings → File settings → File types to index** to search filtered and manually hidden rows in `.xlsx`, `.xlsm`, `.xls`, and `.xlsb` files. This was off by default in 0.1.3; it is on by default in the current version, while an explicitly disabled setting is preserved. Hidden columns and worksheets are still skipped.
+- **Excel filtered rows**: Turn on **Index filtered Excel rows** under **Settings → File settings → File types to index** to search filtered and manually hidden rows in `.xlsx`, `.xlsm`, `.xls`, and `.xlsb` files. The option defaults to off. Hidden columns and worksheets are still skipped.
 - **Automatic reindexing**: Saving a change reprocesses existing Excel files. Previous results are withdrawn during reindexing so search and Q&A use the new setting.
 - **Excel citations in Q&A**: Exact lookups can find indexed Excel content and cite the table rows that contain the relevant values.
 
