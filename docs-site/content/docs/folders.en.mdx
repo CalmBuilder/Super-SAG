@@ -110,7 +110,9 @@ Location: **Settings → File settings**. Global settings apply to folders witho
 
 Disabling a type removes it from indexing and retrieval while preserving original files and browsing. For code repositories, enable code and configuration or select extensions using CLI `--types`.
 
-**Index filtered Excel rows** is off by default and uses the existing parser settings when off. Turn it on to parse `.xlsx`, `.xlsm`, `.xls`, and `.xlsb` locally and include filtered and manually hidden rows in search and Q&A. Hidden columns and sheets are still skipped. The setting applies to all folders in the library.
+**Index filtered Excel rows** is on by default. Filtered and manually hidden rows in `.xlsx`, `.xlsm`, `.xls`, and `.xlsb` files are included in search and Q&A. Hidden columns and sheets are still skipped. This setting applies to all folders in the library and can be turned off here.
+
+After an upgrade, libraries without an explicit choice use the new default and reprocess existing Excel files. A previously disabled setting is preserved. **Clear all data** resets settings, so this option returns to its enabled default.
 
 Saving a change reprocesses existing Excel files. Their previous search results are withdrawn while indexing runs. Wait for indexing to finish before searching or asking a question. If a file fails to index, see the details under **Reindex**.
 
