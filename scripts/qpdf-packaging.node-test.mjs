@@ -69,7 +69,7 @@ test('QPDF remains executable after its build cache is removed, including an old
 });
 test('npm tarball carries a relocatable QPDF beside the native CLI',{skip:windows},async t=>{
  const dir=await fixture(t);
- for(const file of ['scripts/package-npm-cli.mjs','scripts/prepare-qpdf.mjs','scripts/prepare-pdfium.mjs','npm/sag/bin/sag.cjs','npm/sag/package.json','npm/sag/README.md','cli/Cargo.toml']) {
+ for(const file of ['scripts/package-npm-cli.mjs','scripts/package-third-party.mjs','scripts/prepare-qpdf.mjs','scripts/prepare-pdfium.mjs','npm/sag/bin/sag.cjs','npm/sag/package.json','npm/sag/README.md','cli/Cargo.toml','core/vendor/libchm/LICENSE']) {
   const destination=join(dir,file);mkdirSync(resolve(destination,'..'),{recursive:true});copyFileSync(join(root,file),destination);
  }
  cpSync(join(root,'third-party/pdfium'),join(dir,'third-party/pdfium'),{recursive:true});
