@@ -5,7 +5,9 @@ description: "在 Linux 开启企业网页，通过局域网 HTTPS 按租户和�
 
 ## 开启企业网页
 
-在 Linux 上准备包含 Docling 的企业部署目录（构建方式见下文），在该目录中执行以下命令。服务器需要 OpenSSL；启动器使用系统 Python 3，或使用部署包内的 Python。将示例 IP 换成服务器实际的局域网 IPv4，并为运行服务的账号准备可写数据目录：
+[企业版 0.1.0](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.0) 已提供 Linux x86_64 部署包。企业版源码位于 `feature/enterprise-tenants` 分支和 `enterprise-v0.1.0` 标签；仓库默认 `main` 分支为个人版源码。从源码构建企业版时，请先检出企业版源码。
+
+在 Linux 上准备包含 Docling 的企业部署目录（可下载发布包，构建方式见下文），在该目录中执行以下命令。服务器需要 OpenSSL；启动器使用系统 Python 3，或使用部署包内的 Python。将示例 IP 换成服务器实际的局域网 IPv4，并为运行服务的账号准备可写数据目录：
 
 ```sh
 export SAG_ENTERPRISE_DATA_DIR=/srv/super-sag-enterprise
@@ -78,7 +80,7 @@ python3 scripts/package-enterprise-release.py \
   --bundle /path/to/enterprise-bundle --output /path/to/enterprise-assets
 ```
 
-在空目录下载同一版本、同一架构的全部分卷、`.bundle-info.json` 和 `.SHA256SUMS` 校验文件，按照配套的 `.README.txt` 先校验，再合并并解压，进入解压出的目录操作。校验失败或缺少文件时不要继续安装。
+在空目录下载同一版本、同一架构的安装包、`.bundle-info.json`、`.SHA256SUMS` 和 `.README.txt`，按说明校验并解压。企业版 0.1.0 只有一个安装包：`.tar.gz.part-0000` 就是完整压缩包，无需寻找其他分卷；GitHub 的 Source code 是源码快照。其他版本如有多个分卷，需全部下载后合并。校验失败或缺少文件时不要继续安装。
 
 在生成的部署目录中按上面的 `./app.sh init` 和 `./app.sh start` 操作。Docling 由 Super-SAG 在服务器本机调用，不单独开放网络端口，也不需要 Docker 容器。启动器使用随包 Python 时不会在部署包内写入字节码，以保持组件校验有效。导入时会进行运行探测；如果随包组件与服务器上已安装的版本不同，服务不会静默替换，需部署者停止服务后明确更新。在部署包中手动更新时，导入的组件应与当前部署包内的 `enterprise-components/docling/` 一致；要更新到新版本，请使用包含新组件的部署包并导入其中的组件。源码运行也可手动导入完整离线文档组件（目录须包含 `manifest.json`）。音视频组件可在停服后在线安装，需要网络和足够的磁盘空间；文档组件的在线下载源目前未配置。
 
