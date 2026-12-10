@@ -11,7 +11,7 @@
 
 **企业版 · 团队协作**<br />
 部署在 Linux 服务器，通过浏览器访问；支持租户、成员和目录权限。<br />
-[下载企业版 0.1.0 · Linux x86_64](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.0)
+[下载企业版 0.1.1 · Linux x86_64](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.1)
 
 **个人版 · 自主使用**<br />
 整理个人资料，使用桌面应用或个人网页；桌面应用无需登录企业服务。<br />
@@ -38,7 +38,7 @@
 
 ### 企业版：在 Linux 服务器部署
 
-1. 打开[企业版 0.1.0 发布页](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.0)，下载 Linux x86_64 的安装包、`bundle-info.json`、`SHA256SUMS` 和 `README.txt` 到同一空目录。
+1. 打开[企业版 0.1.1 发布页](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.1)，下载 Linux x86_64 的安装包、`bundle-info.json`、`SHA256SUMS` 和 `README.txt` 到同一空目录。
 2. 本版的 `.tar.gz.part-0000` **就是完整安装包，只有这一个分卷**；GitHub 列出的 Source code 是源码快照。按发布页的 README 校验、解压后进入目录。
 3. 确保服务器安装了 OpenSSL，数据目录对运行服务的账号可写，并将示例 IP 换成服务器实际的局域网 IPv4：
 
@@ -53,7 +53,7 @@ export SAG_ENTERPRISE_LAN_IP=192.168.1.20
 
 初始化时设置首个系统管理员的口令。使用 `status` 显示的 HTTPS 地址访问；电脑或手机需要能连接服务器，并信任 `certificate` 显示的内网 CA。服务器首次启动会安装随包提供的共享 Docling 组件。
 
-[企业版部署、管理与备份](docs-site/content/docs/enterprise-web.mdx) · [本版已知限制](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.0)
+[企业版部署、管理与备份](docs-site/content/docs/enterprise-web.mdx) · [本版已知限制](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.1)
 
 ### 个人版：桌面与网页
 
