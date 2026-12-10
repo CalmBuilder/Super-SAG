@@ -1,0 +1,204 @@
+---
+title: "企业知识库"
+description: "在 Linux 开启企业网页，通过局域网 HTTPS 按租户和目录管理资料。"
+---
+
+## 开启企业网页
+
+[企业版 0.1.0](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.0) 已提供 Linux x86_64 部署包。企业版源码位于 `feature/enterprise-tenants` 分支和 `enterprise-v0.1.0` 标签；仓库默认 `main` 分支为个人版源码。从源码构建企业版时，请先检出企业版源码。
+
+在 Linux 上准备包含 Docling 的企业部署目录（可下载发布包，构建方式见下文），在该目录中执行以下命令。服务器需要 OpenSSL；启动器使用系统 Python 3，或使用部署包内的 Python。将示例 IP 换成服务器实际的局域网 IPv4，并为运行服务的账号准备可写数据目录：
+
+```sh
+export SAG_ENTERPRISE_DATA_DIR=/srv/super-sag-enterprise
+export SAG_ENTERPRISE_LAN_IP=192.168.1.20
+./app.sh init --login admin --tenant 组织知识库
+./app.sh start
+./app.sh status
+./app.sh certificate
+```
+
+首次初始化时输入首个账号的口令，并记下输出的租户 ID。`./app.sh` 与 `./app.sh start` 等价；默认端口为 8367，可用 `SAG_ENTERPRISE_PORT` 修改。若不设置 `SAG_ENTERPRISE_LAN_IP`，启动器会尝试选择本机的出口 IPv4；服务器有多个网卡时建议明确设置。浏览器打开 `status` 显示的 `https://服务器IP:8367`，手机和电脑需能通过网络访问该地址，并允许相应防火墙端口。
+
+首次启动会为该企业实例创建内网 CA 和服务器证书。通过可信渠道将 `certificate` 显示的 **CA 证书**复制到需要访问的电脑或手机，核对该命令显示的 SHA-256 指纹，再按设备系统的步骤将它设为可信的根证书；有些设备还需要在证书信任设置中单独启用。只分发 `.crt` 证书，`<企业数据目录>/tls/` 内的私钥必须保留在服务器。服务器 IP 变化后，设置新 IP 并重启即可使用同一 CA 签发新服务器证书。
+
+使用 `./app.sh stop`、`restart` 和 `status` 管理企业服务。保留同样的企业数据目录和 IP 环境变量。若已有 HTTPS 反向代理，也可使用原高级命令 `./app.sh enterprise --data-dir /srv/super-sag-enterprise serve --origin https://knowledge.example.org`：该方式只在本机回环地址提供内部 HTTP，代理需保留浏览器的 `Host`。手机访问不需要 SSH 隧道。
+
+Windows、macOS 和 Linux 的桌面应用继续用于个人知识库，不需要登录企业服务。需要使用企业知识库时，在电脑或手机的浏览器中打开企业地址。
+
+`./app.sh init` 将首个账号设为系统管理员和首个租户的所有者。已有企业实例可由部署者执行 `./app.sh enterprise --data-dir /srv/super-sag-enterprise system-admin grant --login 用户名`。要撤销该资格，使用 `system-admin revoke --login 用户名`。系统会保护最后一名启用的系统管理员。
+
+系统管理员登录后可在选择知识库之前打开 **系统管理**。选择知识库之后，从原工作台的 **设置 → 系统管理** 进入 **用户管理** 或 **租户管理**。在网页中创建账号、冻结或解冻账号、创建租户并指定首位所有者，还可以暂停或恢复租户。租户所有者与目录管理员的交接须先完成，才能冻结会使租户失去管理者的账号。
+
+## 在线数据源（开发中）
+
+在当前知识库的 **设置 → 数据源** 中配置连接，选择当前账号有写入权限的保存文件夹。连接由创建者管理；拥有目标文件夹写权限的租户所有者或管理员也可管理。同步资料会登记到所选租户的文件夹；若目标文件已被成员修改，同步会报告冲突并保留成员的修改。连接的定时任务使用配置者的租户身份和目录权限：成员被降权、冻结或失去写入权限后，任务不能继续写入。移除连接保留已经导入的文件。
+
+API 数据源访问服务器内网默认关闭。系统管理员可在 **设置 → 系统管理 → 数据源网络** 开启；之后有目标文件夹写权限的成员还需在对应 API 连接中勾选 **允许内网 API**。关闭系统开关会停止相关同步。此开关适用于整台企业服务，个人版设置不受影响。
+
+企业网页目前暂不开放飞书和 Lark 数据源；页面会显示“暂未开放”。Windows、macOS 和 Linux 个人桌面的飞书及 Lark 数据源保持原有使用方式。
+
+目前 API 数据源和 [Agent 产物导入](/zh/docs/data-sources#agent-产物)已用隔离租户和真实浏览器完成阶段性验证；API 使用的是模拟接口。其他已显示配置入口的连接器和 Apify 仍需逐项完成外部服务联调。
+
+## 切换租户和管理成员
+
+个人模式和企业模式共用 Super-SAG 的工作台。登录后在右上角点击当前知识库按钮切换租户或打开 **成员管理**。窄屏下，右上角的地球图标打开同一菜单。
+
+- 首个账号是首个租户的所有者。系统管理员可在网页开通用户，租户所有者或管理员邀请成员，成员在网页确认加入。每次资料操作以顶部所选知识库和目录授权为准。系统管理资格本身不授予租户资料访问权限。
+
+## 文件夹与原件
+
+从左侧文件树或顶部 **文件** 进入文件夹。和个人模式一样，使用 **创建文件夹**、**上传文件** 或 **上传文件夹**。进入子文件夹后用 **返回上层** 回到原目录。文件夹和原件的选项菜单按当前权限提供授权、改名、下载、替换或恢复。
+
+有目录管理权限时，可在文件夹菜单打开 **索引设置**，选择文件类型并保存或重新索引。由于设置可能影响子目录，保存时还需要对所有下级目录有管理权限；已有 `.sagignore` 手写规则和原件会保留。
+
+具有文件夹编辑权限的成员可以打开已解析文件并选择 **编辑转换稿**。保存会更新转换稿和索引，不会修改服务器上的原件；只读成员可以查看。
+
+扫描 PDF、图片和音视频等可选格式需要服务器上的转换组件。文件夹管理者仍在原来的 **索引设置 → 选择更多文件格式** 中选择格式；缺少组件时请服务器部署者安装。转换并行数由租户管理员设置。
+
+企业部署包在服务器上统一携带一份文档转换组件，首次初始化或启动时会校验并安装到 `<企业数据目录>/docling/`，供所有租户共用。租户的原件、转换稿、缓存和索引仍分别保存。源码和普通 CLI 构建不包含这个大体积组件。
+
+在对应架构的 Linux 构建机上安装 `uv` 并预留足够磁盘空间，运行下列命令可联网准备独立 Python、锁定的文档依赖和识别模型，再生成经过校验的离线组件。Linux 支持 `linux-x86_64` 和 `linux-aarch64`；每种架构需要在对应环境单独构建和验收。
+
+```sh
+python3 scripts/build-docling-linux.py --output /path/to/component
+```
+
+有现成的独立 Python 3.12、按 `scripts/docling/requirements-documents-linux-<架构>.txt` 锁定的依赖和文档识别模型时，也可以使用 `scripts/package-docling-component.py` 分别指定这些输入进行组装。组件记录实际模型和文件的校验值。
+
+先提交源码并确保工作树干净，再运行 `python3 scripts/build-enterprise-cli.py` 构建正式版 CLI 并记录源码提交和程序摘要。然后用以下命令生成包含已校验组件的企业部署目录；版本号为示例，请替换为实际企业版本：
+
+```sh
+python3 scripts/package-enterprise.py --enterprise-version 0.1.0 \
+  --component /path/to/component --output /path/to/enterprise-bundle
+```
+
+打包时会检查 CLI 的正式构建身份和文档组件，记录打包时的源码提交与文件校验值。部署目录可以直接使用；如需制作便于发布和下载的分卷，可继续执行：
+
+```sh
+python3 scripts/package-enterprise-release.py \
+  --bundle /path/to/enterprise-bundle --output /path/to/enterprise-assets
+```
+
+在空目录下载同一版本、同一架构的安装包、`.bundle-info.json`、`.SHA256SUMS` 和 `.README.txt`，按说明校验并解压。企业版 0.1.0 只有一个安装包：`.tar.gz.part-0000` 就是完整压缩包，无需寻找其他分卷；GitHub 的 Source code 是源码快照。其他版本如有多个分卷，需全部下载后合并。校验失败或缺少文件时不要继续安装。
+
+在生成的部署目录中按上面的 `./app.sh init` 和 `./app.sh start` 操作。Docling 由 Super-SAG 在服务器本机调用，不单独开放网络端口，也不需要 Docker 容器。启动器使用随包 Python 时不会在部署包内写入字节码，以保持组件校验有效。导入时会进行运行探测；如果随包组件与服务器上已安装的版本不同，服务不会静默替换，需部署者停止服务后明确更新。在部署包中手动更新时，导入的组件应与当前部署包内的 `enterprise-components/docling/` 一致；要更新到新版本，请使用包含新组件的部署包并导入其中的组件。源码运行也可手动导入完整离线文档组件（目录须包含 `manifest.json`）。音视频组件可在停服后在线安装，需要网络和足够的磁盘空间；文档组件的在线下载源目前未配置。
+
+```sh
+./app.sh enterprise --data-dir /srv/super-sag-enterprise import-docling \
+  --component /path/to/component
+./app.sh enterprise --data-dir /srv/super-sag-enterprise install-docling-media
+```
+
+完成后重新启动服务。这些操作作用于整个平台。要卸载共享的文档和音视频组件，停止服务并执行 `./app.sh enterprise --data-dir /srv/super-sag-enterprise uninstall-docling`；原件、转换稿和已有索引会保留。使用包含文档组件的部署包再次启动时，会重新安装随包文档组件。
+
+- 所有者或管理员可以创建顶层项目。项目创建者获得该项目的管理权限。目录可以继承上级授权，也可以独立授权。成员按目录获得读取、编辑或管理权限。
+- 企业 Web 创建的项目和上传的原件保存在服务端的 `<企业数据目录>/tenants/<租户 ID>/web-library/` 下。每个租户在同级目录存放自己的 `sag.sqlite`。文件的显示名可以在网页中查看，目录改名保留原来的磁盘位置。
+- 文件换版保留文件身份并增加修订号。**从知识库移除** 保留原件；可在文件夹的已移除文件列表，或 **设置 → 文件设置 → 已移除的文件和文件夹** 中恢复有权限的文件与文件夹。**删除原件** 会删除文件。
+
+上传、换版、文件或文件夹的移除与恢复、删除原件或文件夹、转换稿保存、文件夹索引设置、批量移除文件夹、清除数据或通过 CLI 登记新文件和文件夹时，如果网页提示该知识库有未完成的操作，部署者应先排除存储或数据库故障，再重启企业服务。系统会核对相关记录并完成恢复；异常待处理时，服务正常运行期间仅暂停受影响的知识库，其他知识库仍可使用。对于需要核对原件或规则文件的操作，如果发现文件被外部修改，系统会保留现场并等待部署者处理。CLI 登记未完成时，恢复后可检查结果并重新登记；服务器上的原件会保留。
+
+![企业网页中，成员在手机浏览器读取获准的资料](/images/product-enterprise-library-mobile.png)
+
+## 搜索和问答
+
+在顶部切换 **搜索** 或 **问答**。搜索支持按名称、快速和深入模式。问答默认覆盖当前租户中你有权读取的已索引资料，可用范围选择或 @ 引用缩小范围。历史会话、照片和草稿随租户及成员身份隔离。打开引用或恢复会话时，服务端会重新核对资料权限与版本。
+
+在 **设置 → 问答设置** 中，每位成员都可以设置自己的来源卡片显示、思考强度和笔记保存偏好；可选的思考强度由当前模型和服务决定。提示词、工具绑定和模型连接等租户配置仍由有权限的管理员维护。
+
+在回答下选择 **保存为笔记**，可以把回答和引用写入有编辑权限的文件夹，再打开笔记并重新检查引用。笔记可能包含来源内容，因此查看者需要同时有权读取笔记和它依赖的资料。来源合法更新并完成索引后，仍有权限的成员可以打开笔记，查看引用是否发生变化。
+
+进入文件夹并选择 **探索模式**，可以查看文档之间的关系和关联依据。关系图只使用当前成员有权读取的资料；目录授权变化后，旧的关系快照会失效。
+
+在 **设置 → 数据与隐私** 中可以清空当前账号在当前知识库的对话记录。其他成员的对话、文件、索引和当前提问草稿会保留；清理前需停止本账号正在生成的回答。
+
+拥有租户配置权限的管理员也可以在同一页面移除当前知识库的所有文件夹和索引。服务器原件、会话、草稿和模型设置会保留；索引进行中需要先等待任务结束。移除的文件夹可在 **设置 → 文件设置 → 已移除的文件和文件夹** 中恢复。
+
+同一页面的 **清除所有数据** 会清除当前知识库所有成员保存在服务端的对话、草稿和照片，移除文件夹索引与数据源连接及其暂存内容，重置设置，并使该知识库的模型密钥和 API Key 失效。当前浏览器中当前账号的搜索记录也会被清除；其他设备的浏览器记录不在清理范围内。服务器原件、已导入的文件、成员和目录权限保留，文件夹可以重新恢复；其他知识库不受影响。此操作需要拥有全部相关目录管理权限的租户所有者或管理员，且须先停止当前知识库进行中的问答、数据源同步并等待索引结束。清除后默认仍包含 Excel 隐藏行。
+
+## 备份与恢复
+
+企业数据目录同时保存租户资料、索引、账号和权限、模型凭据、平台 Docling 组件以及内网 CA。备份文件包含敏感信息，请只放在受保护的位置。备份前暂停其他写入操作，再停止企业服务；不要在服务运行时直接复制数据库。下面假设数据目录是 `/srv/super-sag-enterprise`，备份目录不在数据目录内：
+
+```sh
+export SAG_ENTERPRISE_DATA_DIR=/srv/super-sag-enterprise
+mkdir -p /srv/super-sag-backups
+umask 077
+./app.sh stop && \
+tar -C /srv -cpf /srv/super-sag-backups/super-sag-data.tar super-sag-enterprise && \
+(cd /srv/super-sag-backups && sha256sum super-sag-data.tar > super-sag-data.tar.sha256) && \
+./app.sh start
+```
+
+恢复时使用同版本企业部署包，先停止服务并将现有数据目录妥善移到其他位置；**必须恢复到原来的绝对路径**，因为已登记资料包含服务器路径。确认原位置不存在后，以运行服务的账号执行以下命令，并沿用原来的 IP 和端口配置：
+
+```sh
+export SAG_ENTERPRISE_DATA_DIR=/srv/super-sag-enterprise
+(cd /srv/super-sag-backups && sha256sum -c super-sag-data.tar.sha256) && \
+test ! -e /srv/super-sag-enterprise && test ! -L /srv/super-sag-enterprise && \
+tar -C /srv -xpf /srv/super-sag-backups/super-sag-data.tar && \
+./app.sh start
+```
+
+恢复后检查管理员登录、租户权限、资料和索引，再恢复其他写入操作。若服务器地址发生变化，需要按上文确认浏览器信任的内网证书；如果备份校验失败，不要解压覆盖现有数据。
+
+## 本机 CLI 会话（开发中）
+
+源码中的企业 CLI 会话目前可用于登录、选择租户和注销。它使用独立的本机用户会话，不会保存口令。同一个 CLI 的快速搜索、深入搜索、字面匹配和正则匹配已接入；`super-sag status` 显示当前租户的 CLI 接入和 Jev 配置状态，`super-sag list` 列出当前账号有权访问的目录及其索引数量，`super-sag check <目录>` 检查有权访问的目录。CLI 可以移除和恢复已登记的文件及文件夹，也可以登记部署主机上已放入当前租户资料目录的新文件或新文件夹。
+
+```sh
+./app.sh enterprise --data-dir /srv/super-sag-enterprise session login \
+  --server https://192.168.1.20:8367 --login admin \
+  --tenant-id 00000000-0000-4000-8000-000000000001
+./app.sh enterprise --data-dir /srv/super-sag-enterprise session status
+./app.sh enterprise --data-dir /srv/super-sag-enterprise session select \
+  --tenant-id 00000000-0000-4000-8000-000000000001
+./app.sh enterprise --data-dir /srv/super-sag-enterprise session logout
+```
+
+登录时输入账号口令，并将示例 IP 换成 `./app.sh status` 显示的地址。本机 CLI 会读取该企业数据目录下的内网 CA 证书以验证服务；HTTP 只允许本机回环 IP。选择租户需要该账号已加入对应租户。
+
+在部署主机上，可通过环境变量明确选择企业实例，再使用普通搜索命令。`--path` 是服务端的实际文件夹路径；搜索结果受当前账号、所选租户和目录权限约束。深入搜索需要配置 Jev。
+
+```sh
+export SAG_ENTERPRISE_DATA_DIR=/srv/super-sag-enterprise
+super-sag --fast "关键字" --path "/srv/super-sag-enterprise/tenants/<租户ID>/web-library/<项目文件夹>"
+super-sag -F "精确内容" --path "/srv/super-sag-enterprise/tenants/<租户ID>/web-library/<项目文件夹>"
+unset SAG_ENTERPRISE_DATA_DIR
+```
+
+拥有目录编辑权限的成员可用 `super-sag remove <文件>` 将单个文件从知识库移除，服务器上的原件会保留；可用 `super-sag add <文件>` 恢复已移除的原件并等待索引，也可通过网页恢复。部署者如果已将新文件放入当前租户的授权文件夹，也可用 `super-sag add <文件>` 登记并索引该原件，不会移动文件。
+
+部署者也可以先把新目录复制到当前租户的 `web-library` 下，再用 `super-sag add <文件夹>` 整体登记和索引。添加顶层项目需要租户所有者或管理员身份；在已有目录下登记新的继承型子目录需要上级目录的编辑权限。如果使用 `--types md,docx` 修改新目录的索引规则，还需要上级目录的管理权限。登记前会检查整棵目录和原件，跳过隐藏条目并拒绝符号链接。对已登记目录再次执行 `add` 会登记新放入的文件和子目录并重新索引，需要该目录及全部下级目录的管理权限；明确移除的条目仍保持移除，扫描时跳过隐藏条目和符号链接。文件夹的移除和恢复也需要该目录及其全部下级目录的管理权限。服务器其他位置的文件需要先放入当前租户的授权资料目录；企业 CLI 不会转而操作个人知识库。
+
+有租户配置权限的管理员可以在 **设置 → CLI设置** 开启或关闭当前租户的 CLI 接入，也可以用 `super-sag config` 配置该租户的 Jev、用 `super-sag config --enable` 重新开启 CLI。关闭后，该租户正在执行的 CLI 查询会停止；API 和 MCP 的访问不受这个开关影响。普通成员可以查看开关状态，不能修改租户配置。
+
+## 连接 API 和 MCP
+
+在当前知识库的 **设置 → 远程服务** 中创建 API Key，选择你有管理权限的文件夹，并按需设置有效期。列表显示创建时间、有效期和最近使用时间。完整 Key 只在创建时显示一次；请妥善保存，也可以在创建完成时复制 MCP 连接配置。
+
+每个 Key 绑定当前租户和签发它的成员，只能读取所选文件夹中该成员当前有权读取的资料。子文件夹如果单独限制了读取权限，不会因为选择了上级文件夹而被开放。成员权限或 Key 的访问范围变化后，新权限立即生效，进行中的请求也会取消；撤销 Key 后不能恢复。
+
+使用页面显示的服务地址访问只读的 `/v1/status`、`/v1/folders`、`/v1/search`，或将页面中的 MCP 地址用于 `folders`、`search`、`match` 工具。请求通过 `Authorization: Bearer <API_KEY>` 验证；快速搜索和文本匹配不要求配置 Jev。请在远程访问时使用上面配置的 HTTPS 地址。接口参数可参考 [API 文档](/zh/docs/api)。
+
+企业网页的转换结果可放在当前租户的应用数据目录或资料文件夹内；网页不支持指定服务器上的自定义转换目录。
+
+企业租户默认索引 Excel 隐藏行。拥有租户配置权限的管理员可在 **设置 → 文件设置** 修改并保存。部署者也可在企业服务停止时执行下列命令，将指定租户改为只索引可见行。重新启动后，Super-SAG 会更新该租户受影响的 Excel 索引。使用 `--hidden-rows include` 可切回包含隐藏行。
+
+```sh
+./app.sh enterprise --data-dir /srv/super-sag-enterprise configure-excel \
+  --tenant-id 00000000-0000-4000-8000-000000000001 --hidden-rows exclude
+```
+
+拥有租户配置权限的管理员可从 **设置 → 模型设置** 配置问答模型和 Jev。部署者也可使用下列命令，命令会提示输入凭证。把示例租户 ID、地址和模型换成部署配置。
+
+```sh
+./app.sh enterprise --data-dir /srv/super-sag-enterprise configure-model \
+  --tenant-id 00000000-0000-4000-8000-000000000001 --kind answer \
+  --url https://models.example.org/v1 --model answer-model
+./app.sh enterprise --data-dir /srv/super-sag-enterprise configure-model \
+  --tenant-id 00000000-0000-4000-8000-000000000001 --kind jev \
+  --url https://api.302ai.cn/typesafeai/v1 --model jev-latest
+```
+
+只配置问答模型时，内置工具仍可以匹配和读取已索引原文、做计算。配置 Jev 后还可以使用 SAG2 语义检索与重排。查看[个人网页服务](/zh/docs/remote-access)或[模型设置](/zh/docs/models)。

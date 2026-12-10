@@ -1,89 +1,77 @@
-<p align="center"><img src="assets/branding/super-sag-icon.svg" alt="Super-SAG logo" width="96" /></p>
+<p align="center"><img src="assets/branding/super-sag-icon.svg" alt="Super-SAG logo" width="88" /></p>
 
 <h1 align="center">Super-SAG</h1>
 
-<p align="center"><strong>Make organizational knowledge useful to people and AI.</strong></p>
-<p align="center">Building a local-first knowledge base for enterprise knowledge management.</p>
+<p align="center"><strong>An enterprise AI knowledge base for teams and individuals</strong></p>
+<p align="center">Bring sources together · Find evidence · Ask with citations · Connect agents</p>
 <p align="center"><a href="README.md">简体中文</a> · English</p>
-<p align="center"><a href="#get-started">Get started</a> · <a href="docs-site/content/docs/index.en.mdx">Documentation</a> · <a href="https://github.com/CalmBuilder/Super-SAG/releases">Releases</a> · <a href="https://github.com/CalmBuilder/Super-SAG/issues">Feedback</a></p>
+<p align="center"><a href="#choose-an-edition">Editions</a> · <a href="#capabilities">Capabilities</a> · <a href="#get-started">Get started</a> · <a href="docs-site/content/docs/index.en.mdx">Docs</a> · <a href="https://github.com/CalmBuilder/Super-SAG/issues">Feedback</a></p>
 
-<p align="center"><img src="docs-site/public/images/product-chat-en.png" alt="Super-SAG answering a question with references to source documents" width="960" /></p>
-<p align="center"><sub>Ask questions about your documents and follow citations back to the source.</sub></p>
+## Choose an edition
 
-## From scattered files to usable knowledge
+**Enterprise · Team knowledge**<br />
+Share knowledge from a Linux server in a browser, with tenants, members and folder permissions.<br />
+[Download Enterprise 0.1.0 · Linux x86_64](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.0)
 
-Bring documents, notes, code and connected sources into one searchable knowledge base. People can search and ask questions from the desktop or a browser, including on a phone; applications and agents can retrieve source passages through the CLI, API and MCP.
+**Personal · Independent use**<br />
+Organize files in the desktop or personal web app; desktop use does not require an enterprise login.<br />
+[Download Personal 0.1.4 · Windows / macOS](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.4)
 
-**Connect sources → Index → Find evidence → Answer with citations → Use with agents**
+Both editions use the same workspace and underlying capabilities, with separate deployments. The repository's default `main` branch contains the personal source; enterprise source lives on `feature/enterprise-tenants`, with independent `enterprise-v*` release tags.
 
-## What makes Super-SAG useful
+<p align="center"><img src="docs-site/public/images/product-chat-en.png" alt="The Super-SAG workspace answering a question with source citations" width="960" /></p>
+<p align="center"><sub>Personal workspace example; the enterprise web app uses the same workspace.</sub></p>
 
-**Index locally without embeddings.** Adding a folder builds a local full-text index without calling an LLM or embedding model. Quick search runs locally without a model key, and file changes can be indexed incrementally. [How indexing works](docs-site/content/docs/architecture.en.mdx)
+## Capabilities
 
-**Search across documents for evidence.** SAG2 starts with full-text candidates, uses a configured Jev decision service to assess evidence, and can expand the search using terms found in relevant passages. This helps connect information across files when a single keyword is not enough. [Explore SAG2](docs-site/content/docs/sag2.en.mdx)
+**Manage knowledge across teams.** The enterprise edition provides system administrators, tenants, members, folder permissions and tenant data isolation. One shared Docling document component runs on the server for all tenants. [Enterprise guide](docs-site/content/docs/enterprise-web.en.mdx)
 
-**Check answers against their sources.** Configure an answer model to ask questions about indexed material. Citations lead back to the original document and relevant passage; table-row references help when checking supported table content. Important conclusions still need human review. [Q&A guide](docs-site/content/docs/chat.en.mdx)
+**Index different kinds of files.** Bring together text, Markdown, code, PDF, Office files, spreadsheets, EPUB and CHM. Indexing requires neither an LLM nor an embedding model, and file changes can be indexed incrementally. The enterprise edition indexes hidden Excel rows by default; this can be changed in settings. [Files and indexing](docs-site/content/docs/files.en.mdx)
 
-**Bring different kinds of knowledge together.** Index text, Markdown, code, PDF, Office documents, spreadsheets, EPUB and CHM. Connect sources such as Feishu, Notion, Yuque, GitHub and GitLab; supported connections can be synchronized on a schedule. Scanned or complex documents may require additional parsing or OCR configuration. [Connect sources](docs-site/content/docs/data-sources.en.mdx)
+**Move from search to checkable answers.** Quick search needs no model key. Configure Jev for SAG2 deep search; configure an answer model for questions with citations back to source documents. Jev is optional. [Search](docs-site/content/docs/search.en.mdx) · [Q&A](docs-site/content/docs/chat.en.mdx)
 
-**Give agents access to the same knowledge.** Desktop, CLI and browser clients can share a host service and index. Applications and agents can use HTTP API or MCP; API keys can be restricted to selected folders. CLI Skills support Claude Code, Codex and OpenCode. [Agent integration](docs-site/content/docs/agents.en.mdx) · [MCP guide](docs-site/content/docs/mcp-guide.en.mdx)
+**Let people and agents use the same knowledge.** Use the desktop, web or CLI; applications and agents can access authorized material through the API or MCP. Enterprise API/MCP access is limited by member and folder permissions. [Agent integration](docs-site/content/docs/agents.en.mdx) · [MCP guide](docs-site/content/docs/mcp-guide.en.mdx)
+
+**Connect online sources as needed.** The personal edition can configure sources such as Feishu, Notion, Yuque, GitHub and GitLab. Enterprise online sources are still being integrated individually; Feishu and Lark are not yet available, and internal API access is disabled by default under system administrator control. [Data sources](docs-site/content/docs/data-sources.en.mdx) · [Enterprise data sources](docs-site/content/docs/enterprise-web.en.mdx)
 
 ## Get started
 
-### Web and mobile
+### Enterprise: deploy on a Linux server
 
-Once the host runs the Web service, use a browser on a computer, tablet or phone; no mobile app installation is needed. With the desktop app installed, enable **Settings → Remote services → Web service**. On a headless server, [install the CLI](docs-site/content/docs/development.en.mdx) and run:
-
-```sh
-super-sag api web access-code on
-super-sag api web start --host 0.0.0.0 --port 24681
-super-sag api status
-super-sag api web code
-```
-
-On another device, open the **LAN address** reported by `api status` and enter the access code when prompted. The phone and host must be able to reach each other. `127.0.0.1` refers to the device you are using, and `0.0.0.0` is a bind address; neither is the server address to enter on a phone. See the [web service guide](docs-site/content/docs/remote-access.en.mdx) for LAN access and autostart.
-
-Create a folder in the web app, upload documents and wait for indexing. To add an existing host folder instead, use `super-sag add /path/to/folder`. The host service owns the knowledge base and must keep running; a desktop window is optional.
-
-<details>
-<summary>Run the Web development service from source</summary>
-
-Install Node.js and Rust, then run in the repository root:
+1. Open the [Enterprise 0.1.0 release](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.0). Download the Linux x86_64 archive, `bundle-info.json`, `SHA256SUMS` and `README.txt` into the same empty directory.
+2. This release has **one archive file**: `.tar.gz.part-0000` is the complete package. The GitHub Source code assets are source snapshots. Follow the release README to verify and extract the archive.
+3. Ensure OpenSSL is installed, the data directory is writable by the service account, and the example IP is replaced with the server's LAN IPv4 address:
 
 ```sh
-npm ci
-./app.sh
+export SAG_ENTERPRISE_DATA_DIR=/srv/super-sag-enterprise
+export SAG_ENTERPRISE_LAN_IP=192.168.1.20
+./app.sh init --login admin --tenant Workspace
+./app.sh start
 ./app.sh status
-./app.sh code
+./app.sh certificate
 ```
 
-The development service listens on `0.0.0.0:8167` by default. Open the actual address shown by `status`, not `0.0.0.0`. Its data directory is separate from desktop data by default. [Development service details](docs-site/content/docs/remote-access.en.mdx)
+Set the first system administrator's password during initialization. Open the HTTPS address shown by `status`; a computer or phone must be able to reach the server and trust the local CA shown by `certificate`. The server installs the bundled shared Docling component on first start.
 
-</details>
+[Enterprise deployment, administration and backup](docs-site/content/docs/enterprise-web.en.mdx) · [Known limitations in this release](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.0)
 
-### Desktop
+### Personal: desktop and web
 
-1. Open [Releases](https://github.com/CalmBuilder/Super-SAG/releases) and choose an available installer. Windows x64 packages are unsigned; macOS Apple Silicon and Intel test packages are ad-hoc signed and not notarized. See the [installation guide](docs-site/content/docs/installation.en.mdx) for the current distribution details.
-2. Open Super-SAG, add a folder and wait for its index. Use **Search** to find and open a source passage.
-3. For deep search, configure a Jev decision service. For Q&A, configure an answer model as well, then ask a question and check the citations.
+1. Choose an installer from the [Personal 0.1.4 release](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.4). Windows x64 installers are unsigned; macOS Apple Silicon and Intel packages are test builds without notarization. Read the [installation guide](docs-site/content/docs/installation.en.mdx) first.
+2. Open the app, add a folder and wait for indexing. Quick search needs no model key; configure an answer model in settings for Q&A.
+3. To use the personal web app from a computer or phone, enable **Settings → Remote services → Web service**, then open the host's actual address and enter its access code. The device and host must be able to reach each other.
 
-[Detailed quick start](docs-site/content/docs/quick-start.en.mdx) · [Model setup](docs-site/content/docs/models.en.mdx)
+On a host without a desktop, build the CLI from source and follow the personal web guide to start it. The personal web app uses a shared access code and its built-in HTTP is not encrypted. Use a trusted network or a controlled HTTPS reverse proxy for access from other devices. [Personal web guide](docs-site/content/docs/remote-access.en.mdx) · [Model setup](docs-site/content/docs/models.en.mdx)
 
-### Where are web files stored?
+## Data and permissions
 
-Folders created and files uploaded through the web are saved on the **server host** under `<application data directory>/web-library/`. For example, a file uploaded to a new `Project notes` folder lives at `<application data directory>/web-library/Project notes/guide.pdf`. Find the data directory under **Settings → Data and privacy**. The default `./app.sh` development service uses `.local/super-sag-web/` inside the repository.
-
-Browser uploads only write to folders created through the web. Existing files are not overwritten on name conflicts, and host folders added with `super-sag add` stay in their original locations. [Web file management](docs-site/content/docs/remote-access.en.mdx)
-
-## Deployment and data boundaries
-
-- **Current scope:** the current service is designed around one host and a shared knowledge base. Browser access codes are shared; scoped API keys apply to API/MCP, not browser users. Individual user accounts, roles, multi-tenancy and enterprise audit are not yet a complete delivered capability.
-- **Keep access controlled:** the built-in HTTP service does not provide TLS. Use it on a trusted network or behind a controlled HTTPS reverse proxy, enable the web access code and apply firewall restrictions. See [web service security](docs-site/content/docs/remote-access.en.mdx).
-- **Understand data flow:** added local files stay in their original locations. Online imports and browser uploads create local copies. Quick search is local; deep search, Q&A and optional cloud parsing send the required data to the services you configure. See [data and privacy](docs-site/content/docs/privacy.en.mdx).
+- **Enterprise:** projects and originals uploaded through the web live on the server under `<enterprise-data-directory>/tenants/<tenant-id>/web-library/`; tenant data and indexes are separate. The selected tenant and folder permissions determine what a member can access.
+- **Personal:** folders and originals created through the personal web app live under `<application-data-directory>/web-library/` on the host; existing folders added to the knowledge base remain in place. The web access code is shared, and API key folder scopes do not provide per-user web permissions.
+- **Models and privacy:** quick search needs no network model. Deep search, Q&A and optional cloud parsing send the required data to the services you configure. Check important conclusions, especially counts, against the source. [Data and privacy](docs-site/content/docs/privacy.en.mdx)
 
 ## Documentation and development
 
-[Installation](docs-site/content/docs/installation.en.mdx) · [Search](docs-site/content/docs/search.en.mdx) · [CLI](docs-site/content/docs/cli.en.mdx) · [API](docs-site/content/docs/api-guide.en.mdx) · [Architecture](docs-site/content/docs/architecture.en.mdx) · [Development](docs-site/content/docs/development.en.mdx)
+[Quick start](docs-site/content/docs/quick-start.en.mdx) · [Enterprise](docs-site/content/docs/enterprise-web.en.mdx) · [CLI](docs-site/content/docs/cli.en.mdx) · [API](docs-site/content/docs/api-guide.en.mdx) · [Architecture](docs-site/content/docs/architecture.en.mdx) · [Development](docs-site/content/docs/development.en.mdx)
 
 With Node.js and Rust installed, run `npm ci` and `npm run check` for development. A standalone npm package and an independent signed update channel have not been published. See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
 

@@ -1,19 +1,20 @@
 ---
 title: "Super-SAG"
-description: "面向企业知识管理与 Agent 的本地优先知识库。"
+description: "面向企业与个人的 AI 知识库，支持多租户、文档检索和引用问答。"
 ---
 
 
-Super-SAG 以打造企业级知识库为目标。添加文件夹，让文档、笔记与代码随时可查；搜索相关原文，围绕资料提问，并让 Agent 使用同一份知识库。
+Super-SAG 为团队和个人提供同一工作台：企业版在 Linux 服务器上管理租户、成员和目录权限；个人版通过桌面或网页使用。两者都可以索引资料、搜索原文、引用问答并连接 Agent。
 
 <Cards>
 <Card title="快速开始" href="/zh/docs/quick-start" description="从添加第一个文件夹，到完成一次搜索。" />
 <Card title="给 Agent 安装" href="/zh/docs/agents" description="一句安装指令，接入 Claude Code、Codex 和 OpenCode。" />
-<Card title="下载桌面端" href="/zh/docs/installation" description="获取 macOS 或 Windows 安装包。" />
+<Card title="下载个人桌面端" href="/zh/docs/installation" description="获取 macOS 或 Windows 安装包。" />
+<Card title="部署企业版" href="/zh/docs/enterprise-web" description="在 Linux 服务器启动多租户网页。" />
 <Card title="CLI 命令" href="/zh/docs/cli" description="安装、管理项目与使用语义搜索。" />
 </Cards>
 
-## 从本地资料开始
+## 个人版：从本地资料开始
 
 ![Super-SAG 文件管理界面](/images/product-folders-cn.png)
 
@@ -34,7 +35,7 @@ Super-SAG 直接读取你添加的文件夹，原始文件保留在原处。桌�
 
 检索结果保留来源位置。问答中的引用可以打开完整文档，定位并高亮相应段落。
 
-<Callout title="关于数据">原文件保留在本地。深入检索和问答会把所需问题、文档片段或上下文发送给你配置的服务；本地快速搜索无需网络模型。</Callout>
+<Callout title="关于数据">个人版添加的本地原文件保留在原处；企业网页上传的文件保存在服务器并按租户管理。深入检索和问答会把所需内容发送给你配置的服务；快速搜索无需网络模型。</Callout>
 
 ## 项目与反馈
 
