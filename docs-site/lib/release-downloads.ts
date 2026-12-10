@@ -3,7 +3,7 @@ export const latestReleaseApi = 'https://api.github.com/repos/CalmBuilder/Super-
 type Installer = {url: string; size: string; unnotarized?: boolean};
 export type DesktopDownloads = {
   version: string;
-  macos: Installer;
+  macos?: Installer;
   macosIntel?: Installer;
   windows: Installer;
 };
@@ -34,5 +34,7 @@ export function parseDesktopDownloads(value: unknown): DesktopDownloads {
   }
   const macosIntel = assets.some(asset => [`Super-SAG-${version}-macOS-x86_64.dmg`, `Super-SAG-${version}-macOS-x86_64-unsigned-test.dmg`].includes(String(asset.name)))
     ? installer('macOS-x86_64.dmg', 'macOS-x86_64-unsigned-test.dmg') : undefined;
-  return {version, ...(macosIntel ? {macosIntel} : {}), macos: installer('macOS-arm64.dmg', 'macOS-arm64-unsigned-test.dmg'), windows: installer('Windows-x64-setup.exe')};
+  const macos = assets.some(asset => [`Super-SAG-${version}-macOS-arm64.dmg`, `Super-SAG-${version}-macOS-arm64-unsigned-test.dmg`].includes(String(asset.name)))
+    ? installer('macOS-arm64.dmg', 'macOS-arm64-unsigned-test.dmg') : undefined;
+  return {version, ...(macos ? {macos} : {}), ...(macosIntel ? {macosIntel} : {}), windows: installer('Windows-x64-setup.exe')};
 }

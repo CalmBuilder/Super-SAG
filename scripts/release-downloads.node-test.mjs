@@ -20,12 +20,20 @@ test('rejects drafts, prereleases, unpublished and malformed data', () => {
     assert.throws(() => parseDesktopDownloads(value));
   }
 });
-test('requires both complete installers and rejects duplicate or unsafe assets', () => {
+test('requires the Windows installer and rejects duplicate or unsafe assets', () => {
   const missing = fixture(); missing.assets.pop(); assert.throws(() => parseDesktopDownloads(missing));
   const duplicate = fixture(); duplicate.assets.push(duplicate.assets[0]); assert.throws(() => parseDesktopDownloads(duplicate));
   for (const change of [{size:0}, {size:-1}, {size:1.5}, {state:'new'}, {browser_download_url:'https://example.com/file'}]) {
     const release = fixture(); Object.assign(release.assets[0], change); assert.throws(() => parseDesktopDownloads(release));
   }
+});
+
+test('shows a published Windows-only release without inventing macOS downloads', () => {
+ const release = fixture(); release.assets = release.assets.filter(asset => asset.name.endsWith('Windows-x64-setup.exe'));
+ const result = parseDesktopDownloads(release);
+ assert.equal(result.macos, undefined);
+ assert.equal(result.macosIntel, undefined);
+ assert.equal(result.windows.url, release.assets[0].browser_download_url);
 });
 
 test('shows Intel downloads only when the published release actually includes the installer', () => {

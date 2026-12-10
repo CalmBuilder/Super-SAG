@@ -89,11 +89,11 @@ export function ReleaseDownloads({language}: {language: keyof typeof copy}) {
     <table>
       <thead><tr><th>{labels.system}</th><th>{labels.architecture}</th><th>{labels.download}</th><th>{labels.size}</th></tr></thead>
       <tbody>
-        <tr><td>macOS</td><td>Apple Silicon</td><td><a href={downloads.macos.url}>{labels.dmg}</a></td><td>{downloads.macos.size}</td></tr>
+        {downloads.macos ? <tr><td>macOS</td><td>Apple Silicon</td><td><a href={downloads.macos.url}>{labels.dmg}</a></td><td>{downloads.macos.size}</td></tr> : null}
         {downloads.macosIntel && <tr><td>macOS</td><td>Intel (x86_64)</td><td><a href={downloads.macosIntel.url}>{labels.dmg}</a></td><td>{downloads.macosIntel.size}</td></tr>}
         <tr><td>Windows</td><td>x64</td><td><a href={downloads.windows.url}>{labels.installer}</a></td><td>{downloads.windows.size}</td></tr>
       </tbody>
     </table>
-    {downloads.macos.unnotarized || downloads.macosIntel?.unnotarized ? <p>{labels.unnotarized}</p> : null}
+    {downloads.macos?.unnotarized || downloads.macosIntel?.unnotarized ? <p>{labels.unnotarized}</p> : null}
   </>;
 }
