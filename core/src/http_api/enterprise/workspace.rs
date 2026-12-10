@@ -120,6 +120,7 @@ pub(super) fn candidate(access: &SearchAccess, source: &Candidate) -> Result<Can
     if source.path.starts_with("sag-help/") {
         let mut public = source.clone();
         public.source_path = None;
+        public.figures.clear();
         return Ok(public);
     }
     let original = source.source_path.as_deref().unwrap_or(&source.path);
@@ -132,6 +133,12 @@ pub(super) fn candidate(access: &SearchAccess, source: &Candidate) -> Result<Can
     public.path = file.id.clone();
     public.source_path = converted.then(|| file.id.clone());
     public.title = file.name.clone();
+    public.figures.retain_mut(|figure| {
+        let Some(path) = access.figure_path(&file.id, file.revision, &figure.id) else { return false };
+        if Path::new(&figure.path).canonicalize().ok().as_ref() != Some(&path) { return false; }
+        figure.path = format!("figure:{}/{}/{}", file.id, file.revision, figure.id);
+        true
+    });
     Ok(public)
 }
 
@@ -614,4 +621,49 @@ pub(super) fn index_history(http: &Http, caller: &Scope, id: Option<i64>) -> Res
         return Err(control::missing());
     }
     Ok(json!(records))
+}
+
+#[cfg(test)]
+mod figure_access_tests {
+    use super::*;
+    use crate::enterprise::library::ManagedFile;
+    use std::{collections::HashMap, fs};
+
+    #[test]
+    fn projected_figures_hide_paths_and_require_the_current_visible_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let original = root.join("report.pdf");
+        fs::write(&original, b"synthetic source").unwrap();
+        let output = root.join("report.pdf.md");
+        let collector = crate::figures::FigureCollector::new(&output).unwrap();
+        let id = collector.add_bytes(&crate::figures::test_png(300, 200, 1), "png", "chart", Some(2)).unwrap().unwrap();
+        fs::write(&output, collector.finalize(&format!("evidence <!--sag-figure:{id}-->\n")).unwrap()).unwrap();
+        crate::figures::publish(&output).unwrap();
+        let figures = crate::figures::manifest_figures(&output, &[(1,1)]).unwrap();
+        let source_path = original.to_string_lossy().into_owned();
+        let output_path = output.to_string_lossy().into_owned();
+        let file = ManagedFile { id:"file-1".into(), folder_id:"folder-1".into(), name:"report.pdf".into(),
+            path:original.clone(), sha256:crate::store::hash(b"synthetic source"), revision:7 };
+        let mut access = SearchAccess { names:HashMap::new(), files:[(source_path.clone(),file)].into(),
+            folders:HashMap::new(), indexed:vec![output_path.clone()],
+            documents:[(output_path.clone(),source_path.clone())].into(), document_hashes:[("file-1".into(),"index-hash".into())].into() };
+        let foreign = root.join("other-tenant.png");
+        fs::write(&foreign, crate::figures::test_png(300,200,2)).unwrap();
+        let mut candidate = Candidate { id:1, document_id:1, path:output_path, source_path:Some(source_path.clone()),
+            title:"report.pdf.md".into(), heading:String::new(), content:"evidence".into(), start_line:1, end_line:1,
+            source_ranges:vec![(1,1)], source_spans:vec![], figures, bm25:0., score:1., previous_score:None,
+            table_row:false, order:0, hash:"index-hash".into() };
+        candidate.figures.push(sag_protocol::types::FigureRef { id:crate::store::hash(foreign.to_string_lossy().as_bytes())[..16].into(),
+            path:foreign.to_string_lossy().into_owned(), caption:"foreign".into(), page:None });
+        let projected = super::candidate(&access, &candidate).unwrap();
+        assert_eq!(projected.figures.len(), 1);
+        assert_eq!(projected.figures[0].path, format!("figure:file-1/7/{id}"));
+        assert!(!serde_json::to_string(&projected).unwrap().contains(root.to_str().unwrap()));
+        assert!(access.figure_path("file-1", 7, &id).is_some());
+        assert!(access.figure_path("file-1", 8, &id).is_none());
+        assert!(access.figure_path("other-tenant", 7, &id).is_none());
+        access.files.remove(&source_path);
+        assert!(access.figure_path("file-1", 7, &id).is_none());
+    }
 }

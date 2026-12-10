@@ -37,7 +37,7 @@ class WindowsResourcePathTests(unittest.TestCase):
                 source = root / ("input.pdf" if kind == "pdf" else "input.png")
                 destination = root / "output.md"
                 request = {"id": 1, "source": "\\\\?\\" + str(source), "output": "\\\\?\\" + str(destination)}
-                def convert(actual_source, output):
+                def convert(actual_source, output, figures_dir=None):
                     self.assertEqual(actual_source, source)
                     output.write_text("document text", encoding="utf-8")
                     return 0
@@ -93,7 +93,7 @@ class WindowsResourcePathTests(unittest.TestCase):
                 "        assert json.load(config) == {'test': True}\n"
                 "    return object()\n"
                 "runner.build_document_converter = build\n"
-                "runner.convert_document = lambda *args: 0\n"
+                "runner.convert_document = lambda *args, **kwargs: 0\n"
                 "sys.argv = ['runner', 'probe.pdf', '--output-file', 'probe.md', '--artifacts-path', sys.argv[2], '--probe']\n"
                 "raise SystemExit(runner.main())\n"
             )
@@ -145,7 +145,7 @@ class PdfSessionTests(unittest.TestCase):
             requests = [{"id": i, "source": str(root / f"part-{i}.pdf"), "output": str(root / f"part-{i}.md")} for i in (1, 2)]
             converter = object()
             seen = []
-            def convert(actual, source, output, runtime, probe=False):
+            def convert(actual, source, output, runtime, probe=False, figures_dir=None):
                 self.assertIs(actual, converter)
                 self.assertEqual(runtime, {"docling_threads": 2, "do_ocr": True, "do_table_structure": True})
                 seen.append(source.name)
@@ -158,13 +158,86 @@ class PdfSessionTests(unittest.TestCase):
             self.assertEqual([json.loads(line)["status"] for line in output.getvalue().splitlines()], ["ready", "ok", "ok"])
             self.assertEqual((root / "part-2.md").read_text(), "part-2.pdf")
 
+    def test_one_shot_forwards_figure_directory_as_a_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            figures = root / "figures"
+            argv = ["runner", str(root / "input.docx"), "--output-file", str(root / "output.md"),
+                    "--artifacts-path", str(root / "models"), "--figures-dir", str(figures)]
+            with patch("sys.argv", argv), patch.dict(os.environ, {"SAG_CONVERSION_SETTINGS": "{}"}), \
+                    patch.object(runner, "build_document_converter", return_value=object()), \
+                    patch.object(runner, "convert_document", return_value=0) as convert:
+                self.assertEqual(runner.main(), 0)
+            self.assertEqual(convert.call_args.kwargs["figures_dir"], figures)
+            self.assertIsInstance(convert.call_args.kwargs["figures_dir"], Path)
+
+    def test_pdf_worker_forwards_normalized_figure_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            figures = root / "图片 figures"
+            request = {"id": 1, "source": "\\\\?\\" + str(root / "part.pdf"),
+                       "output": "\\\\?\\" + str(root / "part.md"),
+                       "figures_dir": "\\\\?\\" + str(figures)}
+            seen = []
+            def convert(source, output, figure_directory):
+                seen.append(figure_directory)
+                output.write_text("document text", encoding="utf-8")
+                return 0
+            with patch("sys.platform", "win32"), patch("sys.stdin", io.StringIO(json.dumps(request) + "\n")), \
+                    contextlib.redirect_stdout(io.StringIO()) as response:
+                self.assertEqual(runner.run_pdf_worker(convert), 0)
+            self.assertEqual(seen, [figures])
+            self.assertEqual(json.loads(response.getvalue().splitlines()[-1])["status"], "ok")
+
+    def test_picture_export_writes_markdown_and_catalog(self):
+        import types
+        docling_core = types.ModuleType("docling_core")
+        types_module = types.ModuleType("docling_core.types")
+        doc_module = types.ModuleType("docling_core.types.doc")
+        doc_module.ImageRefMode = types.SimpleNamespace(REFERENCED="references", PLACEHOLDER="placeholder")
+        class Document:
+            pictures = []
+            def export_to_markdown(self, *, image_mode, image_dir, image_uri_prefix):
+                self.assertions = (image_mode, image_dir, image_uri_prefix)
+                (image_dir / "image_0_demo.png").write_bytes(b"synthetic image")
+                return "![Chart](sagfig/image_0_demo.png)"
+            def save_as_markdown(self, *args, **kwargs):
+                raise AssertionError("picture export unexpectedly fell back")
+        with tempfile.TemporaryDirectory() as directory, patch.dict(sys.modules, {
+                "docling_core": docling_core, "docling_core.types": types_module,
+                "docling_core.types.doc": doc_module}):
+            root = Path(directory)
+            document = Document()
+            runner.save_markdown(document, root / "output.md", root / "figures")
+            self.assertEqual(document.assertions, ("references", root / "figures", "sagfig/"))
+            self.assertIn("sagfig/image_0_demo.png", (root / "output.md").read_text())
+            self.assertEqual(json.loads((root / "figures/figures.json").read_text())["figures"], [])
+            self.assertTrue((root / "figures/image_0_demo.png").is_file())
+
+    @unittest.skipUnless(importlib.util.find_spec("docling_core"), "Docling Core is optional")
+    def test_picture_export_with_real_docling_core(self):
+        from PIL import Image
+        from docling_core.types.doc import DoclingDocument, ImageRef
+        document = DoclingDocument(name="synthetic report")
+        document.add_picture(image=ImageRef.from_pil(image=Image.new("RGB", (300, 200), (30, 90, 150)), dpi=72))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner.save_markdown(document, root / "output.md", root / "figures")
+            markdown = (root / "output.md").read_text(encoding="utf-8")
+            catalog = json.loads((root / "figures/figures.json").read_text(encoding="utf-8"))
+            images = list((root / "figures").glob("image_*.png"))
+            self.assertEqual(len(images), 1)
+            self.assertEqual(len(catalog["figures"]), 1)
+            self.assertIn(catalog["figures"][0]["hash"], images[0].name)
+            self.assertIn("sagfig/" + images[0].name, markdown)
+
     def test_failed_request_preserves_output_and_retires_worker(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             destination = root / "old.md"
             destination.write_text("previous complete output")
             requests = [{"id": i, "source": str(root / "part.pdf"), "output": str(destination)} for i in (1, 2)]
-            def convert(source, output):
+            def convert(source, output, figures_dir=None):
                 output.write_text("partial")
                 return 76
             with patch("sys.stdin", io.StringIO("".join(json.dumps(r) + "\n" for r in requests))), contextlib.redirect_stdout(io.StringIO()) as response:
@@ -180,7 +253,7 @@ class PdfSessionTests(unittest.TestCase):
             root = Path(directory)
             request = {"id": 1, "source": str(root / "part.pdf"), "output": str(root / "part.md")}
             with patch("sys.stdin", io.StringIO(json.dumps(request) + "\n")), contextlib.redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(runner.run_pdf_worker(lambda source, target: 0), 1)
+                self.assertEqual(runner.run_pdf_worker(lambda source, target, figures_dir: 0), 1)
             self.assertEqual(json.loads(output.getvalue().splitlines()[-1])["status"], "error")
             self.assertFalse((root / "part.md").exists())
 

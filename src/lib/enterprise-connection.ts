@@ -985,7 +985,13 @@ export async function enterpriseOperation<T>(command: string, args: Record<strin
       break
     }
     case 'load_image': {
-      if (key.startsWith('attachment:')) {
+      if (key.startsWith('figure:')) {
+        const parts = key.slice('figure:'.length).split('/')
+        if (parts.length !== 3 || parts.some(part => !part)) throw new Error('图片不可用')
+        const [file_id, revision, image_id] = parts
+        const figure = await scoped<{data_url:string}>(scope, endpoint('figure', {file_id, revision, image_id}))
+        value = figure.data_url
+      } else if (key.startsWith('attachment:')) {
         const segments = key.slice('attachment:'.length).split('/'), image_id = segments.pop()!
         const photo = await scoped<{data_url:string}>(scope, endpoint('attachment', {
           image_id, ...(segments[0] ? {conversation_id:segments[0]} : {}),

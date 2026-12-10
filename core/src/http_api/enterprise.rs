@@ -1126,6 +1126,19 @@ async fn answer(
     if let Some(context) = &mut message.context {
         context.elapsed_ms = Some(started.elapsed().as_millis() as u64);
     }
+    // Model tool responses never receive server image paths. Re-attach figures
+    // afterwards using the authorized indexed document for each source.
+    for candidate in &mut message.evidence {
+        let original = candidate.source_path.as_deref().unwrap_or(&candidate.path);
+        if let Some((document, _)) = access.documents.iter().find(|(_, source)| source.as_str() == original) {
+            let mut indexed = candidate.clone();
+            indexed.path = document.clone();
+            service.store.attach_figures(&mut indexed);
+            candidate.figures = indexed.figures;
+        } else {
+            candidate.figures.clear();
+        }
+    }
     let mut dependencies: Vec<_> = chat.sources.iter().flatten().cloned().collect();
     dependencies.extend(tools.sources()?);
     for candidate in &message.evidence {
@@ -1557,6 +1570,29 @@ async fn library_route(
                 crate::chat_image::discard(&directory, &unused)
             })?;
             Value::Null
+        }
+        (Method::GET, "/enterprise/figure") => {
+            let file_id = query(&request, "file_id")?;
+            let image_id = query(&request, "image_id")?;
+            let revision: i64 = query(&request, "revision")?.parse().map_err(|_| control::invalid())?;
+            let (service, access) = http.library.search_access(&http.control, &caller)?;
+            let file = access.files.values().find(|file| file.id == file_id && file.revision == revision)
+                .ok_or_else(control::missing)?;
+            let source = SourceRevision { file_id: file.id.clone(), revision: file.revision,
+                sha256: file.sha256.clone(), indexed_sha256: access.document_hashes.get(&file.id).ok_or_else(control::missing)?.clone() };
+            if !access.has_source(&source) { return Err(control::missing()); }
+            let path = access.figure_path(&file_id, revision, &image_id).ok_or_else(control::missing)?;
+            let worker = service.clone();
+            let to_read = path.clone();
+            let cancel = disconnected.clone();
+            let data = tokio::task::spawn_blocking(move || crate::service::load_image(to_read.to_string_lossy().into_owned(), &worker, &cancel))
+                .await?.map_err(|_| control::missing())?;
+            let (_, latest) = http.library.search_access(&http.control, &caller)?;
+            if !latest.has_source(&source) || latest.figure_path(&file_id, revision, &image_id).as_ref() != Some(&path) {
+                return Err(control::missing());
+            }
+            http.control.read_scoped(&caller, |_, _| Ok(()))?;
+            json!({"data_url":data})
         }
         (Method::GET, "/enterprise/attachment") => {
             let id = query(&request, "image_id")?;

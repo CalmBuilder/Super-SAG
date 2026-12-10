@@ -281,6 +281,30 @@ impl StoredChat {
 }
 
 impl SearchAccess {
+    /// Resolve a figure using only currently visible managed resources. No client path is trusted.
+    pub(crate) fn figure_path(&self, source_id: &str, revision: i64, id: &str) -> Option<PathBuf> {
+        if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) { return None; }
+        let source = self.files.values().find(|file| file.id == source_id && file.revision == revision)?;
+        let original = store::path_text(&source.path).ok()?;
+        if !self.document_hashes.contains_key(source_id) { return None; }
+        for (document, owner) in &self.documents {
+            if owner == &original {
+                if let Some(figure) = crate::figures::manifest_figure(Path::new(document), id).ok().flatten() {
+                    return Some(PathBuf::from(figure.path));
+                }
+            }
+        }
+        // Linked Markdown images must themselves be visible managed files.
+        self.files.iter().find_map(|(path, file)| {
+            if crate::figures::asset_extension(&file.path).is_none()
+                || &store::hash(path.as_bytes())[..16] != id
+                || checksum(&file.path).ok().as_deref() != Some(file.sha256.as_str()) {
+                return None;
+            }
+            file.path.canonicalize().ok()
+        })
+    }
+
     pub(crate) fn restrict(&mut self, resources: &[String]) -> Result<()> {
         if resources.is_empty() {
             return Ok(());

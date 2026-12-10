@@ -208,7 +208,7 @@ impl McpSession {
                 result = tokio::time::timeout(Duration::from_secs(self.timeout), scoped.call(&tool.name, arguments)) => result.context("MCP 工具调用超时")?,
             };
             let output = match result {
-                Ok(value) => CallToolResult::structured(serde_json::to_value(value)?),
+                Ok(value) => CallToolResult::structured(crate::sag_mcp::tool_result(value)),
                 Err(error) => {
                     let message = if error.is::<crate::models::DecisionRequestError>() {
                         "检索评分服务不可用。可继续尝试 list、read 或 grep。"
