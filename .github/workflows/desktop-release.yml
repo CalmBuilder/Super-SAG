@@ -7,7 +7,7 @@ on:
         type: choice
         required: true
         default: all
-        options: [all, windows, macos, diagnose, availability]
+        options: [all, windows, macos, diagnose, availability, publish]
       product:
         description: Product to validate
         type: choice
@@ -147,3 +147,29 @@ jobs:
     steps:
       - name: Report runner architecture
         run: uname -sm
+
+  publish:
+    if: inputs.platform == 'publish'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-upgrade-macos-arm64-personal-bd79de0976d2f3f7bd2dbeba015b5833601b9940
+          run-id: 48696383342
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify tested image and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PYCODE'
+          import pathlib,json,hashlib
+          r=pathlib.Path('candidate'); e=next(r.rglob('result.json')); d=next(r.rglob('*.dmg')); v=json.loads(e.read_text())
+          assert v['source_commit']=='bd79de0976d2f3f7bd2dbeba015b5833601b9940' and v['data_preserved'] and v['native_window_visible_before'] and v['native_window_visible_after']
+          assert hashlib.sha256(d.read_bytes()).hexdigest()==v['candidate_dmg_sha256']
+          print('verified',d,v['candidate_dmg_sha256'])
+          PYCODE
+          gh release upload v0.1.5 "$(find candidate -name '*.dmg' -type f -print -quit)" --repo CalmBuilder/Super-SAG
