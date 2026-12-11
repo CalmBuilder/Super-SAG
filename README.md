@@ -15,7 +15,7 @@
 
 **个人版 · 自主使用**<br />
 整理个人资料，使用桌面应用或个人网页；桌面应用无需登录企业服务。<br />
-[下载个人版 0.1.5 · Windows / macOS Intel](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.5) · [下载 macOS Apple Silicon 0.1.4](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.4)（0.1.5 Apple Silicon 安装包准备中）
+[下载个人版 0.1.5 · Windows / macOS](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.5)
 
 企业版和个人版采用同一工作台与底层能力，分别部署和使用。仓库默认 `main` 分支是个人版源码；企业版源码位于 `feature/enterprise-tenants` 分支，正式版使用独立的 `enterprise-v*` 标签。
 
@@ -57,7 +57,7 @@ export SAG_ENTERPRISE_LAN_IP=192.168.1.20
 
 ### 个人版：桌面与网页
 
-1. 从[个人版 0.1.5 发布页](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.5)下载 Windows 或 macOS Intel 安装包。macOS Apple Silicon 0.1.5 安装包准备中，可先使用 [0.1.4 发布页](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.4)的 Apple Silicon 包。Windows x64 安装包未签名；macOS Apple Silicon / Intel 包为未公证的测试包，使用前请查看[安装说明](docs-site/content/docs/installation.mdx)。
+1. 从[个人版 0.1.5 发布页](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.5)下载 Windows 或 macOS 安装包。Windows x64 安装包未签名；macOS Apple Silicon / Intel 包为未公证的测试包，使用前请查看[安装说明](docs-site/content/docs/installation.mdx)。
 2. 打开应用，添加文件夹并等待索引；快速搜索无需模型密钥。需要问答时，在设置中配置回答模型。
 3. 需要从电脑或手机访问个人网页时，在 **设置 → 远程服务** 开启网页服务，并在浏览器输入主机实际地址与访问码。手机和主机需要网络互通。
 

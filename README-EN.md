@@ -15,7 +15,7 @@ Share knowledge from a Linux server in a browser, with tenants, members and fold
 
 **Personal · Independent use**<br />
 Organize files in the desktop or personal web app; desktop use does not require an enterprise login.<br />
-[Download Personal 0.1.5 · Windows / macOS Intel](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.5) · [Download macOS Apple Silicon 0.1.4](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.4) (Apple Silicon 0.1.5 is in preparation)
+[Download Personal 0.1.5 · Windows / macOS](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.5)
 
 Both editions use the same workspace and underlying capabilities, with separate deployments. The repository's default `main` branch contains the personal source; enterprise source lives on `feature/enterprise-tenants`, with independent `enterprise-v*` release tags.
 
@@ -57,7 +57,7 @@ Set the first system administrator's password during initialization. Open the HT
 
 ### Personal: desktop and web
 
-1. Download the Windows or macOS Intel installer from the [Personal 0.1.5 release](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.5). macOS Apple Silicon 0.1.5 is in preparation; the [0.1.4 release](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.4) provides the previous Apple Silicon build. Windows x64 installers are unsigned; macOS Apple Silicon and Intel packages are test builds without notarization. Read the [installation guide](docs-site/content/docs/installation.en.mdx) first.
+1. Download the Windows or macOS installer from the [Personal 0.1.5 release](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.5). Windows x64 installers are unsigned; macOS Apple Silicon and Intel packages are test builds without notarization. Read the [installation guide](docs-site/content/docs/installation.en.mdx) first.
 2. Open the app, add a folder and wait for indexing. Quick search needs no model key; configure an answer model in settings for Q&A.
 3. To use the personal web app from a computer or phone, enable **Settings → Remote services → Web service**, then open the host's actual address and enter its access code. The device and host must be able to reach each other.
 
