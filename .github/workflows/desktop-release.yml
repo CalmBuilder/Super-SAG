@@ -1,149 +1,108 @@
-name: Native upgrade acceptance
+name: Super-SAG Enterprise 0.1.2 release
 on:
   workflow_dispatch:
-    inputs:
-      platform:
-        description: Platform acceptance group
-        type: choice
-        required: true
-        default: all
-        options: [all, windows, macos, diagnose, availability]
-      product:
-        description: Product to validate
-        type: choice
-        required: true
-        default: all
-        options: [all, personal, enterprise]
-      arch:
-        description: macOS architecture to validate
-        type: choice
-        required: true
-        default: all
-        options: [all, arm64, x86_64]
 permissions:
   contents: read
-  actions: read
+concurrency:
+  group: enterprise-release-0.1.2
+  cancel-in-progress: false
+env:
+  SOURCE: 917b8e6143e6a1f429de3da8928dedd6f4677e3f
+  TAG: enterprise-v0.1.2
+  ASSET: super-sag-enterprise-v0.1.2-linux-x86_64
 jobs:
-  windows:
-    if: inputs.platform == 'all' || inputs.platform == 'windows'
-    name: Windows upgrade ${{ matrix.product }}
-    runs-on: windows-2025
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        product: ${{ fromJSON(inputs.product == 'all' && '["personal","enterprise"]' || format('["{0}"]', inputs.product)) }}
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          python-version: '3.13.9'
-      - name: Download exact candidate installer
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: desktop-windows-${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}-1
-          run-id: ${{ matrix.product == 'personal' && '48512745990' || '48512749591' }}
-          github-token: ${{ github.token }}
+          ref: ${{ env.SOURCE }}
           path: candidate
-      - name: Install previous release and upgrade isolated data
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./validation/windows-upgrade.ps1 -Candidate "$env:GITHUB_WORKSPACE/candidate" -SourceSha '${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}' -Product '${{ matrix.product }}'
-      - name: Upload native Windows evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: native-upgrade-windows-${{ matrix.product }}-${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}
-          path: evidence/windows-${{ matrix.product }}/
-          if-no-files-found: warn
-          retention-days: 14
-  macos:
-    if: inputs.platform == 'all' || inputs.platform == 'macos'
-    name: macOS ${{ matrix.arch }} upgrade ${{ matrix.product }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        product: ${{ fromJSON(inputs.product == 'all' && '["personal","enterprise"]' || format('["{0}"]', inputs.product)) }}
-        arch: ${{ fromJSON(inputs.arch == 'all' && '["arm64","x86_64"]' || format('["{0}"]', inputs.arch)) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
           persist-credentials: false
-      - name: Download exact candidate application
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          name: desktop-${{ matrix.arch == 'arm64' && 'macos' || 'macos-intel' }}-${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}-2
-          run-id: ${{ matrix.product == 'personal' && '48512745990' || '48512749591' }}
-          github-token: ${{ github.token }}
-          path: candidate
-      - name: Install previous release and upgrade isolated data
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./validation/macos-upgrade.sh "$GITHUB_WORKSPACE/candidate" '${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}' '${{ matrix.product }}' '${{ matrix.arch }}'
-      - name: Upload native macOS evidence and tested image
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: native-upgrade-macos-${{ matrix.arch }}-${{ matrix.product }}-${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}
-          path: |
-            evidence/macos-${{ matrix.arch }}-${{ matrix.product }}/
-            output/macos-${{ matrix.arch }}-${{ matrix.product }}/
-          if-no-files-found: warn
-          compression-level: 0
-          retention-days: 14
-
-  diagnose:
-    name: Diagnose Windows figure paths
-    if: inputs.platform == 'diagnose'
-    runs-on: windows-2025
-    timeout-minutes: 35
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
-      CARGO_PROFILE_TEST_DEBUG: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
+          node-version: '24.13.0'
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
           toolchain: '1.98.1'
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - name: Verify reusable component and fetch the offline test font
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          previous=super-sag-enterprise-v0.1.1-linux-x86_64
+          curl -fsSL --retry 4 "https://github.com/CalmBuilder/Super-SAG/releases/download/enterprise-v0.1.1/$previous.tar.gz.part-0000" -o previous.tar.gz
+          echo 'd4a7d6bc2f68beff583eaea3b1f0b542230ba459f5d0cdd810d678d6eedd9e5b  previous.tar.gz' | sha256sum -c -
+          tar -xzf previous.tar.gz --wildcards '*/enterprise-components/docling/*'
+          rm previous.tar.gz
+          sudo apt-get -qq update
+          sudo apt-get -qq install fonts-noto-cjk
+      - name: Build candidate and run release regressions
+        working-directory: candidate
+        env:
+          CARGO_BUILD_JOBS: '3'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          npm ci
+          npm exec -- vitest run tests/files-tab.test.ts
+          python3 scripts/build-enterprise-cli.py
+          bundle="$RUNNER_TEMP/$ASSET"
+          component="$RUNNER_TEMP/super-sag-enterprise-v0.1.1-linux-x86_64/enterprise-components/docling"
+          python3 scripts/package-enterprise.py --component "$component" --output "$bundle" --enterprise-version 0.1.2
+          SAG_TEST_BINARY="$bundle/src-tauri/bin/sag" node tests/enterprise-contracts-e2e.cjs
+          python3 tests/enterprise-backup-e2e.py --bundle "$bundle" --no-system-python
+          scan="$RUNNER_TEMP/training-scan.pdf"
+          PYTHONPATH="$component/site-packages" "$component/python/bin/python3.12" ../validation/enterprise-scan.py "$scan"
+          SAG_TEST_REPORT="$RUNNER_TEMP/packaged-ocr.json" python3 tests/enterprise-real-pdf-bundle-e2e.py --bundle "$bundle" --source "$scan" --expected-sha256 "$(sha256sum "$scan" | cut -d' ' -f1)" --question '本次培训是哪几天？'
+          python3 scripts/package-enterprise-release.py --bundle "$bundle" --output "$RUNNER_TEMP/release-assets"
+          cd "$RUNNER_TEMP/release-assets"
+          sha256sum -c "$ASSET.SHA256SUMS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            src-tauri/target/debug/.fingerprint/*
-            src-tauri/target/debug/build/*
-            src-tauri/target/debug/deps/*.rlib
-            src-tauri/target/debug/deps/*.rmeta
-            src-tauri/target/debug/deps/*.d
-            src-tauri/target/debug/deps/*.a
-            src-tauri/target/debug/deps/*.lib
-            src-tauri/target/debug/deps/*.dll
-            !src-tauri/target/debug/.fingerprint/sag-*
-            !src-tauri/target/debug/build/sag-*
-            !src-tauri/target/debug/deps/libsag_*
-            !src-tauri/target/debug/deps/sag_*
-          key: rust-v2-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-1.98.1-debug1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '**/.cargo/config.toml') }}
-          restore-keys: |
-            rust-v2-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-1.98.1-debug1-
-            rust-v2-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-1.98.1-debug-
-      - name: Reproduce image path failure with diagnostic assertions
-        run: cargo test --locked --manifest-path core/Cargo.toml --lib figures_beside_app_data_conversions_are_authorized_and_attached -- --nocapture
-
-  availability:
-    name: Check Apple Silicon runner
-    if: inputs.platform == 'availability'
-    runs-on: macos-26
-    timeout-minutes: 5
+          name: verified-enterprise-release-assets
+          path: ${{ runner.temp }}/release-assets
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packaged-enterprise-ocr
+          path: ${{ runner.temp }}/packaged-ocr.json
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
     steps:
-      - name: Report runner architecture
-        run: uname -sm
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: verified-enterprise-release-assets
+          path: release-assets
+      - name: Publish the verified enterprise candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum -c "$ASSET.SHA256SUMS")
+          test "$(jq -r '.source_checkout_commit' "release-assets/$ASSET.bundle-info.json")" = "$SOURCE"
+          test "$(jq -r '.enterprise_version' "release-assets/$ASSET.bundle-info.json")" = 0.1.2
+          test -z "$(git ls-remote --tags origin "refs/tags/$TAG")"
+          git cat-file -e "$SOURCE^{commit}"
+          git push origin "$SOURCE:refs/heads/feature/enterprise-tenants"
+          gh release create "$TAG" --target "$SOURCE" --draft --latest=false --title 'Super-SAG Enterprise v0.1.2' --notes-file validation/enterprise-release-0.1.2.md release-assets/*
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[]|[.digest,.name]|@tsv' > published-assets.tsv
+          for file in release-assets/*; do
+            checksum="$(sha256sum "$file" | cut -d' ' -f1)"
+            grep -Fxq "$(printf 'sha256:%s\t%s' "$checksum" "${file##*/}")" published-assets.tsv
+          done
+          gh release edit "$TAG" --draft=false --latest=false
