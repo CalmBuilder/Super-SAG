@@ -11,7 +11,7 @@ $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $root 'webview'
 $env:SAG_TEST_SOURCE_ROOT=$env:GITHUB_WORKSPACE
 [IO.File]::WriteAllText((Join-Path $data 'cli-initialized'),'1')
 $process=$null
-$old=Join-Path $root 'Super-SAG-0.1.4-Windows-x64-setup.exe'
+$old=Join-Path $root 'Super-SAG-0.1.5-Windows-x64-setup.exe'
 $new=Join-Path $Candidate 'Super-SAG-0.1.5-Windows-x64-setup.exe'
 $cli=Join-Path $install 'bin\sag.exe'
 $desktop=Join-Path $install 'sag-desktop.exe'
@@ -49,11 +49,11 @@ try {
   if ($meta.commit -ne $SourceSha -or $meta.version -ne '0.1.5' -or $meta.platform -ne 'windows') {throw 'Candidate metadata mismatch'}
   $newHash=(Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($newHash -ne $meta.files.'Super-SAG-0.1.5-Windows-x64-setup.exe') {throw 'Candidate installer SHA256 mismatch'}
-  & gh release download v0.1.4 --repo CalmBuilder/Super-SAG --pattern 'Super-SAG-0.1.4-Windows-x64-setup.exe' --dir $root
+  & gh release download v0.1.5 --repo CalmBuilder/Super-SAG --pattern 'Super-SAG-0.1.5-Windows-x64-setup.exe' --dir $root
   if ($LASTEXITCODE -ne 0) {throw 'Previous installer download failed'}
-  if ((Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash -ne '86F6BF228E4829D5B6429BC2464D599C52335132B2C66F5ADC7B0EA2AECDF375') {throw 'Previous installer SHA256 mismatch'}
+  if ((Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash -ne '9FCE27BCABE4CF2589DA7F7FD0C3B8FEEE6976B987E9EFC7A81BDE62EEDFEE07') {throw 'Previous installer SHA256 mismatch'}
   Install-Exe $old
-  if ((& $cli --version).Trim() -ne 'super-sag 0.1.4') {throw 'Previous CLI version mismatch'}
+  if ((& $cli --version).Trim() -ne 'super-sag 0.1.5') {throw 'Previous CLI version mismatch'}
   Start-Desktop 'before'
   & python (Join-Path $env:GITHUB_WORKSPACE 'validation/native-upgrade-probe.py') before --cli $cli --root $root | Tee-Object -FilePath (Join-Path $evidence 'before.json')
   if ($LASTEXITCODE -ne 0) {throw 'Previous-version data setup failed'}
