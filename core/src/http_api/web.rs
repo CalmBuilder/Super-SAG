@@ -517,6 +517,7 @@ fn allowed(op: &Op) -> bool {
             | Op::RetryFailedIndexes
             | Op::RefreshRoot { .. }
             | Op::ReindexAll
+            | Op::ReindexFile { .. }
             | Op::RemovedDirectories
             | Op::RemoveIndexedFile { .. }
             | Op::RemovedFiles

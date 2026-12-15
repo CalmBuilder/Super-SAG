@@ -169,6 +169,14 @@ function alias(route,key,value){return route+'?'+new URLSearchParams({[key]:valu
  await good(reader.request(alias('file/preview','file_id',original.id)));
  await good(reader.request(alias('file/preview','file_id',(await good(owner.request(alias('files','folder_id',ares))))[0].id)),404);
  record('C05','读权限过滤名称、正文、合并、计数与预览，包含可读空目录和未索引文件');
+ const reindex={file_id:original.id,revision:original.revision,action:'reindex'};
+ await good(reader.request('file/action',reindex),404);
+ await good(owner.request('file/action',{...reindex,revision:original.revision+1}),409);
+ await good(owner.request('file/action',reindex));
+ assert.equal(hash(fs.readFileSync(disk)),hash(content));
+ await deadline(async()=> (await good(owner.request(alias('files','folder_id',child))))
+   .some(f=>f.id===original.id&&f.revision===original.revision&&f.indexed));
+ record('C05a','单文件重建要求写入权限和有效版本，原件与版本保留');
  await good(owner.request('file/action',{file_id:original.id,action:'remove'}));
  assert(fs.existsSync(disk));assert(!(await search(reader,'name')).hits.some(h=>h.resource_id===original.id));
  await good(reader.request(alias('file/preview','file_id',original.id)),404);

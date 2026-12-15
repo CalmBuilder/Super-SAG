@@ -100,7 +100,7 @@
  $:documentParser=settings.document_parser??(value.mineru?.enabled?'mineru':'docling');
  $:localOcrSupported=!web&&typeof navigator!=='undefined'&&/Windows/i.test(navigator.userAgent);
  $:localOcrEnabled=(settings.local_ocr??'auto')!=='off';
- $:remoteParsing=documentParser==='mineru'&&!!(settings.mineru?.has_key||mineruKey.trim());
+ $:remoteParsing=documentParser==='mineru'&&!!(settings.mineru?.provider==='local'||settings.mineru?.has_key||mineruKey.trim());
  let storage:ConversionStorage=value.conversion_storage??{mode:'library'};
  let customDirectory=storage.mode==='custom'?storage.directory:'';
  $:storageChanged=JSON.stringify(storage)!==JSON.stringify(value.conversion_storage??{mode:'library'});

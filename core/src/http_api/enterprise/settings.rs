@@ -213,6 +213,9 @@ pub(super) fn save(http: &Http, caller: &Scope, input: SaveSettings, id: &str) -
                     settings.search_summary_sources = incoming.search_summary_sources;
                 }
                 Section::Files => {
+                    if !incoming.mineru.provider.hosted() {
+                        return Err(control::denied());
+                    }
                     settings.document_parser = incoming.document_parser;
                     settings.document_parser_model = incoming.document_parser_model.clone();
                     settings.document_parser_pdf_prompt = incoming.document_parser_pdf_prompt.clone();
@@ -346,6 +349,9 @@ pub(super) async fn operation(
                 },
             ));
             return Ok(Value::Null);
+        }
+        Operation::TestMineru { config, .. } if !config.provider.hosted() => {
+            return Err(control::denied());
         }
         Operation::TestModel { .. }
         | Operation::ListAnswerModels { .. }

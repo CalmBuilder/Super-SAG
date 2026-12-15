@@ -547,7 +547,7 @@ export async function editEnterpriseFolder(folder: EnterpriseFolder, action: 're
   return action === 'rename' ? pathFor(await snapshot(scope, true), folder.id) : ''
 }
 
-export async function enterpriseFileAction(file: EnterpriseFile, action: 'remove' | 'restore' | 'delete') {
+export async function enterpriseFileAction(file: EnterpriseFile, action: 'remove' | 'restore' | 'delete' | 'reindex') {
   const scope = current()
   await scoped(scope, 'file/action', { file_id:file.id, revision:file.revision, action })
   changed(scope)

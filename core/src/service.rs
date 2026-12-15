@@ -237,6 +237,129 @@ fn refresh_root(path: String, state: &Arc<Service>) -> CommandResult<()> {
         })
         .map_err(error)
 }
+/// Reindexes one file, whether or not it currently fails. A converted document
+/// maps back to its source, so the original file is parsed again with the
+/// current parser settings instead of re-indexing the stale Markdown.
+pub(crate) fn reindex_file(path: String, state: &Arc<Service>) -> CommandResult<()> {
+    let path = state.store.indexed_path(Path::new(&path)).map_err(error)?;
+    let path = match state.store.conversion_source(&path).map_err(error)? {
+        Some(source) => state.store.indexed_path(&source).map_err(error)?,
+        None => path,
+    };
+    if !path.is_file() || crate::docling::in_output(&path) {
+        return Err("只能重新索引知识库中的文件".into());
+    }
+    for (root, paths) in state.store.prepare_file_reindex(&[path.clone()]).map_err(error)? {
+        state
+            .scan
+            .send(IndexRequest::Reindex { root, paths })
+            .map_err(error)?;
+    }
+    Ok(())
+}
+/// Copies existing files into a library folder and queues the copies for indexing.
+///
+/// The originals stay where they are; a name clash never overwrites an indexed
+/// file, the copy gets a numbered suffix instead. Only folders inside a
+/// registered root accept imports, and conversion output folders are refused.
+fn import_files(root: String, paths: Vec<String>, state: &Arc<Service>) -> CommandResult<Vec<String>> {
+    if paths.is_empty() {
+        return Err("请选择要添加的文件".into());
+    }
+    let destination = state.store.authorize(Path::new(&root)).map_err(error)?;
+    if !destination.is_dir() {
+        return Err("只能向文件夹添加文件".into());
+    }
+    if crate::docling::in_output(&destination) {
+        return Err("不能向转换结果目录添加文件".into());
+    }
+    // IndexRequest::Paths must be keyed by the registered library root, not a
+    // nested subfolder; otherwise the indexer silently ignores the request.
+    let (_, owning_root) = state
+        .store
+        .path_in_registered_root(destination.clone())
+        .map_err(|_| error("目标目录不在知识库中"))?;
+    // Validate every source up front so an invalid selection never leaves
+    // partially copied files behind without indexing them.
+    let mut validated = Vec::with_capacity(paths.len());
+    for source in &paths {
+        let source = Path::new(source);
+        let metadata = std::fs::metadata(source).map_err(|failure| error(format!("无法读取文件：{failure}")))?;
+        if !metadata.is_file() {
+            return Err(format!("只能添加文件：{}", source.display()).into());
+        }
+        let canonical = source.canonicalize().map_err(error)?;
+        if crate::docling::in_output(&canonical) {
+            return Err("不能添加转换结果目录中的文件".into());
+        }
+        let name = source.file_name().ok_or_else(|| error("文件名无效"))?.to_owned();
+        validated.push((canonical, name));
+    }
+    let mut created = Vec::with_capacity(validated.len());
+    let mut copy_error: Option<String> = None;
+    for (canonical, name) in validated {
+        if canonical.parent() == Some(destination.as_path()) {
+            // Already inside the folder: index it in place instead of copying.
+            created.push(canonical);
+            continue;
+        }
+        match copy_import_file(&canonical, &destination, &name) {
+            Ok(target) => created.push(target),
+            Err(failure) => {
+                copy_error = Some(error(format!("复制失败：{failure}")));
+                break;
+            }
+        }
+    }
+    if !created.is_empty() {
+        let paths: Vec<PathBuf> = created.iter().cloned().collect();
+        if let Err(failure) = state.scan.send(IndexRequest::Paths { root: owning_root, paths }) {
+            if copy_error.is_none() {
+                return Err(error(failure));
+            }
+        }
+    }
+    if let Some(failure) = copy_error {
+        return Err(failure);
+    }
+    created
+        .into_iter()
+        .map(|path| crate::store::path_text(&path).map_err(error))
+        .collect()
+}
+
+/// The first free name in `directory`: `report.pdf`, then `report (2).pdf`, …
+fn copy_import_file(
+    source: &Path,
+    directory: &Path,
+    name: &std::ffi::OsStr,
+) -> anyhow::Result<PathBuf> {
+    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
+    std::io::copy(&mut std::fs::File::open(source)?, staged.as_file_mut())?;
+    let name = Path::new(name);
+    let stem = name.file_stem().unwrap_or(name.as_os_str());
+    for index in 1..=9999 {
+        let candidate = if index == 1 {
+            directory.join(name)
+        } else {
+            let mut numbered = std::ffi::OsString::from(stem);
+            numbered.push(format!(" ({index})"));
+            if let Some(extension) = name.extension() {
+                numbered.push(".");
+                numbered.push(extension);
+            }
+            directory.join(numbered)
+        };
+        match staged.persist_noclobber(&candidate) {
+            Ok(_) => return Ok(candidate),
+            Err(failure) if failure.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                staged = failure.file;
+            }
+            Err(failure) => return Err(failure.error.into()),
+        }
+    }
+    anyhow::bail!("目标文件夹中同名文件过多，请重命名后再添加")
+}
 pub(crate) fn reindex_all(state: &Arc<Service>) -> CommandResult<Vec<Root>> {
     for root in state.store.prepare_reindex().map_err(error)? {
         state.scan.send(IndexRequest::ResetWatch { root: root.clone() }).map_err(error)?;
@@ -445,6 +568,13 @@ pub(crate) fn save_settings(
         {
             return Err("请在主机上选择自定义目录".into());
         }
+        if settings.mineru.provider == sag_protocol::mineru::MineruProvider::Local
+            && (old.mineru.provider != sag_protocol::mineru::MineruProvider::Local
+                || settings.mineru.local_command.trim() != old.mineru.local_command.trim())
+        {
+            return Err("请在主机上配置本地 MinerU".into());
+        }
+        settings.mineru.local_command = old.mineru.local_command.clone();
         settings.start_page = old.start_page.clone();
         settings.updates = old.updates.clone();
         settings.chat_import_folder = old.chat_import_folder.clone();
@@ -467,13 +597,19 @@ pub(crate) fn save_settings(
     }
     Store::validate_settings(&settings).map_err(error)?;
     settings.mineru.validate().map_err(error)?;
-    crate::mineru::validate_base_url(settings.mineru.base_url()).map_err(error)?;
+    if settings.mineru.provider.hosted() {
+        crate::mineru::validate_base_url(settings.mineru.base_url()).map_err(error)?;
+    }
     settings.document_parser = settings.document_parser.or(old.document_parser);
     // Older clients omit the new field; keep the stored choice instead of
     // silently resetting Auto/Off when they save unrelated settings.
     settings.local_ocr = settings.local_ocr.or(old.local_ocr);
+    // A hosted provider is switched on by its key; the local provider needs no
+    // credential, so selecting it is enough. A missing command then fails the
+    // conversion and the local fallback chain takes over.
     settings.mineru.enabled = matches!(settings.document_parser, None | Some(DocumentParser::Mineru))
-        && (!mineru_key.trim().is_empty()
+        && (settings.mineru.provider == sag_protocol::mineru::MineruProvider::Local
+            || !mineru_key.trim().is_empty()
             || crate::mineru::has_key(&state.data_dir, &settings.mineru).map_err(error)?);
     if settings.convert_other_formats
         && (!old.convert_other_formats || old.conversion_formats != settings.conversion_formats)
@@ -1441,7 +1577,7 @@ impl Service {
                         }
                         continue;
                     },
-                    IndexRequest::Scan { root, .. } | IndexRequest::Paths { root, .. } | IndexRequest::RetryFailed { root, .. } => {
+                    IndexRequest::Scan { root, .. } | IndexRequest::Paths { root, .. } | IndexRequest::RetryFailed { root, .. } | IndexRequest::Reindex { root, .. } => {
                         root.clone()
                     }
                 };
@@ -1664,6 +1800,8 @@ impl Service {
                 | Op::SaveDocument { .. }
                 | Op::ImportChatSessions { .. }
                 | Op::ReindexAll
+                | Op::ReindexFile { .. }
+                | Op::ImportFiles { .. }
                 | Op::RetryFailedIndexes
                 | Op::SetIndexPaused { .. }
                 | Op::UninstallDocling
@@ -1831,6 +1969,16 @@ impl Service {
                 Out::Unit
             }
             Op::ReindexAll => Out::Roots(reindex_all(self)?),
+            Op::ReindexFile { path } => {
+                reindex_file(path, self)?;
+                Out::Unit
+            }
+            Op::ImportFiles { root, paths } => {
+                if app.owner.starts_with("web:") {
+                    return Err("请在主机上添加文件".into());
+                }
+                Out::Strings(import_files(root, paths, self)?)
+            }
             Op::RetryFailedIndexes => Out::Roots(retry_failed_indexes(self)?),
             Op::GetIndexStatus => Out::IndexStatus(self.store.index_status().map_err(error)?),
             Op::GetIndexHistory => Out::IndexHistory(self.store.index_history().map_err(error)?),
@@ -1868,7 +2016,7 @@ impl Service {
             Op::MineruSchema => {
                 let mut keys=serde_json::Map::new();
                 let mut endpoints=serde_json::Map::new();
-                for provider in [sag_protocol::mineru::MineruProvider::Ai302,sag_protocol::mineru::MineruProvider::Official] {
+                for provider in [sag_protocol::mineru::MineruProvider::Ai302,sag_protocol::mineru::MineruProvider::Official,sag_protocol::mineru::MineruProvider::Local] {
                     let config=sag_protocol::mineru::MineruConfig {provider,..Default::default()};
                     endpoints.insert(serde_json::to_value(provider).map_err(error)?.as_str().unwrap().into(),serde_json::json!(provider.base_url()));
                     keys.insert(serde_json::to_value(provider).map_err(error)?.as_str().unwrap().into(), serde_json::json!(crate::mineru::has_key(&self.data_dir,&config).unwrap_or(false)));
@@ -1876,8 +2024,11 @@ impl Service {
                 Out::Text(serde_json::json!({"defaults":sag_protocol::mineru::MineruConfig::default(),"keys":keys,"endpoints":endpoints}).to_string())
             }
             Op::TestMineru {config,key,model_proxy} => {
+                if app.owner.starts_with("web:") && !config.provider.hosted() {
+                    return Err("请在主机上测试本地 MinerU".into());
+                }
                 config.validate().map_err(error)?;
-                let key=if key.trim().is_empty(){crate::mineru::key(&self.data_dir,&config).map_err(error)?}else{key};
+                let key=if config.provider.hosted() && key.trim().is_empty(){crate::mineru::key(&self.data_dir,&config).map_err(error)?}else{key};
                 let settings = self.store.settings().map_err(error)?;
                 Out::Text(crate::mineru::test_connection(&config, &key, &draft_proxy(model_proxy, &settings.model_proxy)).await.map_err(error)?)
             }

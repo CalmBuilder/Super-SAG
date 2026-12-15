@@ -2925,7 +2925,7 @@ impl Library {
         let (service, access) = self.search_access(control, caller)?;
         let dependencies = note_dependencies(&service.store)?;
         let mut visible: HashMap<_,_> = access.files.values().map(|file|(file.id.clone(),file.clone())).collect();
-        if !matches!(action, "remove" | "restore" | "delete") { return Err(control::invalid()); }
+        if !matches!(action, "remove" | "restore" | "delete" | "reindex") { return Err(control::invalid()); }
         let operation = control::id();
         let audit_action = if cli_version.is_some() && action == "remove" { "cli_remove" }
             else if cli_version.is_some() { "cli_restore" } else { action };
@@ -2948,6 +2948,21 @@ impl Library {
             }
             Ok(file)
         };
+        if action == "reindex" {
+            if revision.is_none() || cli_version.is_some() {
+                return Err(control::invalid());
+            }
+            return control.write_scoped(caller, |db, scope| {
+                let file = checked(db, scope, &mut visible)?;
+                if service.store.is_excluded(&file.path)? {
+                    return Err(control::missing());
+                }
+                crate::service::reindex_file(store::path_text(&file.path)?, &service)
+                    .map_err(anyhow::Error::msg)?;
+                control::audit(db, Some(&scope.tenant_id), Some(&scope.member_id), request, "file_reindex", id)?;
+                Ok(())
+            });
+        }
         let file = control.write_scoped(caller, |db, scope| {
             let file = checked(db, scope, &mut visible)?;
             db.execute("INSERT INTO enterprise_action_intents(tenant_id,member_id,operation_id,file_id,revision,path,sha256,action,audit_action,request_id)
