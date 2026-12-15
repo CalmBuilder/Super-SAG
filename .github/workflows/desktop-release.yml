@@ -47,7 +47,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE"
           npm ci
-          node scripts/release.mjs validate
+          GITHUB_SHA="$SOURCE" node scripts/release.mjs validate
           npm exec -- tauri build --ci --target x86_64-pc-windows-msvc --config src-tauri/tauri.windows.conf.json -- --locked
           node scripts/release.mjs stage --platform windows --target x86_64-pc-windows-msvc
       - name: Verify native Docling paths and upgrade the released v0.1.5
@@ -122,6 +122,8 @@ jobs:
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$SOURCE...main" --jq .status)" =~ ^(ahead|identical)$ ]]
           test -z "$(git ls-remote --tags origin "refs/tags/$TAG")"
           gh release create "$TAG" --target "$SOURCE" --draft --title 'Super-SAG v0.1.6' --notes-file validation/personal-release-0.1.6.md "windows/$INSTALLER" windows/SHA256SUMS.txt
-          assets="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[]|[.digest,.name]|@tsv')"
+          release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq ".[] | select(.tag_name == \"$TAG\" and .draft == true) | .id")"
+          test -n "$release_id"
+          assets="$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '.assets[]|[.digest,.name]|@tsv')"
           grep -Fxq "$(printf 'sha256:%s\t%s' "$expected" "$INSTALLER")" <<< "$assets"
           gh release edit "$TAG" --draft=false --latest=true
