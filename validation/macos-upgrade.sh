@@ -32,8 +32,8 @@ start_desktop() {
  done
  echo "$label desktop window or service did not become ready" >&2; return 1
 }
-if [[ "$arch" == arm64 ]]; then platform=macos; old_sha=e55b3486e088422dbfe2bee6e4bf4e914dd7a259b42b15dc5ab6d5329368976b
-else platform=macos-intel; old_sha=52a416ee68aa1a9aa8f0301da174223c801ce8e6d2a7d87ed81d44ef4a4a198f; fi
+if [[ "$arch" == arm64 ]]; then platform=macos; old_sha=963e542ab97b9e1a267ee4fd8c4d7b915daa1e4a3a968ac0f407ac8e3fccb428
+else platform=macos-intel; old_sha=25172b55081ee20dda0e56f40566fe422e6407cab495378b56ab64896cce6eb2; fi
 export EXPECTED_SHA="$source_sha" EXPECTED_PLATFORM="$platform" CANDIDATE="$candidate"
 python3 - <<'PY'
 import hashlib,json,os
@@ -54,13 +54,13 @@ codesign --verify --deep --strict "$newapp"
 newimage="$output/Super-SAG-0.1.5-macOS-${arch}-unsigned-test.dmg"
 hdiutil create -volname Super-SAG -srcfolder "$root/new-src" -ov -format UDZO "$newimage" >/dev/null
 hdiutil verify "$newimage" >/dev/null
-oldname="Super-SAG-0.1.4-macOS-${arch}-unsigned-test.dmg"
-gh release download v0.1.4 --repo CalmBuilder/Super-SAG --pattern "$oldname" --dir "$root"
+oldname="Super-SAG-0.1.5-macOS-${arch}-unsigned-test.dmg"
+gh release download v0.1.5 --repo CalmBuilder/Super-SAG --pattern "$oldname" --dir "$root"
 test "$(shasum -a 256 "$root/$oldname" | awk '{print $1}')" = "$old_sha"
 hdiutil attach "$root/$oldname" -readonly -nobrowse -mountpoint "$root/old-mount" >/dev/null
 ditto "$root/old-mount/Super-SAG.app" "$app"
 hdiutil detach "$root/old-mount" >/dev/null
-test "$("$app/Contents/Resources/bin/sag" --version)" = 'super-sag 0.1.4'
+test "$("$app/Contents/Resources/bin/sag" --version)" = 'super-sag 0.1.5'
 start_desktop before
 python3 "$GITHUB_WORKSPACE/validation/native-upgrade-probe.py" before --cli "$app/Contents/Resources/bin/sag" --root "$root" | tee "$evidence/before.json"
 stop_desktop

@@ -1,75 +1,51 @@
-name: Native upgrade acceptance
+name: macOS candidate upgrade acceptance
 on:
   workflow_dispatch:
-    inputs:
-      platform:
-        description: Platform acceptance group
-        type: choice
-        required: true
-        default: all
-        options: [all, windows, macos, diagnose, availability]
-      product:
-        description: Product to validate
-        type: choice
-        required: true
-        default: all
-        options: [all, personal, enterprise]
-      arch:
-        description: macOS architecture to validate
-        type: choice
-        required: true
-        default: all
-        options: [all, arm64, x86_64]
 permissions:
   contents: read
   actions: read
 jobs:
-  windows:
-    if: inputs.platform == 'all' || inputs.platform == 'windows'
-    name: Windows upgrade ${{ matrix.product }}
-    runs-on: windows-2025
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        product: ${{ fromJSON(inputs.product == 'all' && '["personal","enterprise"]' || format('["{0}"]', inputs.product)) }}
+  await-packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.13.9'
-      - name: Download exact candidate installer
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: desktop-windows-${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}-1
-          run-id: ${{ matrix.product == 'personal' && '48512745990' || '48512749591' }}
-          github-token: ${{ github.token }}
-          path: candidate
-      - name: Install previous release and upgrade isolated data
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: ./validation/windows-upgrade.ps1 -Candidate "$env:GITHUB_WORKSPACE/candidate" -SourceSha '${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}' -Product '${{ matrix.product }}'
-      - name: Upload native Windows evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: native-upgrade-windows-${{ matrix.product }}-${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}
-          path: evidence/windows-${{ matrix.product }}/
-          if-no-files-found: warn
-          retention-days: 14
+      - name: Wait for four exact candidate app bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          while true; do
+            ready=0
+            for run in 49531334296 49531349838; do
+              if [[ "$run" == 49531334296 ]]; then
+                sha=2d6a699f65ad354ff667155b80602973e8245933
+              else
+                sha=1fb6f1ae4c169107f4ffb048ec3bf87dc878bccc
+              fi
+              artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name')" || break
+              for platform in macos macos-intel; do
+                if grep -Fxq "desktop-$platform-$sha-1" <<< "$artifacts"; then ready=$((ready + 1)); fi
+              done
+              status="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.status')" || break
+              if [[ "$status" == completed ]] && ! { grep -Fxq "desktop-macos-$sha-1" <<< "$artifacts" && grep -Fxq "desktop-macos-intel-$sha-1" <<< "$artifacts"; }; then
+                echo "Expected macOS bundle absent after build $run completed" >&2
+                exit 1
+              fi
+            done
+            if [[ "$ready" == 4 ]]; then exit 0; fi
+            sleep 45
+          done
   macos:
-    if: inputs.platform == 'all' || inputs.platform == 'macos'
+    needs: await-packages
     name: macOS ${{ matrix.arch }} upgrade ${{ matrix.product }}
     runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        product: ${{ fromJSON(inputs.product == 'all' && '["personal","enterprise"]' || format('["{0}"]', inputs.product)) }}
-        arch: ${{ fromJSON(inputs.arch == 'all' && '["arm64","x86_64"]' || format('["{0}"]', inputs.arch)) }}
+        product: [personal, enterprise]
+        arch: [arm64, x86_64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -77,73 +53,23 @@ jobs:
       - name: Download exact candidate application
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: desktop-${{ matrix.arch == 'arm64' && 'macos' || 'macos-intel' }}-${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}-2
-          run-id: ${{ matrix.product == 'personal' && '48512745990' || '48512749591' }}
+          name: desktop-${{ matrix.arch == 'arm64' && 'macos' || 'macos-intel' }}-${{ matrix.product == 'personal' && '2d6a699f65ad354ff667155b80602973e8245933' || '1fb6f1ae4c169107f4ffb048ec3bf87dc878bccc' }}-1
+          run-id: ${{ matrix.product == 'personal' && '49531334296' || '49531349838' }}
           github-token: ${{ github.token }}
           path: candidate
       - name: Install previous release and upgrade isolated data
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./validation/macos-upgrade.sh "$GITHUB_WORKSPACE/candidate" '${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}' '${{ matrix.product }}' '${{ matrix.arch }}'
+        run: ./validation/macos-upgrade.sh "$GITHUB_WORKSPACE/candidate" '${{ matrix.product == 'personal' && '2d6a699f65ad354ff667155b80602973e8245933' || '1fb6f1ae4c169107f4ffb048ec3bf87dc878bccc' }}' '${{ matrix.product }}' '${{ matrix.arch }}'
       - name: Upload native macOS evidence and tested image
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: native-upgrade-macos-${{ matrix.arch }}-${{ matrix.product }}-${{ matrix.product == 'personal' && 'bd79de0976d2f3f7bd2dbeba015b5833601b9940' || 'd50a00b3d2ef14fc833d9e8aed3a2588c5e85cb8' }}
+          name: native-upgrade-macos-${{ matrix.arch }}-${{ matrix.product }}-${{ matrix.product == 'personal' && '2d6a699f65ad354ff667155b80602973e8245933' || '1fb6f1ae4c169107f4ffb048ec3bf87dc878bccc' }}
           path: |
             evidence/macos-${{ matrix.arch }}-${{ matrix.product }}/
             output/macos-${{ matrix.arch }}-${{ matrix.product }}/
           if-no-files-found: warn
           compression-level: 0
           retention-days: 14
-
-  diagnose:
-    name: Diagnose Windows figure paths
-    if: inputs.platform == 'diagnose'
-    runs-on: windows-2025
-    timeout-minutes: 35
-    env:
-      CARGO_INCREMENTAL: '0'
-      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
-      CARGO_PROFILE_TEST_DEBUG: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
-        with:
-          toolchain: '1.98.1'
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            src-tauri/target/debug/.fingerprint/*
-            src-tauri/target/debug/build/*
-            src-tauri/target/debug/deps/*.rlib
-            src-tauri/target/debug/deps/*.rmeta
-            src-tauri/target/debug/deps/*.d
-            src-tauri/target/debug/deps/*.a
-            src-tauri/target/debug/deps/*.lib
-            src-tauri/target/debug/deps/*.dll
-            !src-tauri/target/debug/.fingerprint/sag-*
-            !src-tauri/target/debug/build/sag-*
-            !src-tauri/target/debug/deps/libsag_*
-            !src-tauri/target/debug/deps/sag_*
-          key: rust-v2-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-1.98.1-debug1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '**/.cargo/config.toml') }}
-          restore-keys: |
-            rust-v2-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-1.98.1-debug1-
-            rust-v2-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-1.98.1-debug-
-      - name: Reproduce image path failure with diagnostic assertions
-        run: cargo test --locked --manifest-path core/Cargo.toml --lib figures_beside_app_data_conversions_are_authorized_and_attached -- --nocapture
-
-  availability:
-    name: Check Apple Silicon runner
-    if: inputs.platform == 'availability'
-    runs-on: macos-26
-    timeout-minutes: 5
-    steps:
-      - name: Report runner architecture
-        run: uname -sm
