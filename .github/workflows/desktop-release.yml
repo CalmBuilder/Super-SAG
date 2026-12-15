@@ -1,75 +1,125 @@
-name: macOS candidate upgrade acceptance
+name: Super-SAG 0.1.6 macOS manual installers
 on:
   workflow_dispatch:
 permissions:
   contents: read
-  actions: read
+concurrency:
+  group: super-sag-macos-0.1.6
+  cancel-in-progress: false
+env:
+  SOURCE: 5a23f900ef3f10ca904b8fc93eacecb02aace5d2
+  TAG: v0.1.6
 jobs:
-  await-packages:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - name: Wait for four exact candidate app bundles
-        shell: bash
-        run: |
-          set -euo pipefail
-          while true; do
-            ready=0
-            for run in 49531334296 49531349838; do
-              if [[ "$run" == 49531334296 ]]; then
-                sha=2d6a699f65ad354ff667155b80602973e8245933
-              else
-                sha=1fb6f1ae4c169107f4ffb048ec3bf87dc878bccc
-              fi
-              artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | select(.expired == false) | .name')" || break
-              for platform in macos macos-intel; do
-                if grep -Fxq "desktop-$platform-$sha-1" <<< "$artifacts"; then ready=$((ready + 1)); fi
-              done
-              status="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '.status')" || break
-              if [[ "$status" == completed ]] && ! { grep -Fxq "desktop-macos-$sha-1" <<< "$artifacts" && grep -Fxq "desktop-macos-intel-$sha-1" <<< "$artifacts"; }; then
-                echo "Expected macOS bundle absent after build $run completed" >&2
-                exit 1
-              fi
-            done
-            if [[ "$ready" == 4 ]]; then exit 0; fi
-            sleep 45
-          done
-  macos:
-    needs: await-packages
-    name: macOS ${{ matrix.arch }} upgrade ${{ matrix.product }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
-    timeout-minutes: 40
+  native:
     strategy:
       fail-fast: false
       matrix:
-        product: [personal, enterprise]
-        arch: [arm64, x86_64]
+        include:
+          - arch: arm64
+            platform: macos
+            target: aarch64-apple-darwin
+            runner: macos-26
+          - arch: x86_64
+            platform: macos-intel
+            target: x86_64-apple-darwin
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Download exact candidate application
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          name: desktop-${{ matrix.arch == 'arm64' && 'macos' || 'macos-intel' }}-${{ matrix.product == 'personal' && '2d6a699f65ad354ff667155b80602973e8245933' || '1fb6f1ae4c169107f4ffb048ec3bf87dc878bccc' }}-1
-          run-id: ${{ matrix.product == 'personal' && '49531334296' || '49531349838' }}
-          github-token: ${{ github.token }}
+          ref: ${{ env.SOURCE }}
           path: candidate
-      - name: Install previous release and upgrade isolated data
-        shell: bash
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24.13.0'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13.9'
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: '1.98.1'
+          targets: ${{ matrix.target }}
+      - name: Build the pinned desktop application
+        working-directory: candidate
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/candidate/src-tauri/target
+          CARGO_INCREMENTAL: '0'
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          npm ci
+          GITHUB_SHA="$SOURCE" node scripts/release.mjs validate
+          npm exec -- tauri build --ci --target "$TARGET" --bundles app -- --locked
+          node scripts/release.mjs stage --platform "$PLATFORM" --target "$TARGET"
+      - name: Install and upgrade the exact packaged app
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./validation/macos-upgrade.sh "$GITHUB_WORKSPACE/candidate" '${{ matrix.product == 'personal' && '2d6a699f65ad354ff667155b80602973e8245933' || '1fb6f1ae4c169107f4ffb048ec3bf87dc878bccc' }}' '${{ matrix.product }}' '${{ matrix.arch }}'
-      - name: Upload native macOS evidence and tested image
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          bash validation/macos-upgrade.sh "$GITHUB_WORKSPACE/candidate/release-artifacts/$PLATFORM" "$SOURCE" personal "$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: native-upgrade-macos-${{ matrix.arch }}-${{ matrix.product }}-${{ matrix.product == 'personal' && '2d6a699f65ad354ff667155b80602973e8245933' || '1fb6f1ae4c169107f4ffb048ec3bf87dc878bccc' }}
+          name: verified-macos-0.1.6-${{ matrix.arch }}
           path: |
-            evidence/macos-${{ matrix.arch }}-${{ matrix.product }}/
-            output/macos-${{ matrix.arch }}-${{ matrix.product }}/
-          if-no-files-found: warn
+            output/macos-${{ matrix.arch }}-personal/
+            evidence/macos-${{ matrix.arch }}-personal/
+          if-no-files-found: error
           compression-level: 0
-          retention-days: 14
+  attach:
+    needs: native
+    if: always() && !cancelled()
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    concurrency:
+      group: super-sag-0.1.6-manual-asset-attach
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: verified-macos-0.1.6-${{ matrix.arch }}
+          path: macos
+      - name: Attach only the accepted DMG to the exact version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          name="Super-SAG-0.1.6-macOS-$ARCH-unsigned-test.dmg"
+          path="$(find macos -name "$name" -type f -print -quit)"
+          proof="$(find macos -name result.json -type f -print -quit)"
+          test "$(jq -r '.source_commit' "$proof")" = "$SOURCE"
+          test "$(jq -r '.architecture' "$proof")" = "$ARCH"
+          jq -e '.native_window_visible_before and .native_window_visible_after and .data_preserved' "$proof"
+          checksum="$(jq -r '.candidate_dmg_sha256' "$proof")"
+          echo "$checksum  $path" | sha256sum -c -
+          until [[ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" == false ]]; do sleep 45; done
+          test "$(git ls-remote origin "refs/tags/$TAG" | cut -f1)" = "$SOURCE"
+          gh release upload "$TAG" "$path"
+          gh release view "$TAG" --json body,assets > release-view.json
+          jq -r .body release-view.json > notes.md
+          if ! grep -Fq '### macOS 手动安装包' notes.md; then
+            printf '\n### macOS 手动安装包 / Manual installers\n\n以下 DMG 已通过原生启动与原位升级验收，采用临时签名。\nThese DMGs passed native startup and in-place upgrade checks and use ad-hoc signing.\n' >> notes.md
+          fi
+          link="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name"
+          printf '\n- [%s](%s) · SHA-256 `%s`\n' "$ARCH" "$link" "$checksum" >> notes.md
+          if jq -e '[.assets[].name | select(endswith(".dmg"))] | length == 2' release-view.json >/dev/null; then
+            sed -i 's/macOS 安装包待平台构建与验收。//; s/macOS downloads are pending platform builds and acceptance checks. //' notes.md
+          fi
+          gh release edit "$TAG" --notes-file notes.md

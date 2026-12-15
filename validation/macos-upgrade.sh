@@ -39,19 +39,19 @@ python3 - <<'PY'
 import hashlib,json,os
 from pathlib import Path
 root=Path(os.environ['CANDIDATE']); meta=json.loads((root/'metadata.json').read_text())
-assert meta['commit']==os.environ['EXPECTED_SHA'] and meta['platform']==os.environ['EXPECTED_PLATFORM'] and meta['version']=='0.1.5',meta
+assert meta['commit']==os.environ['EXPECTED_SHA'] and meta['platform']==os.environ['EXPECTED_PLATFORM'] and meta['version']=='0.1.6',meta
 files=meta['files']; assert len(files)==1
 name,digest=next(iter(files.items())); assert name.endswith('.app.tar.gz')
 assert hashlib.sha256((root/name).read_bytes()).hexdigest()==digest
 print('Candidate source and archive digest verified')
 PY
-archive="$candidate/Super-SAG-0.1.5-macOS-${arch}.app.tar.gz"
+archive="$candidate/Super-SAG-0.1.6-macOS-${arch}.app.tar.gz"
 tar -xzf "$archive" -C "$root/new-src"
 newapp="$root/new-src/Super-SAG.app"
 test -d "$newapp"
 lipo -archs "$newapp/Contents/MacOS/sag-desktop" | grep -qw "$arch"
 codesign --verify --deep --strict "$newapp"
-newimage="$output/Super-SAG-0.1.5-macOS-${arch}-unsigned-test.dmg"
+newimage="$output/Super-SAG-0.1.6-macOS-${arch}-unsigned-test.dmg"
 hdiutil create -volname Super-SAG -srcfolder "$root/new-src" -ov -format UDZO "$newimage" >/dev/null
 hdiutil verify "$newimage" >/dev/null
 oldname="Super-SAG-0.1.5-macOS-${arch}-unsigned-test.dmg"
@@ -68,7 +68,7 @@ mv "$app" "$root/previous-Super-SAG.app"
 hdiutil attach "$newimage" -readonly -nobrowse -mountpoint "$root/new-mount" >/dev/null
 ditto "$root/new-mount/Super-SAG.app" "$app"
 hdiutil detach "$root/new-mount" >/dev/null
-test "$("$app/Contents/Resources/bin/sag" --version)" = 'super-sag 0.1.5'
+test "$("$app/Contents/Resources/bin/sag" --version)" = 'super-sag 0.1.6'
 start_desktop after
 python3 "$GITHUB_WORKSPACE/validation/native-upgrade-probe.py" after --cli "$app/Contents/Resources/bin/sag" --root "$root" | tee "$evidence/after.json"
 export PRODUCT="$product" ARCH="$arch" OLD_SHA="$old_sha" NEW_IMAGE="$newimage" EVIDENCE="$evidence"
