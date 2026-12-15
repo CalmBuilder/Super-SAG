@@ -506,9 +506,15 @@ impl CliService {
                     options.convert_other_formats = false;
                     crate::folder_index::write(&path, &options)?;
                 }
-                let added_root = (self.add_root)(&request.path)?;
+                let mut added_root = (self.add_root)(&request.path)?;
                 let root = loop {
-                    let root=self.store.roots()?.into_iter().find(|item|item.path==added_root).context("目录已从知识库移除，请重新添加")?;
+                    let Some(root) = self.store.roots()?.into_iter().find(|item| item.path == added_root) else {
+                        // A concurrent add can replace a registered child with its parent.
+                        // Resolve the requested path again to distinguish that from removal.
+                        let authorized = self.store.authorize(&path)?;
+                        (_, added_root) = self.store.path_in_registered_root(authorized)?;
+                        continue;
+                    };
                     if self._instance.is_some() || root.status=="ready" || root.error.is_some(){break root;}
                     tokio::select!{_=cancel.cancelled()=>bail!("添加操作已取消，后台索引继续执行"),_=tokio::time::sleep(Duration::from_millis(20))=>{}}
                 };
