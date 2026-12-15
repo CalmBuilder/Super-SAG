@@ -529,19 +529,40 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
  function scopeShow(){scopeDraft=[...scope];scopeExpanded=new Set(expanded);scopeOpen=true;menu=null}
  function scopeCheck(path:string){scopeDraft=scopeDraft.some(p=>inside(path,p))?scopeDraft.filter(p=>!inside(path,p)&&!inside(p,path)):normalizeScope([...scopeDraft,path]);}
  async function applyScope(){await stop();scope=normalizeScope(scopeDraft);scopeOpen=false;searched=false;results=[];summaryText='';summaryError='';summaryEvidence=[];summaryContext=null;}
+ async function importFiles(folder:string){
+  if(web||!await protect())return;
+  menu=null;
+  const picked=await open({multiple:true,directory:false,title:$t('选择要添加的文件')});
+  const paths=Array.isArray(picked)?picked:picked?[picked]:[];
+  if(!paths.length)return;
+  const created=await api<string[]>('import_files',{root:folder,paths});
+  await refresh();
+  notify($t('已添加 {value0} 个文件，正在建立索引',{value0:created.length}));
+ }
+ async function reindexFile(path:string){
+  if(!await protect())return;
+  menu=null;
+  const source=indexedSourcePath(path,files.find(item=>item.path===path)?.source_path);
+  await api('reindex_file',{path:source});
+  await refresh();
+  notify($t('已安排重新索引「{value0}」',{value0:basename(source)}));
+ }
  function showBlankFileMenu(event:MouseEvent){
   const items=[
    {label:$t('新建文档'),glyph:'plus',run:()=>{void create()}},
+   ...(selected&&!web?[{label:$t('添加文件'),glyph:'plus',run:()=>void importFiles(selected).catch(e=>notify($t(String(e))))}]:[]),
    ...(!selected?[{label:$t('导入数据'),glyph:'folder-up',run:()=>{folderPickerTab='imports';folderPickerDirectory='';folderPickerOpen=true}}]:[]),
    {label:$t('接收分享'),glyph:'download',run:()=>{shareDialog={path:'',code:'',directory:selected}}}
   ];
-  menu={x:Math.max(8,Math.min(event.clientX,innerWidth-240)),y:Math.max(8,Math.min(event.clientY,innerHeight-(selected?94:130))),trigger:event.currentTarget as HTMLElement,items};
+  menu={x:Math.max(8,Math.min(event.clientX,innerWidth-240)),y:Math.max(8,Math.min(event.clientY,innerHeight-items.length*38-16)),trigger:event.currentTarget as HTMLElement,items};
  }
  function showMenu(e:MouseEvent,path:string,isRoot:boolean,file:boolean){
   const items:{label:string;glyph:string;run:()=>void}[]=[
    {label:$t("问答"),glyph:'chat',run:()=>folderQuery(path,'ask',file)},
    {label:$t("搜索"),glyph:'search',run:()=>folderQuery(path,'search',file)}
   ];
+  if(!file&&!web)items.push({label:$t('添加文件'),glyph:'plus',run:()=>void importFiles(path).catch(e=>notify($t(String(e))))});
+  if(file&&indexedPaths.has(path))items.push({label:$t('重新索引此文件'),glyph:'refresh',run:()=>void reindexFile(path).catch(e=>notify($t(String(e))))});
   if(!web&&(!file||path.toLowerCase().endsWith(".md")))items.push({label:$t("分享"),glyph:"externalLink",run:()=>{menu=null;shareDialog={path,code:""}}});
   if(!file)items.push({label:$t("索引设置"),glyph:'settings',run:()=>folderIndexPath=path});
   if(file?indexedPaths.has(path):!web)items.push({

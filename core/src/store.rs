@@ -2,6 +2,8 @@
 mod notes_index;
 #[path = "store_retry.rs"]
 mod retry_index;
+#[path = "store_reindex.rs"]
+mod reindex_files;
 #[path = "store_progressive.rs"]
 mod progressive;
 #[path = "store_conversion_storage.rs"]
@@ -812,8 +814,11 @@ impl Store {
         if follows_official_update_language(&settings.updates) {
             settings.updates.source = UpdateSource::Website;
         }
+        // A hosted provider is switched on by its saved key; the local provider
+        // parses with a command on this machine and never has one.
         settings.mineru.enabled = matches!(settings.document_parser, None | Some(DocumentParser::Mineru))
-            && crate::mineru::has_key(self.docling.data_directory(), &settings.mineru)?;
+            && (settings.mineru.provider == sag_protocol::mineru::MineruProvider::Local
+                || crate::mineru::has_key(self.docling.data_directory(), &settings.mineru)?);
         // The proxy password is kept with the model keys and only attached in memory.
         settings.model_proxy = settings.model_proxy
             .with_stored_password(crate::models::proxy_password(self.docling.data_directory())?);
@@ -1284,7 +1289,7 @@ impl Store {
         if self.conversion_source(&canonical)?.is_some() { return Ok(canonical); }
         self.path_in_registered_root(canonical).map(|(path, _)| path)
     }
-    fn path_in_registered_root(&self, canonical: PathBuf) -> Result<(PathBuf, String)> {
+    pub(crate) fn path_in_registered_root(&self, canonical: PathBuf) -> Result<(PathBuf, String)> {
         let roots = self.roots()?;
         if let Some(root) = roots.iter().find(|root| canonical.starts_with(&root.path)) {
             return Ok((canonical, root.path.clone()));
