@@ -288,7 +288,7 @@ it('单文件从知识库移除后列表更新，撤销只恢复该文件',async
  expect(invoke.mock.calls.find(([command])=>command==='add_root')![1]).toEqual({path:'/notes/intro.txt'});
 });
 
-it('总览空白区域支持导入，文件夹内部仅提供新建和接收，文件本身保留原菜单',async()=>{
+it('总览空白区域支持导入，文件夹内部也可添加文件，文件本身保留原菜单',async()=>{
  const fallback=invoke.getMockImplementation()!;
  invoke.mockImplementation(async(command,args)=>{
   if(command==='get_settings')return{theme:'light',start_page:'ask',editor_size:15,answer:{url:'https://example.com',model:'test',models:['test']},jev:{url:'https://example.com',model:'test'},retrieval:{candidate_k:50,seed_k:10,expansion_term_limit:20,max_hops:1,top_k:10,chunk_chars:512},excluded:[]};
@@ -312,7 +312,7 @@ it('总览空白区域支持导入，文件夹内部仅提供新建和接收，�
  document.querySelector<HTMLButtonElement>('.share-dialog [aria-label="关闭"]')!.click();await tick();
  await open('/notes');
  await openMenu();
- expect([...document.querySelectorAll('#context-menu .menu-item')].map(item=>item.textContent?.trim())).toEqual(['新建文档','接收分享']);
+ expect([...document.querySelectorAll('#context-menu .menu-item')].map(item=>item.textContent?.trim())).toEqual(['新建文档','添加文件','接收分享']);
  [...document.querySelectorAll<HTMLElement>('#context-menu .menu-item')].find(item=>item.textContent?.trim()==='接收分享')!.click();
  await vi.waitFor(()=>expect(document.querySelector('.share-dialog')).not.toBeNull());
  expect(document.querySelector('[role="tablist"]')).toBeNull();

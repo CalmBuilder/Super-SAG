@@ -178,12 +178,19 @@ pub struct ActiveSegment {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SegmentProgress {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<SegmentProgressUnit>,
     pub total: usize,
     pub completed: usize,
     pub active: Vec<ActiveSegment>,
     pub waiting_local: usize,
     pub failed: usize,
     pub cancelled: usize,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentProgressUnit {
+    Page,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct IndexConversion {
@@ -378,6 +385,15 @@ pub enum Operation {
     },
     ReindexAll,
     RetryFailedIndexes,
+    /// Reindex selected files only, healthy or not.
+    ReindexFile {
+        path: String,
+    },
+    /// Copy existing files into a library folder and index the copies.
+    ImportFiles {
+        root: String,
+        paths: Vec<String>,
+    },
     GetIndexStatus,
     GetIndexHistory,
     GetIndexHistoryLog {
