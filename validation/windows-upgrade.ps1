@@ -12,7 +12,7 @@ $env:SAG_TEST_SOURCE_ROOT=$env:GITHUB_WORKSPACE
 [IO.File]::WriteAllText((Join-Path $data 'cli-initialized'),'1')
 $process=$null
 $old=Join-Path $root 'Super-SAG-0.1.5-Windows-x64-setup.exe'
-$new=Join-Path $Candidate 'Super-SAG-0.1.5-Windows-x64-setup.exe'
+$new=Join-Path $Candidate 'Super-SAG-0.1.6-Windows-x64-setup.exe'
 $cli=Join-Path $install 'bin\sag.exe'
 $desktop=Join-Path $install 'sag-desktop.exe'
 Add-Type @'
@@ -46,9 +46,9 @@ function Install-Exe([string]$path) {
 }
 try {
   $meta=Get-Content -LiteralPath (Join-Path $Candidate 'metadata.json') -Raw | ConvertFrom-Json
-  if ($meta.commit -ne $SourceSha -or $meta.version -ne '0.1.5' -or $meta.platform -ne 'windows') {throw 'Candidate metadata mismatch'}
+  if ($meta.commit -ne $SourceSha -or $meta.version -ne '0.1.6' -or $meta.platform -ne 'windows') {throw 'Candidate metadata mismatch'}
   $newHash=(Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash.ToLowerInvariant()
-  if ($newHash -ne $meta.files.'Super-SAG-0.1.5-Windows-x64-setup.exe') {throw 'Candidate installer SHA256 mismatch'}
+  if ($newHash -ne $meta.files.'Super-SAG-0.1.6-Windows-x64-setup.exe') {throw 'Candidate installer SHA256 mismatch'}
   & gh release download v0.1.5 --repo CalmBuilder/Super-SAG --pattern 'Super-SAG-0.1.5-Windows-x64-setup.exe' --dir $root
   if ($LASTEXITCODE -ne 0) {throw 'Previous installer download failed'}
   $oldHash=(Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -60,7 +60,7 @@ try {
   if ($LASTEXITCODE -ne 0) {throw 'Previous-version data setup failed'}
   Stop-Desktop
   Install-Exe $new
-  if ((& $cli --version).Trim() -ne 'super-sag 0.1.5') {throw 'Candidate CLI version mismatch'}
+  if ((& $cli --version).Trim() -ne 'super-sag 0.1.6') {throw 'Candidate CLI version mismatch'}
   Start-Desktop 'after'
   & python (Join-Path $env:GITHUB_WORKSPACE 'validation/native-upgrade-probe.py') after --cli $cli --root $root | Tee-Object -FilePath (Join-Path $evidence 'after.json')
   if ($LASTEXITCODE -ne 0) {throw 'Post-upgrade data validation failed'}

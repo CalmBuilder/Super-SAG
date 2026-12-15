@@ -1,42 +1,127 @@
-name: Candidate Windows native upgrade acceptance
+name: Super-SAG 0.1.6 Windows release
 on:
   workflow_dispatch:
 permissions:
   contents: read
-  actions: read
+  checks: read
+  pull-requests: read
+concurrency:
+  group: super-sag-windows-0.1.6
+  cancel-in-progress: false
+env:
+  SOURCE: 5a23f900ef3f10ca904b8fc93eacecb02aace5d2
+  TAG: v0.1.6
+  INSTALLER: Super-SAG-0.1.6-Windows-x64-setup.exe
 jobs:
-  windows:
-    name: Windows upgrade ${{ matrix.product }}
+  build:
     runs-on: windows-2025
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        product: [personal, enterprise]
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+        working-directory: candidate
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.SOURCE }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '24.13.0'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.13.9'
-      - name: Download exact candidate installer
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
-          name: desktop-windows-${{ matrix.product == 'personal' && '2d6a699f65ad354ff667155b80602973e8245933' || '1fb6f1ae4c169107f4ffb048ec3bf87dc878bccc' }}-1
-          run-id: ${{ matrix.product == 'personal' && '49531334296' || '49531349838' }}
-          github-token: ${{ github.token }}
-          path: candidate
-      - name: Install previous release and upgrade isolated data
+          toolchain: '1.98.1'
+          targets: x86_64-pc-windows-msvc
+      - name: Build the versioned NSIS installer
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/candidate/src-tauri/target
+          CARGO_INCREMENTAL: '0'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          npm ci
+          node scripts/release.mjs validate
+          npm exec -- tauri build --ci --target x86_64-pc-windows-msvc --config src-tauri/tauri.windows.conf.json -- --locked
+          node scripts/release.mjs stage --platform windows --target x86_64-pc-windows-msvc
+      - name: Verify native Docling paths and upgrade the released v0.1.5
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./validation/windows-upgrade.ps1 -Candidate "$env:GITHUB_WORKSPACE/candidate" -SourceSha '${{ matrix.product == 'personal' && '2d6a699f65ad354ff667155b80602973e8245933' || '1fb6f1ae4c169107f4ffb048ec3bf87dc878bccc' }}' -Product '${{ matrix.product }}'
-      - name: Upload native Windows evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        run: |
+          python -m unittest discover -s tests -p docling_pdf_session_test.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Native Docling tests failed' }
+          & ../validation/windows-upgrade.ps1 -Candidate "$env:GITHUB_WORKSPACE/candidate/release-artifacts/windows" -SourceSha $env:SOURCE -Product personal
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: native-upgrade-windows-${{ matrix.product }}-${{ matrix.product == 'personal' && '2d6a699f65ad354ff667155b80602973e8245933' || '1fb6f1ae4c169107f4ffb048ec3bf87dc878bccc' }}
-          path: evidence/windows-${{ matrix.product }}/
-          if-no-files-found: warn
-          retention-days: 14
+          name: verified-windows-0.1.6
+          path: candidate/release-artifacts/windows/
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-upgrade-0.1.6
+          path: evidence/windows-personal/
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: verified-windows-0.1.6
+          path: windows
+      - name: Wait for independent Windows and frontend PR checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          while true; do
+            state="$(gh pr view 4 --repo "$GITHUB_REPOSITORY" --json headRefOid,state,statusCheckRollup --jq .)" || { sleep 30; continue; }
+            test "$(jq -r '.headRefOid' <<< "$state")" = "$SOURCE"
+            test "$(jq -r '.state' <<< "$state")" != CLOSED
+            complete=true
+            for name in 'E2E windows' 'Test frontend' 'Select PR tests' 'Test release tooling' 'QPDF package Linux'; do
+              status="$(jq -r --arg name "$name" '[.statusCheckRollup[]|select(.name==$name)]|last|if .status=="COMPLETED" then .conclusion else "pending" end' <<<"$state")"
+              case "$status" in
+                SUCCESS) ;;
+                pending) complete=false ;;
+                *) echo "PR check $name ended with $status" >&2; exit 1 ;;
+              esac
+            done
+            if "$complete"; then exit 0; fi
+            sleep 30
+          done
+      - name: Release the validated Windows installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(jq -r '.commit' windows/metadata.json)" = "$SOURCE"
+          test "$(jq -r '.version' windows/metadata.json)" = '0.1.6'
+          test "$(jq -r '.platform' windows/metadata.json)" = 'windows'
+          expected="$(jq -r --arg installer "$INSTALLER" '.files[$installer]' windows/metadata.json)"
+          (cd windows && echo "$expected  $INSTALLER" > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+          if [[ "$(gh pr view 4 --json state --jq .state)" != MERGED ]]; then
+            gh pr merge 4 --merge --match-head-commit "$SOURCE"
+          fi
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$SOURCE...main" --jq .status)" =~ ^(ahead|identical)$ ]]
+          test -z "$(git ls-remote --tags origin "refs/tags/$TAG")"
+          gh release create "$TAG" --target "$SOURCE" --draft --title 'Super-SAG v0.1.6' --notes-file validation/personal-release-0.1.6.md "windows/$INSTALLER" windows/SHA256SUMS.txt
+          assets="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[]|[.digest,.name]|@tsv')"
+          grep -Fxq "$(printf 'sha256:%s\t%s' "$expected" "$INSTALLER")" <<< "$assets"
+          gh release edit "$TAG" --draft=false --latest=true
