@@ -51,7 +51,8 @@ try {
   if ($newHash -ne $meta.files.'Super-SAG-0.1.5-Windows-x64-setup.exe') {throw 'Candidate installer SHA256 mismatch'}
   & gh release download v0.1.5 --repo CalmBuilder/Super-SAG --pattern 'Super-SAG-0.1.5-Windows-x64-setup.exe' --dir $root
   if ($LASTEXITCODE -ne 0) {throw 'Previous installer download failed'}
-  if ((Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash -ne '9FCE27BCABE4CF2589DA7F7FD0C3B8FEEE6976B987E9EFC7A81BDE62EEDFEE07') {throw 'Previous installer SHA256 mismatch'}
+  $oldHash=(Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($oldHash -ne '9FCE27BCABE4CF2589DA7F7FD0C3B8FEEE6976B987E9EFC7A81BDE62EEDFEE07') {throw 'Previous installer SHA256 mismatch'}
   Install-Exe $old
   if ((& $cli --version).Trim() -ne 'super-sag 0.1.5') {throw 'Previous CLI version mismatch'}
   Start-Desktop 'before'
@@ -63,7 +64,7 @@ try {
   Start-Desktop 'after'
   & python (Join-Path $env:GITHUB_WORKSPACE 'validation/native-upgrade-probe.py') after --cli $cli --root $root | Tee-Object -FilePath (Join-Path $evidence 'after.json')
   if ($LASTEXITCODE -ne 0) {throw 'Post-upgrade data validation failed'}
-  @{product=$Product;source_commit=$SourceSha;old_installer_sha256='86f6bf228e4829d5b6429bc2464d599c52335132b2c66f5adc7b0ea2aecdf375';new_installer_sha256=$newHash;windows_visible_before=$true;windows_visible_after=$true;data_preserved=$true} | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $evidence 'result.json')
+  @{product=$Product;source_commit=$SourceSha;old_installer_sha256=$oldHash;new_installer_sha256=$newHash;windows_visible_before=$true;windows_visible_after=$true;data_preserved=$true} | ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $evidence 'result.json')
   Write-Host 'PASS Windows native install, visible desktop and in-place upgrade'
 } finally {
   Stop-Desktop
