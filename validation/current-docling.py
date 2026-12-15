@@ -20,7 +20,8 @@ for row, phrase in enumerate(['Invoice reference Cedar Valley', 'Payment total 7
     drawing.text((100, 130 + row * 150), phrase, font=ImageFont.truetype(str(font), 61), fill='black')
 scan = evidence / 'scan.pdf'
 image.save(scan, format='PDF', resolution=150)
-page = pypdfium2.PdfDocument(scan)[0]
+document = pypdfium2.PdfDocument(scan)
+page = document[0]
 assert not page.get_textpage().get_text_range().strip()
 results = []
 for root in [Path(argument).resolve() for argument in sys.argv[3:]]:
@@ -30,7 +31,7 @@ for root in [Path(argument).resolve() for argument in sys.argv[3:]]:
         ('ocr', scan, 'Cedar Valley'),
     ]:
         out = evidence / f'{root.name}-{mode}.md'
-        env = {**os.environ, 'SAG_CONVERSION_SETTINGS': json.dumps({'ocr': mode == 'ocr'})}
+        env = {**os.environ, 'SAG_CONVERSION_SETTINGS': json.dumps({'do_ocr': mode == 'ocr'})}
         with out.with_suffix('.log').open('w') as log:
             subprocess.run([sys.executable,root/'core/src/docling_runner.py',pdf,'--output-file',out,
                             '--artifacts-path',component/'models','--pdf-backend','pypdfium2'],
