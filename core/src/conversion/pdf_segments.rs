@@ -264,6 +264,7 @@ fn emit_snapshot(
     report: &mut impl FnMut(Attempt),
 ) {
     let mut progress = SegmentProgress {
+        unit: None,
         total: states.len(),
         ..Default::default()
     };
