@@ -425,7 +425,7 @@ async fn match_files(
         let tools = crate::sag_mcp::SagTools {
             store:service.store.clone(), http:service.model_http(), data_dir:service.data_dir.clone(),
             settings:service.store.settings()?, scope:files, references:Vec::new(), enabled:Vec::new(),
-            cancel:cancel.clone(), progress:std::sync::Arc::new(|_, _| {}),
+            cancel:cancel.clone(), progress:std::sync::Arc::new(|_, _, _| {}),
         };
         let timeout = requested.timeout;
         let bases = selected.iter().map(PathBuf::from).collect();

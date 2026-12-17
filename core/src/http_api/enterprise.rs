@@ -716,7 +716,7 @@ async fn deep(
         references: Vec::new(),
         enabled: vec!["search".into()],
         cancel,
-        progress: Arc::new(|_, _| {}),
+        progress: Arc::new(|_, _, _| {}),
     };
     Ok(tools
         .search_authorized(json!({"query":query}), authorize)
@@ -1075,7 +1075,7 @@ async fn answer(
             references,
             enabled,
             cancel: cancel.clone(),
-            progress: Arc::new(|_, _| {}),
+            progress: Arc::new(|_, _, _| {}),
         },
         http.control.clone(),
         caller.clone(),
