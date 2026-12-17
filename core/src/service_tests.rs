@@ -2223,3 +2223,6 @@ async fn web_clients_cannot_configure_or_test_local_mineru_commands() {
     };
     assert!(test_err.contains("主机"), "{test_err}");
 }
+
+#[path = "scheduled_service_tests.rs"]
+mod scheduled_service_tests;

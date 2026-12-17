@@ -1,0 +1,361 @@
+use super::*;
+use sag_protocol::scheduled::{Action, Range, Task};
+use serde_json::Value;
+use std::fs;
+
+async fn tasks(client: &Client, action: Action) -> Value {
+    let Output::Api(data) = call(client, Operation::ScheduledTasks { action }).await else {
+        panic!("task snapshot")
+    };
+    data
+}
+async fn run(client: &Client, id: &str) -> Value {
+    tasks(client, Action::Run { id: id.to_owned() }).await;
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let data = tasks(client, Action::List).await;
+            if data["tasks"][0]["status"] != "running" {
+                break data;
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scheduled_report_keeps_local_figures_and_skips_its_own_output() {
+    let (dir, client, server) = start().await;
+    let arrived = Arc::new(AtomicUsize::new(0));
+    let hold = Arc::new(AtomicBool::new(true));
+    let (url, model) = model_server(false, hold.clone(), arrived.clone()).await;
+    configure(&client, url, false).await;
+    let Output::Settings(mut settings) = call(&client, Operation::GetSettings).await else {
+        panic!("settings")
+    };
+    settings.answer.models.push("default-model".into());
+    settings.answer.model = "default-model".into();
+    call(
+        &client,
+        Operation::SaveSettings {
+            settings,
+            answer_key: String::new(),
+            jev_key: String::new(),
+            mineru_key: String::new(),
+            mcp_credentials: None,
+        },
+    )
+    .await;
+    let root = dir.path().join("library");
+    let source = root.join("资料");
+    fs::create_dir_all(&source).unwrap();
+    let png = crate::figures::test_png(300, 200, 1);
+    fs::write(source.join("figure 1.png"), &png).unwrap();
+    fs::write(
+        root.join("outside.png"),
+        crate::figures::test_png(300, 200, 2),
+    )
+    .unwrap();
+    for i in 1..=4 {
+        fs::write(
+            source.join(format!("update-{i}.md")),
+            format!("第{i}项进度"),
+        )
+        .unwrap();
+    }
+    fs::write(source.join("note.md"),"项目进度\n![进度图](figure%201.png)\n![重复](figure%201.png)\n![其他](../outside.png)\n![网络](https://example.org/img.png)").unwrap();
+    call(
+        &client,
+        Operation::AddRoot {
+            path: root.display().to_string(),
+        },
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(10),async{
+        loop{
+            if matches!(call(&client,Operation::ListFiles).await,Output::Files(files) if files.iter().filter(|f| f.path.ends_with(".md")).count()==5){break;}
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }).await.unwrap();
+    let parent = source.display().to_string();
+    let output = tasks(
+        &client,
+        Action::CreateFolder {
+            parent: parent.clone(),
+            name: "周报".into(),
+        },
+    )
+    .await;
+    let mut task = Task {
+        id: String::new(),
+        name: "周报 A".into(),
+        prompt: "总结进展".into(),
+        model: String::new(),
+        sources: vec![parent],
+        output: output.as_str().unwrap().into(),
+        range: Range::Changes,
+        frequency: None,
+        month: None,
+        day: 5,
+        time: "18:00".into(),
+        enabled: false,
+        template: "weekly".into(),
+    };
+    let default = tasks(&client, Action::Estimate { task: task.clone() }).await;
+    assert_eq!(default["model"], "default-model");
+    task.model = "missing".into();
+    let rejected = client
+        .call(
+            Operation::ScheduledTasks {
+                action: Action::Estimate { task: task.clone() },
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .err()
+        .expect("unconfigured model must be rejected");
+    assert!(rejected
+        .to_string()
+        .contains("请先在设置中添加这个问答模型"));
+    task.model = "test".into();
+    let saved = tasks(&client, Action::Save { task }).await;
+    let id = saved["tasks"][0]["task"]["id"].as_str().unwrap();
+    assert!(saved["tasks"][0]["due"].is_null());
+    let other = Client::connect(&dir.path().join("data"))
+        .await
+        .unwrap()
+        .unwrap();
+    let mut own = client.subscribe();
+    let mut foreign = other.subscribe();
+    let estimate = tasks(
+        &client,
+        Action::Estimate {
+            task: serde_json::from_value(saved["tasks"][0]["task"].clone()).unwrap(),
+        },
+    )
+    .await;
+    assert_eq!(estimate["model"], "test");
+    assert_eq!(estimate["count"], 5);
+    assert_eq!(estimate["batches"], 1);
+    assert_eq!(estimate["request_inputs"][0], estimate["input_tokens"]);
+    assert!(estimate["input_tokens"].as_u64().unwrap() > 0);
+    assert!(estimate["output_tokens"].as_u64().unwrap() > 0);
+    assert_eq!(arrived.load(Ordering::SeqCst), 0);
+    let preview = tasks(
+        &client,
+        Action::Preview {
+            task: serde_json::from_value(saved["tasks"][0]["task"].clone()).unwrap(),
+            preview_id: Some("trial".into()),
+        },
+    );
+    let progress = || {
+        tasks(
+            &client,
+            Action::Progress {
+                id: "preview:trial".into(),
+            },
+        )
+    };
+    let monitor = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while arrived.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let p = progress().await;
+        hold.store(false, Ordering::SeqCst);
+        assert_eq!(p["stage"], "writing");
+        assert_eq!(p["model"], "test");
+        assert_eq!(p["read"], 5);
+        assert_eq!(p["total"], 5);
+        assert!(tasks(&client, Action::Progress { id: id.into() })
+            .await
+            .is_null());
+    };
+    let (preview, ()) = tokio::join!(preview, monitor);
+    assert!(progress().await.is_null());
+    let draft = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let ServiceEvent::TaskPreviewDelta { id, text } = own.recv().await.unwrap().event {
+                assert_eq!(id, "preview:trial");
+                break text;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(draft, "完成");
+    assert_eq!(preview["count"], 5);
+    let body = preview["body"].as_str().unwrap();
+    assert!(
+        body.contains("![进度图](figure%201.png)") && !body.contains("outside.png"),
+        "{body}"
+    );
+    assert_eq!(fs::read_dir(output.as_str().unwrap()).unwrap().count(), 0);
+    assert_eq!(tasks(&client, Action::List).await, saved);
+    let history = Action::History { id: id.to_owned() };
+    assert_eq!(tasks(&client, history.clone()).await, serde_json::json!([]));
+    assert!(arrived.load(Ordering::SeqCst) > 0);
+    hold.store(true, Ordering::SeqCst);
+    let requests = arrived.load(Ordering::SeqCst);
+    let monitor = async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while arrived.load(Ordering::SeqCst) == requests {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let p = tasks(&client, Action::Progress { id: id.into() }).await;
+        hold.store(false, Ordering::SeqCst);
+        assert_eq!(p["stage"], "writing");
+        assert_eq!(p["model"], "test");
+        assert_eq!(p["total"], 5);
+    };
+    let (data, ()) = tokio::join!(run(&client, id), monitor);
+    for events in [&mut own, &mut foreign] {
+        while let Ok(event) = events.try_recv() {
+            assert!(!matches!(
+                event.event,
+                ServiceEvent::TaskPreviewDelta { .. }
+            ));
+        }
+    }
+    assert!(tasks(&client, Action::Progress { id: id.into() })
+        .await
+        .is_null());
+    assert_eq!(data["tasks"][0]["status"], "complete", "{data}");
+    let report = Path::new(data["results"][0]["path"].as_str().unwrap());
+    let markdown = fs::read_to_string(report).unwrap();
+    for i in 1..=4 {
+        let filename = format!("update-{i}.md");
+        assert!(body.contains(&filename) && markdown.contains(&filename));
+    }
+    assert_eq!(markdown.matches("![").count(), 1, "{markdown}");
+    assert!(
+        markdown.contains("![进度图](") && markdown.contains("note.md"),
+        "{markdown}"
+    );
+    let images = fs::read_dir(report.with_extension("assets"))
+        .unwrap()
+        .map(|p| p.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(images.len(), 1);
+    assert_eq!(fs::read(&images[0]).unwrap(), png);
+    assert!(
+        matches!(call(&client,Operation::LoadImage{path:images[0].display().to_string()}).await,Output::Text(src) if src.starts_with("data:image/png;base64,"))
+    );
+    let calls = arrived.load(Ordering::SeqCst);
+    assert!(calls > 0);
+    let next = run(&client, id).await;
+    assert_eq!(next["tasks"][0]["status"], "unchanged", "{next}");
+    assert!(next["tasks"][0]["last_run"].is_number());
+    assert_ne!(next["tasks"][0]["last_run"], data["tasks"][0]["last_run"]);
+    assert_eq!(arrived.load(Ordering::SeqCst), calls);
+    let runs = tasks(&client, history.clone()).await;
+    assert_eq!(runs.as_array().unwrap().len(), 2);
+    assert_eq!(runs[0]["status"], "unchanged");
+    assert!(runs[0]["usage"].is_null());
+    assert_eq!(runs[1]["status"], "complete");
+    assert!(runs[1]["elapsed_ms"].is_number());
+    assert_eq!(runs[1]["report_created"], data["results"][0]["created"]);
+    assert_eq!(runs[1]["usage"]["model"], "test");
+    assert_eq!(runs[1]["usage"]["calls"], serde_json::json!([[742,18]]));
+    let enabled = tasks(
+        &client,
+        Action::Enable {
+            id: id.into(),
+            enabled: true,
+        },
+    )
+    .await;
+    assert!(enabled["tasks"][0]["due"].is_number());
+    let mut task: Task = serde_json::from_value(enabled["tasks"][0]["task"].clone()).unwrap();
+    task.range = Range::All;
+    tasks(&client, Action::Save { task }).await;
+    stop(&client, server).await;
+    // Emulate a missed run while the local service was offline. The real
+    // scheduler ticks at startup and must create exactly one additional file.
+    let data_dir = dir.path().join("data");
+    rusqlite::Connection::open(data_dir.join("sag.sqlite"))
+        .unwrap()
+        .execute("UPDATE scheduled_tasks SET due=0", [])
+        .unwrap();
+    let server = tokio::spawn(crate::server::run(data_dir.clone()));
+    let (client, second) = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if let Some(client) = Client::connect(&data_dir).await.unwrap() {
+                let state = tasks(&client, Action::List).await;
+                assert_ne!(state["tasks"][0]["status"], "failed", "{state}");
+                if state["results"].as_array().unwrap().len() == 2
+                    && state["tasks"][0]["status"] == "complete"
+                {
+                    break (client, state);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(second["tasks"][0]["due"].as_i64().unwrap() > crate::store::now());
+    let new_file = Path::new(second["results"][0]["path"].as_str().unwrap());
+    assert_ne!(report, new_file);
+    assert!(new_file.is_file());
+    assert_eq!(fs::read_to_string(report).unwrap(), markdown);
+    assert!(!fs::read_to_string(new_file).unwrap().contains("[S6]"));
+    let runs = tasks(&client, history.clone()).await;
+    assert_eq!(runs.as_array().unwrap().len(), 3);
+    assert_eq!(runs[0]["report_created"], second["results"][0]["created"]);
+    let folder = report.parent().unwrap();
+    let moved = root.join("moved");
+    fs::rename(folder, &moved).unwrap();
+    let failed = run(&client, id).await;
+    fs::rename(&moved, folder).unwrap();
+    let runs = tasks(&client, history.clone()).await;
+    assert_eq!(runs[0]["status"], "failed");
+    assert!(runs[0]["error"].is_string());
+    assert_eq!(runs[0]["error"], failed["tasks"][0]["error"]);
+    let final_state = tasks(&client, Action::Remove { id: id.into() }).await;
+    assert_eq!(tasks(&client, history).await, serde_json::json!([]));
+    assert!(final_state["tasks"].as_array().unwrap().is_empty());
+    assert_eq!(final_state["results"], second["results"]);
+    assert!(report.exists());
+    stop(&client, server).await;
+    model.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn scheduled_templates_are_independent_of_tasks() {
+    let (_dir, client, server) = start().await;
+    let first = tasks(
+        &client,
+        Action::SaveTemplate {
+            id: String::new(),
+            name: " 周报 ".into(),
+            prompt: "进度".into(),
+        },
+    )
+    .await;
+    assert_eq!(first["templates"][0]["name"], "周报");
+    let id = first["templates"][0]["id"].as_str().unwrap().to_owned();
+    tasks(
+        &client,
+        Action::SaveTemplate {
+            id: id.clone(),
+            name: "月报".into(),
+            prompt: "总结".into(),
+        },
+    )
+    .await;
+    let state = tasks(&client, Action::List).await;
+    assert_eq!(state["templates"].as_array().unwrap().len(), 1);
+    assert_eq!(state["templates"][0]["prompt"], "总结");
+    let removed = tasks(&client, Action::RemoveTemplate { id }).await;
+    assert_eq!(removed["templates"], serde_json::json!([]));
+    assert_eq!(removed["tasks"], serde_json::json!([]));
+    stop(&client, server).await;
+}
