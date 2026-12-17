@@ -13,5 +13,6 @@
 | [npm publishing](npm-publishing.md) | Native CLI packaging and npm distribution |
 | [In-app update publishing](app-update-publishing.md) | Update signing, package creation, release files and validation |
 | [Standalone service plan](service-unification-plan.md) | Shared-service migration plan and local acceptance results |
+| [Enterprise evolution plan](enterprise-evolution-plan.md) | Enterprise P0–P4 priorities, implementation steps and acceptance criteria |
 
 The source code is authoritative for current behavior. Planning documents distinguish the intended design from the implemented architecture.
