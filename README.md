@@ -11,11 +11,11 @@
 
 **企业版 · 团队协作**<br />
 部署在 Linux 服务器，通过浏览器访问；支持租户、成员和目录权限。<br />
-[下载企业版 0.1.1 · Linux x86_64](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.1)
+[下载企业版 0.1.3 · Linux x86_64](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.3)
 
 **个人版 · 自主使用**<br />
 整理个人资料，使用桌面应用或个人网页；桌面应用无需登录企业服务。<br />
-[下载个人版 0.1.5 · Windows / macOS](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.5)
+[下载最新个人版 · Windows / macOS](https://github.com/CalmBuilder/Super-SAG/releases/latest)
 
 企业版和个人版采用同一工作台与底层能力，分别部署和使用。仓库默认 `main` 分支是个人版源码；企业版源码位于 `feature/enterprise-tenants` 分支，正式版使用独立的 `enterprise-v*` 标签。
 
@@ -38,7 +38,7 @@
 
 ### 企业版：在 Linux 服务器部署
 
-1. 打开[企业版 0.1.1 发布页](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.1)，下载 Linux x86_64 的安装包、`bundle-info.json`、`SHA256SUMS` 和 `README.txt` 到同一空目录。
+1. 打开[企业版 0.1.3 发布页](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.3)，下载 Linux x86_64 的安装包、`bundle-info.json`、`SHA256SUMS` 和 `README.txt` 到同一空目录。
 2. 本版的 `.tar.gz.part-0000` **就是完整安装包，只有这一个分卷**；GitHub 列出的 Source code 是源码快照。按发布页的 README 校验、解压后进入目录。
 3. 确保服务器安装了 OpenSSL，数据目录对运行服务的账号可写，并将示例 IP 换成服务器实际的局域网 IPv4：
 
@@ -53,11 +53,11 @@ export SAG_ENTERPRISE_LAN_IP=192.168.1.20
 
 初始化时设置首个系统管理员的口令。使用 `status` 显示的 HTTPS 地址访问；电脑或手机需要能连接服务器，并信任 `certificate` 显示的内网 CA。服务器首次启动会安装随包提供的共享 Docling 组件。
 
-[企业版部署、管理与备份](docs-site/content/docs/enterprise-web.mdx) · [本版已知限制](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.1)
+[企业版部署、管理与备份](docs-site/content/docs/enterprise-web.mdx) · [发布说明](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.3)
 
 ### 个人版：桌面与网页
 
-1. 从[个人版 0.1.5 发布页](https://github.com/CalmBuilder/Super-SAG/releases/tag/v0.1.5)下载 Windows 或 macOS 安装包。Windows x64 安装包未签名；macOS Apple Silicon / Intel 包为未公证的测试包，使用前请查看[安装说明](docs-site/content/docs/installation.mdx)。
+1. 从[最新个人版发布页](https://github.com/CalmBuilder/Super-SAG/releases/latest)下载 Windows 或 macOS 安装包。Windows x64 安装包未签名；macOS Apple Silicon / Intel 包为未公证的测试包，使用前请查看[安装说明](docs-site/content/docs/installation.mdx)。
 2. 打开应用，添加文件夹并等待索引；快速搜索无需模型密钥。需要问答时，在设置中配置回答模型。
 3. 需要从电脑或手机访问个人网页时，在 **设置 → 远程服务** 开启网页服务，并在浏览器输入主机实际地址与访问码。手机和主机需要网络互通。
 

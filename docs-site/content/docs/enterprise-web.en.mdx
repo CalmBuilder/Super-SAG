@@ -5,7 +5,7 @@ description: "Start the Linux enterprise web app with LAN HTTPS and tenant and f
 
 ## Start the enterprise web app
 
-[Enterprise 0.1.2](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.2) provides a Linux x86_64 deployment bundle. Enterprise source is on `feature/enterprise-tenants` and the `enterprise-v0.1.2` tag; the default `main` branch contains the personal source. Check out the enterprise source before building that edition.
+[Enterprise 0.1.3](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.3) provides a Linux x86_64 deployment bundle. Enterprise source is on `feature/enterprise-tenants` and the `enterprise-v0.1.3` tag; the default `main` branch contains the personal source. Check out the enterprise source before building that edition.
 
 On Linux, prepare an enterprise deployment directory that includes Docling (download the release bundle, or see the build instructions below), and run the following commands from that directory. The server needs OpenSSL; the launcher uses system Python 3 or the Python included in the bundle. Replace the example IP with the server's actual LAN IPv4 address and choose a data directory writable by the service account:
 
@@ -80,7 +80,7 @@ python3 scripts/package-enterprise-release.py \
   --bundle /path/to/enterprise-bundle --output /path/to/enterprise-assets
 ```
 
-Download the archive, matching `.bundle-info.json`, `.SHA256SUMS` and `.README.txt` for the same version and architecture into an empty directory. Enterprise 0.1.2 has one archive: `.tar.gz.part-0000` is the complete package and needs no other parts. GitHub Source code assets are source snapshots. For versions with multiple parts, download and combine them all. Follow the README to verify and extract; do not install if a file is missing or a checksum fails.
+Download the archive, matching `.bundle-info.json`, `.SHA256SUMS` and `.README.txt` for the same version and architecture into an empty directory. Enterprise 0.1.3 has one archive: `.tar.gz.part-0000` is the complete package and needs no other parts. GitHub Source code assets are source snapshots. For versions with multiple parts, download and combine them all. Follow the README to verify and extract; do not install if a file is missing or a checksum fails.
 
 Use `./app.sh init` and `./app.sh start` in the deployment directory as shown above. Super-SAG invokes Docling locally on the server; it does not expose a separate port or require a Docker container. When the launcher uses the bundled Python, it does not write bytecode into the deployment bundle, so the component remains verifiable. Installation includes a runtime probe. If the bundled component differs from the installed component, the service does not replace it silently: the operator must stop the service and explicitly update it. When manually updating a deployment bundle, import the component from its `enterprise-components/docling/` directory; to update to a new version, use a bundle containing that version and import its component. A source-tree deployment can also import a complete offline document component (the directory must contain `manifest.json`). After stopping the service, the operator can install the audio/video component online; this requires network access and sufficient disk space. An online download source for the document component is not currently configured.
 
