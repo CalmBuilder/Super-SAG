@@ -132,7 +132,7 @@ enum CliCommand {
     Api { #[command(subcommand)] action: api::ApiCommand },
     /// 初始化、维护或启动独立企业知识库。
     Enterprise(enterprise::Options),
-    /// 启动本地 MCP 服务（默认或使用 --stdio 通过标准输入输出提供 search / folders / match 工具）。
+    /// 启动本地 MCP 服务（默认或使用 --stdio 通过标准输入输出提供 search / folders / match / read 工具）。
     Mcp {
         /// 通过 stdio 传输运行 MCP 服务。
         #[arg(long)]
@@ -178,6 +178,18 @@ enum CliCommand {
     /// 从知识库移除当前目录、指定目录或文件，保留本地文件。
     Remove {
         path: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// 按行读取知识库中已索引的文件。
+    Read {
+        path: PathBuf,
+        /// 从这一行开始读取，行号从 1 开始。
+        #[arg(long, default_value_t = 1)]
+        start_line: usize,
+        /// 每页最多返回的行数。
+        #[arg(long, default_value_t = READ_DEFAULT_LINES)]
+        limit: usize,
         #[arg(long)]
         json: bool,
     },
@@ -510,6 +522,9 @@ fn run(args: Args, interrupted: Arc<Interrupt>) -> Result<i32> {
             json,
             10,
         ),
+        Some(CliCommand::Read { path, start_line, limit, json }) => (
+            Command::Read { start_line, limit }, cwd.join(path), json, args.timeout,
+        ),
         None => (
             if args.extended_regexp || args.fixed_strings { Command::Match(MatchRequest {
                 paths: search_paths,
@@ -605,6 +620,16 @@ fn run(args: Args, interrupted: Arc<Interrupt>) -> Result<i32> {
         Response::Removed { path } => {
             if json { println!("{}", serde_json::json!({"path":path})); }
             else { println!("已从知识库移除：{path}\n本地文件已保留。"); }
+        }
+        Response::Read(page) => {
+            if json {
+                println!("{}", serde_json::to_string(&page)?);
+            } else {
+                print!("{}", page.content);
+                if let Some(next) = page.next_start_line {
+                    eprintln!("下一页：--start-line {next}");
+                }
+            }
         }
         Response::Matches(mut output) => {
             if args.matching.quiet { return Ok(if output.matched { 0 } else { 1 }); }
