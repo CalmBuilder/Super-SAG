@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+tag=$1
+source_sha=$2
+asset_dir=$3
+notes=$4
+latest=$5
+title=$6
+repo=CalmBuilder/Super-SAG
+test -n "$GH_TOKEN"
+redraft() {
+    gh api "repos/$repo/releases" --paginate --jq ".[]|select(.tag_name==\"$tag\")"
+}
+receipt=$(redraft)
+if [ -z "$receipt" ]; then
+    gh release create "$tag" --repo "$repo" --target "$source_sha" --draft --latest=false --title "$title" --notes-file "$notes" "$asset_dir"/*
+    receipt=$(redraft)
+fi
+jq -e --arg target "$source_sha" '.draft and .target_commitish==$target' <<< "$receipt" > /dev/null
+release_id=$(jq -r .id <<< "$receipt")
+locally="$asset_dir/.verified-digests.tmp"
+(
+    cd "$asset_dir"
+    sha256sum -- *
+) > "$locally"
+while read -r sha file; do
+    asset=$(jq -ce --arg file "$file" '.assets[] | select(.name==$file)' <<< "$receipt")
+    asset_id=$(jq -r .id <<< "$asset")
+    remote_sha=$(jq -r '.digest // empty' <<< "$asset")
+    if [ -z "$remote_sha" ]; then
+        remote_sha="sha256:$(gh api "repos/$repo/releases/assets/$asset_id" --header 'Accept: application/octet-stream' | sha256sum | cut -d' ' -f1)"
+    fi
+    test "$remote_sha" = "sha256:$sha"
+    printf 'Verified draft asset: %s %s\n' "$sha" "$file"
+done < "$locally"
+rm -- "$locally"
+test "$(jq '.assets|length' <<< "$receipt")" = "$(find "$asset_dir" -maxdepth 1 -type f | wc -l)"
+gh release edit "$tag" --repo "$repo" --draft=false --latest="$latest"
+public=$(gh api "repos/$repo/releases/$release_id")
+jq -e --arg tag "$tag" '.draft==false and .tag_name==$tag' <<< "$public" > /dev/null
+ref=$(gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha)
+test "$ref" = "$source_sha"
+jq '{tag_name,html_url,published_at,asset_names:[.assets[].name]}' <<< "$public"

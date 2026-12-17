@@ -2,6 +2,10 @@ name: Super-SAG dual release candidate acceptance
 on:
   workflow_dispatch:
     inputs:
+      publish_enterprise:
+        description: Publish the enterprise candidate after browser acceptance.
+        type: boolean
+        default: false
       replay_windows:
         description: Verify the staged Windows candidate from the original candidate run.
         type: boolean
@@ -10,7 +14,7 @@ permissions:
   contents: read
 jobs:
   macos:
-    if: ${{ !inputs.replay_windows }}
+    if: ${{ !inputs.replay_windows && !inputs.publish_enterprise }}
     env:
       SOURCE: ce92a03fe48ef89d340973af9f42801d496aae6c
     strategy:
@@ -76,7 +80,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
   windows:
-    if: ${{ !inputs.replay_windows }}
+    if: ${{ !inputs.replay_windows && !inputs.publish_enterprise }}
     env:
       SOURCE: ce92a03fe48ef89d340973af9f42801d496aae6c
     runs-on: windows-2025
@@ -137,7 +141,7 @@ jobs:
           path: evidence/windows-personal/
           if-no-files-found: error
   enterprise:
-    if: ${{ !inputs.replay_windows }}
+    if: ${{ !inputs.replay_windows && !inputs.publish_enterprise }}
     env:
       SOURCE: 9ea7fdd244dbd43b81a97a8b0a570a7573d4ed6e
       ASSET: super-sag-enterprise-v0.1.3-linux-x86_64
@@ -203,7 +207,7 @@ jobs:
           path: ${{ runner.temp }}/packaged-ocr.json
           if-no-files-found: error
   verify-windows-artifact:
-    if: inputs.replay_windows
+    if: inputs.replay_windows && !inputs.publish_enterprise
     runs-on: windows-2025
     permissions:
       contents: read
@@ -236,3 +240,34 @@ jobs:
           name: windows-upgrade-0.1.7
           path: evidence/windows-personal/
           if-no-files-found: error
+  publish-accepted-enterprise:
+    if: inputs.publish_enterprise && github.repository == 'CalmBuilder/Super-SAG'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: '50058869843'
+          name: verified-enterprise-release-assets
+          path: accepted-enterprise-assets
+      - name: Verify accepted archive bytes and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_ARCHIVE: 7cc452be06b6a27e7514365aa49a45a167fe1148415358956bd03ef82eb043a1
+          SOURCE: 9ea7fdd244dbd43b81a97a8b0a570a7573d4ed6e
+        run: |
+          set -euo pipefail
+          cd accepted-enterprise-assets
+          stem=super-sag-enterprise-v0.1.3-linux-x86_64
+          sha256sum -c "$stem.SHA256SUMS"
+          test "$(sha256sum "$stem.tar.gz.part-0000" | cut -d' ' -f1)" = "$EXPECTED_ARCHIVE"
+          test "$(jq -r .source_checkout_commit "$stem.bundle-info.json")" = "$SOURCE"
+          cd ..
+          validation/publish-verified-release enterprise-v0.1.3 "$SOURCE" accepted-enterprise-assets validation/enterprise-release-notes.md false 'Super-SAG Enterprise v0.1.3'
