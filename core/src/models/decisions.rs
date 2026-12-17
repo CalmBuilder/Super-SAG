@@ -354,6 +354,10 @@ mod tests {
             5,
             &Default::default(),
             &CancellationToken::new(),
+            &std::sync::atomic::AtomicUsize::new(0),
+            &std::sync::atomic::AtomicUsize::new(1),
+            &std::sync::Mutex::new(None),
+            &|_| {},
         )
         .await
         .unwrap();
