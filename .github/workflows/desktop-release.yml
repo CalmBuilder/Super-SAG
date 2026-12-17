@@ -1,10 +1,16 @@
 name: Super-SAG dual release candidate acceptance
 on:
   workflow_dispatch:
+    inputs:
+      replay_windows:
+        description: Verify the staged Windows candidate from the original candidate run.
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   macos:
+    if: ${{ !inputs.replay_windows }}
     env:
       SOURCE: ce92a03fe48ef89d340973af9f42801d496aae6c
     strategy:
@@ -70,6 +76,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
   windows:
+    if: ${{ !inputs.replay_windows }}
     env:
       SOURCE: ce92a03fe48ef89d340973af9f42801d496aae6c
     runs-on: windows-2025
@@ -130,6 +137,7 @@ jobs:
           path: evidence/windows-personal/
           if-no-files-found: error
   enterprise:
+    if: ${{ !inputs.replay_windows }}
     env:
       SOURCE: 9ea7fdd244dbd43b81a97a8b0a570a7573d4ed6e
       ASSET: super-sag-enterprise-v0.1.3-linux-x86_64
@@ -193,4 +201,38 @@ jobs:
         with:
           name: packaged-enterprise-ocr
           path: ${{ runner.temp }}/packaged-ocr.json
+          if-no-files-found: error
+  verify-windows-artifact:
+    if: inputs.replay_windows
+    runs-on: windows-2025
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 15
+    env:
+      SOURCE: ce92a03fe48ef89d340973af9f42801d496aae6c
+      GH_TOKEN: ${{ github.token }}
+      PYTHONUTF8: '1'
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13.9'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: '50058869843'
+          name: staged-windows-0.1.7
+          path: staged-windows
+      - name: Verify the same installer using the published 0.1.6 baseline
+        shell: pwsh
+        run: |
+          & validation/windows-upgrade.ps1 -Candidate "$env:GITHUB_WORKSPACE/staged-windows" -SourceSha "$env:SOURCE" -Product personal
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-upgrade-0.1.7
+          path: evidence/windows-personal/
           if-no-files-found: error

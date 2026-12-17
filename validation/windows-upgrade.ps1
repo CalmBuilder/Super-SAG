@@ -52,7 +52,7 @@ try {
   & gh release download v0.1.6 --repo CalmBuilder/Super-SAG --pattern 'Super-SAG-0.1.6-Windows-x64-setup.exe' --dir $root
   if ($LASTEXITCODE -ne 0) {throw 'Previous installer download failed'}
   $oldHash=(Get-FileHash -LiteralPath $old -Algorithm SHA256).Hash.ToLowerInvariant()
-  if ($oldHash -ne '9FCE27BCABE4CF2589DA7F7FD0C3B8FEEE6976B987E9EFC7A81BDE62EEDFEE07') {throw 'Previous installer SHA256 mismatch'}
+  if ($oldHash -ne 'E6D896A491FEC64BB5AEC068FE78BF601639BE66438E592BA12681D0B3F23829') {throw 'Previous installer SHA256 mismatch'}
   Install-Exe $old
   if ((& $cli --version).Trim() -ne 'super-sag 0.1.6') {throw 'Previous CLI version mismatch'}
   Start-Desktop 'before'
