@@ -282,7 +282,7 @@ fn match_documents(
         references: vec![],
         enabled: vec![],
         cancel: cancel.clone(),
-        progress: Arc::new(|_, _| {}),
+        progress: Arc::new(|_, _, _| {}),
     };
     let request = MatchRequest {
         paths: bases.clone(),

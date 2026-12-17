@@ -2632,5 +2632,16 @@
 "显示全部 {value0} 张": "Show all {value0}",
 "收起图片": "Show fewer",
 "查看引用原文": "View cited source",
-"图片不可用": "Image unavailable"
+"图片不可用": "Image unavailable",
+  "{value0} 分 {value1} 秒": "{value0}m {value1}s",
+  "第 {value0}/{value1} 轮": "Round {value0}/{value1}",
+  "{value0} 个候选片段": "{value0} candidate passages",
+  "已完成 {value0}/{value1} 批": "{value0}/{value1} batches completed",
+  "已耗时 {value0}": "Elapsed {value0}",
+  "后台运行中": "Running in background",
+  "决策模型仍在处理中，已收到后台心跳，可随时停止": "The decision model is still processing (backend heartbeat active). You can stop anytime.",
+  "决策模型仍在处理中，可随时停止": "The decision model is still processing. You can stop anytime.",
+  "模型响应较慢，正在第 {value0} 次重试": "Model response is slow; retrying (attempt {value0})",
+  "候选超出单批上限，正在拆分批次重试": "Candidates exceeded the per-batch limit; splitting batches and retrying",
+  "正在切换兼容评分协议重试": "Switching to compatible scoring protocol and retrying"
 }

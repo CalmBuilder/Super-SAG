@@ -928,7 +928,7 @@ async fn summarize_search(
                 emit(app, "query-progress", Progress {
                     id: id.clone(), stage: "正在总结搜索结果".into(),
                     delta: Some(delta.into()), reasoning_delta: None, reasoning_block: None,
-                    replace: false, count: plan.evidence.len(), tool: None,
+                    search: None,
                 });
             }).await?;
         let mut context = plan.context;
@@ -1119,6 +1119,7 @@ async fn execute_query(
                             call: call.clone(),
                             finished,
                         }),
+                        search: None,
                     },
                 );
             };
@@ -1243,7 +1244,7 @@ async fn execute_query(
                         references: q.references.clone(),
                         enabled,
                         cancel: cancel.clone(),
-                        progress: Arc::new(move |stage, count| {
+                        progress: Arc::new(move |stage, count, search| {
                             emit(
                                 &app,
                                 "query-progress",
@@ -1252,10 +1253,11 @@ async fn execute_query(
                                     stage: stage.into(),
                                     delta: None,
                                     reasoning_delta: None,
-                        reasoning_block: None,
+                                    reasoning_block: None,
                                     replace: false,
                                     count,
                                     tool: None,
+                                    search,
                                 },
                             )
                         }),
@@ -1306,7 +1308,27 @@ async fn execute_query(
             Ok(retrieval::SearchOutput { results, trace })
         } else {
             let jev_key = models::jev_secret(&state.data_dir, &settings.jev)?;
-            retrieval::search(
+            let tracker = Arc::new(retrieval::SearchProgressTracker::new(
+                settings.retrieval.max_hops + 1,
+            ));
+            let emit_search = |stage: &str, count: usize, search: crate::types::SearchProgress| {
+                emit(
+                    app,
+                    "query-progress",
+                    Progress {
+                        replace: false,
+                        id: q.id.clone(),
+                        stage: stage.into(),
+                        delta: None,
+                        reasoning_delta: None,
+                        reasoning_block: None,
+                        count,
+                        tool: None,
+                        search: Some(search),
+                    },
+                );
+            };
+            retrieval::search_with_details(
                 &state.store,
                 &q.question,
                 &q.scope,
@@ -1316,8 +1338,10 @@ async fn execute_query(
                     let key = &jev_key;
                     let settings = &settings;
                     let http = &http;
+                    let tracker = tracker.clone();
+                    let emit_search = &emit_search;
                     async move {
-                        models::score_with_runtime(
+                        models::score_with_runtime_progress(
                             http,
                             &settings.jev,
                             key,
@@ -1327,11 +1351,18 @@ async fn execute_query(
                             settings.timeout_secs,
                             &settings.runtime,
                             cancel,
+                            |update| {
+                                let (stage, count, search) = tracker.score(update);
+                                emit_search(stage, count, search);
+                            },
                         )
                         .await
                     }
                 },
-                |stage, count| notify(stage, None, count, None),
+                |update| {
+                    let (stage, count, search) = tracker.retrieval(update);
+                    emit_search(stage, count, search);
+                },
             )
             .await
         }
