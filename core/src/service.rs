@@ -928,6 +928,7 @@ async fn summarize_search(
                 emit(app, "query-progress", Progress {
                     id: id.clone(), stage: "正在总结搜索结果".into(),
                     delta: Some(delta.into()), reasoning_delta: None, reasoning_block: None,
+                    replace: false, count: plan.evidence.len(), tool: None,
                     search: None,
                 });
             }).await?;
