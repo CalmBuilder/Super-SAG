@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 0.1.7
+
+- **定时写作**。在个人桌面工作区选择资料和输出文件夹，按模板试写或定时生成 Markdown。任务支持用量预估和运行历史。
+- **深度检索**。显示检索阶段和后台运行状态，改进选中段落内的扩展和排序。
+- **按行读取**。CLI 和 MCP 可按行读取已索引文本，并沿用已有访问权限。
+- **模型推理**。改进 DeepSeek 工具调用中的推理回传，并中止部分模型重复输出的推理。
+
+### English
+
+- **Scheduled writing**. Choose sources and an output folder in the personal desktop workspace. Preview a template or schedule Markdown generation, with usage estimates and run history.
+- **Deep search**. Show search stages and background activity, and improve passage expansion and ranking within the selection.
+- **Read text by line**. The CLI and MCP can read indexed text by line under existing access permissions.
+- **Model reasoning**. Improve reasoning replay during DeepSeek tool calls and stop repeated reasoning from certain models.
+
 ## 0.1.6
 
 - **添加文件与重新索引**。桌面端可将多个文件复制到资料文件夹，同名文件自动编号。桌面和个人网页可单独重建已索引的文件，原件保留。
