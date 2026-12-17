@@ -312,7 +312,7 @@ it('总览空白区域支持导入，文件夹内部也可添加文件，文件�
  document.querySelector<HTMLButtonElement>('.share-dialog [aria-label="关闭"]')!.click();await tick();
  await open('/notes');
  await openMenu();
- expect([...document.querySelectorAll('#context-menu .menu-item')].map(item=>item.textContent?.trim())).toEqual(['新建文档','添加文件','接收分享']);
+ expect([...document.querySelectorAll('#context-menu .menu-item')].map(item=>item.textContent?.trim())).toEqual(['新建文档','新建文件夹','添加文件','接收分享']);
  [...document.querySelectorAll<HTMLElement>('#context-menu .menu-item')].find(item=>item.textContent?.trim()==='接收分享')!.click();
  await vi.waitFor(()=>expect(document.querySelector('.share-dialog')).not.toBeNull());
  expect(document.querySelector('[role="tablist"]')).toBeNull();

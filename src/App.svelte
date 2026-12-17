@@ -19,6 +19,19 @@
  import IndexStatusCard from './components/IndexStatusCard.svelte';
  import DoclingDownload from './components/DoclingDownload.svelte';
  import DocumentQuestion from './components/DocumentQuestion.svelte';
+ import ScheduledTasks from './components/ScheduledTasks.svelte';
+ import NewFolder from './components/NewFolder.svelte';
+ let folderParent='';
+ let taskResume:{tab:'recent'|'manage';filter:string;scroll:number;query?:string}|null=null;
+ let taskDocument='';
+ async function createdDirectory(){
+  const parent=folderParent;
+  folderParent='';
+  try {
+   cache={...cache,[parent]:await api<Entry[]>('list_entries',{path:parent})};
+   libraryRevision++;
+  } catch(error){notify($t(String(error)))}
+ }
  import SaveNoteDialog from './components/SaveNoteDialog.svelte';
  import NoteStatus from './components/NoteStatus.svelte';
  import type {NoteDetail,NoteSourceStatus,NoteSummary} from './lib/types';
@@ -430,9 +443,9 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
   if(failures.length<paths.length){await refresh();notify($t('已添加 {value0} 个文件夹，正在后台建立索引，大文件夹可能耗时数分钟',{value0:paths.length-failures.length}))}
   return failures;
  }
- async function edit(path:string,terms:string[]=[],origin='',citation?:Candidate,navigation:'context'|'library'='context'){
+ async function edit(path:string,terms:string[]=[],origin='',citation?:Candidate,navigation:'context'|'library'|'task'='context'){
   const request=nextDocumentReadRequest();
-  const viewFirst=settings?.editor_open_mode!=='edit';
+  const viewFirst=navigation!=='task'&&settings?.editor_open_mode!=='edit';
   const trace=beginDocumentTrace(viewFirst||!isMarkdown(path)?'readonly':'editor');
   if(!await protect()||request!==documentReadRequest){trace.cancel();return;}
   loadingDocument=request;
@@ -457,7 +470,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
     readOnlyDoc=doc;draft=null;dirty=false;selected=dirname(doc.source_path??path);view='document';source=null;
     noteDetail=null;noteRequest++;
     if(trace.enabled){await tick();void afterDocumentPaint(trace,()=>!appDisposed&&request===documentReadRequest&&readOnlyDoc===doc);}return;}
-   editorMode=viewFirst||enterprise&&enterpriseLevel(path)<2?'view':'edit';draft={...doc,is_new:false};dirty=false;selected=dirname(doc.source_path??path);EditorComponent=editor;view='editor';source=null;
+   taskDocument=navigation==='task'?path:'';editorMode=viewFirst||enterprise&&enterpriseLevel(path)<2?'view':'edit';draft={...doc,is_new:false};dirty=false;selected=dirname(doc.source_path??path);EditorComponent=editor;view='editor';source=null;
    noteDetail=null;if(isNote(doc.body))void loadNote(doc.path);else noteRequest++;
   }catch(e){trace.cancel();if(current())notify($t(String(e)))}
   finally{if(request===documentReadRequest)loadingDocument=0;}
@@ -500,6 +513,10 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
   catch(e){notify($t(String(e)))}
  }
  async function returnToFiles(){
+  if(taskDocument&&draft?.path===taskDocument){
+   if(!await protect())return;
+   taskDocument='';draft=null;view='tasks';return;
+  }
   if(documentFromConversation){
    if(!await protect())return;documentFromConversation=false;view='ask';draft=null;readOnlyDoc=null;
    await tick();await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
@@ -586,6 +603,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
  function showBlankFileMenu(event:MouseEvent){
   const items=[
    {label:$t('新建文档'),glyph:'plus',run:()=>{void create()}},
+   ...(selected&&!web?[{label:$t('新建文件夹'),glyph:'plus',run:()=>folderParent=selected}]:[]),
    ...(selected&&!web?[{label:$t('添加文件'),glyph:'plus',run:()=>void importFiles(selected).catch(e=>notify($t(String(e))))}]:[]),
    ...(!selected?[{label:$t('导入数据'),glyph:'folder-up',run:()=>{folderPickerTab='imports';folderPickerDirectory='';folderPickerOpen=true}}]:[]),
    {label:$t('接收分享'),glyph:'download',run:()=>{shareDialog={path:'',code:'',directory:selected}}}
@@ -597,6 +615,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
    {label:$t("问答"),glyph:'chat',run:()=>folderQuery(path,'ask',file)},
    {label:$t("搜索"),glyph:'search',run:()=>folderQuery(path,'search',file)}
   ];
+  if(!file&&!web)items.push({label:$t('新建文件夹'),glyph:'plus',run:()=>folderParent=path});
   if(!file&&!web)items.push({label:$t('添加文件'),glyph:'plus',run:()=>void importFiles(path).catch(e=>notify($t(String(e))))});
   if(file&&indexedPaths.has(path)&&(!enterprise||enterpriseLevel(path)>=2))items.push({label:$t('重新索引此文件'),glyph:'refresh',run:()=>void reindexFile(path).catch(e=>notify($t(String(e))))});
   if(!web&&(!file||path.toLowerCase().endsWith(".md")))items.push({label:$t("分享"),glyph:"externalLink",run:()=>{menu=null;shareDialog={path,code:""}}});
@@ -1104,6 +1123,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
  {#if $$slots['workspace-controls']}<div class="workspace-tenant"><slot name="workspace-controls" canLeave={protect}/></div>{/if}
  {#if !web}
   <div class="workspace-actions">
+   <Button.Root type="button" class="outline" title={$t('任务')} aria-label={$t('任务')} aria-pressed={view==='tasks'} onclick={()=>navigate('tasks')}>{@html icon('tasks')}</Button.Root>
    <Button.Root type="button" class="outline data-sources-entry" title={$t("数据源")} aria-label={$t("数据源")} onclick={()=>{settingsPage='imports';settingsOpen=true}}>{@html icon('plug')}</Button.Root>
    <Button.Root type="button" class="outline web-clipper-entry" title={$t("网页剪藏")} aria-label={$t("网页剪藏")} onclick={()=>{settingsPage='clipper';settingsOpen=true}}>{@html icon('globe')}</Button.Root>
    <Button.Root type="button" class="outline cli-entry" title="CLI" aria-label="CLI" onclick={()=>{settingsPage='cli';settingsOpen=true}}>{@html icon('codeBlock')}</Button.Root>
@@ -1227,6 +1247,9 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
  </div>
 {/if}
 {/if}</section>
+ {:else if view==='tasks'&&!web}
+  <ScheduledTasks model={settings?.answer?.model??''} models={settings?.answer?.models??[]} {roots} {cache}
+   resume={taskResume} onEdit={(path,state)=>{taskResume=state;void edit(path,[],'',undefined,'task')}} onAdd={add}/>
  {:else if view==='files'&&librarySessions[selected]}{#key selected}<LibraryWorkspace onBlankMenu={web?undefined:showBlankFileMenu} showIndexDetails={settings?.show_index_details??false} {conversionStates} {indexTasks} {indexPaused} scope={displayPath(selected)} parent={libraryParent} session={librarySessions[selected]} onModeChange={()=>librarySessions={...librarySessions}} entries={directoryEntries} totalFiles={files.length} indexedFiles={files} notes={noteSummaries} {roots} onIndexDetails={()=>indexDetailsOpen=true} onPauseChange={indexPauseChanged} oncreate={(enterprise?!!selected&&enterpriseCanCreate(selected):!web||roots.length)?()=>create():undefined} onadd={web?undefined:add} webFolder={web&&webLibrary?{path:selected,canUpload:!!selected&&(enterprise?enterpriseLevel(selected)>=2:inside(selected,webLibrary)),canCreate:enterprise?enterpriseCanCreate(selected):undefined}:undefined} bind:creatingWebFolder onWebFolderCreated={openCreatedFolder} onWebUploaded={()=>refresh().catch(error=>notify($t(String(error))))} reading={!!selected&&readingFolder===selected} revision={libraryRevision} onbrowse={libraryBrowse} onopen={(path,terms)=>edit(path,terms,selected)} onmenu={showMenu} onSettings={()=>{if(enterprise)indexDetailsOpen=true;else{settingsPage='files';settingsOpen=true}}}/>{/key}
  {:else if view==='document'&&readOnlyDoc}<section class="readonly-document"><div class="editor-head"><Button.Root class="icon-button" title={$t(documentFromConversation?"返回会话":documentFromSearch?"返回搜索":"返回文件夹")} onclick={returnToFiles}>{@html icon('back')}</Button.Root><span>{readOnlyDoc.name}</span><span class="document-status">{#if isRtf(readOnlyDoc.path)}{$t("RTF 正文")} · {/if}{$t("只读")}</span>{#if enterprise}<Button.Root class="outline" onclick={()=>downloadManagedFile(readOnlyDoc!.path)}>{$t('下载原件')}</Button.Root>{:else}<Button.Root class="outline" onclick={()=>api('reveal_path',{path:readOnlyDoc!.path}).catch(e=>notify($t(String(e))))}>{mac?$t("在 Finder 中打开"):$t("在文件资源管理器中打开")}</Button.Root>{/if}</div><div class="source-path">{displayPath(readOnlyDoc.path)}</div>{#if isHtml(readOnlyDoc.path)}<HtmlDocument body={readOnlyDoc.body} terms={documentSearchTerms} initialMatch={documentInitialMatch}/>{:else}<HighlightedDocument html={readonlyHtml(readOnlyDoc.path,readOnlyDoc.body)} terms={documentSearchTerms} initialMatch={documentInitialMatch}/>{/if}{#key readOnlyDoc.path}<DocumentQuestion name={readOnlyDoc.name} onAsk={askDocument}/>{/key}</section>
  {:else if view==='editor'&&draft}<section class="editor wysiwyg-editor" style:--document-question-bottom={editorViewing?'22px':undefined}><div class="editor-head"><div class="editor-location"><Button.Root class="icon-button" title={$t(documentFromConversation?"返回会话":documentFromSearch?"返回搜索":"返回文件夹")} onclick={returnToFiles}>{@html icon('back')}</Button.Root>{#if selected}<Popover.Root><Popover.Trigger type="button" class="scope-info" title={displayPath(selected)} aria-label={$t("文件夹路径")}>{@html icon('folder')}<span>{basename(selected)}</span></Popover.Trigger><Popover.Portal><Popover.Content class="document-folder-path" aria-label={$t("文件夹路径")} side="bottom" align="start" sideOffset={8} collisionPadding={12}>{displayPath(selected)}</Popover.Content></Popover.Portal></Popover.Root>{/if}</div><div class="document-name-wrap"><Input class="document-name" aria-label={$t("文件名")} title={draft.name} bind:value={draft.name} readonly={!draft.is_new} oninput={()=>dirty=true}/></div><div class="editor-save-actions">{#if !web&&draft.source_path}<Button.Root type="button" class="outline small" onclick={()=>api('open_source_file',{path:draft!.source_path}).catch(e=>notify($t(String(e))))}>{$t('打开原文件')}</Button.Root>{/if}{#if editorViewing}{#if !enterprise||enterpriseLevel(draft.path)>=2}<Button.Root class="outline small edit-document" disabled={!!loadingDocument} onclick={()=>editorMode='edit-from-view'}>{$t(draft.source_path?'编辑转换稿':'编辑')}</Button.Root>{/if}{:else}<span class="document-status">{dirty?$t("未保存"):draft.is_new?'':$t("已保存")}</span><Button.Root class="primary small" disabled={saving} onclick={save}>{$t("保存")}</Button.Root>{/if}</div></div>{#if noteDetail&&noteDetail.summary.path===draft.path}<NoteStatus note={noteDetail} checking={noteChecking} onRecheck={recheckNote} onOpenSource={openNoteSource} onReask={reaskNote}/>{/if}{#if EditorComponent}{#key draft.source_path??draft.path}<svelte:component this={EditorComponent} editable={!editorViewing} body={draft.body} path={draft.path} sourceHash={draft.hash} searchTerms={documentSearchTerms} initialMatch={documentInitialMatch} performanceTrace={documentTrace} onChange={changed}/>{/key}{/if}{#key draft.path}<DocumentQuestion name={draft.name} onAsk={askDocument}/>{/key}{#if !editorViewing}<div class="editor-footer">{draft.is_new?$t("保存后才创建文件并加入知识库。"):$t("修改后点击保存。")}</div>{/if}</section>{/if}
@@ -1327,3 +1350,5 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
 </style>
 
 {#if shareDialog}<ShareDialog path={shareDialog.path} initialCode={shareDialog.code} initialDirectory={shareDialog.directory??''} onClose={()=>shareDialog=null} onReceived={path=>{void sharedReceived(path).catch(e=>notify($t(String(e))))}}/>{/if}
+
+{#if folderParent}<NewFolder parent={folderParent} onClose={()=>folderParent=''} onCreated={createdDirectory}/>{/if}

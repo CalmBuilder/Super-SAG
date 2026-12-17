@@ -437,6 +437,9 @@ enum WebOperation {
 
 fn allowed(op: &Op) -> bool {
     use sag_protocol::online_import::Action;
+    if matches!(op, Op::ScheduledTasks { .. }) {
+        return false;
+    }
     if let Op::OnlineImport { action } = op {
         return match action {
             Action::AccountLogin { .. } | Action::AccountLoginStatus { .. } | Action::CancelAccountLogin { .. } => false,

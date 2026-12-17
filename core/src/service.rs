@@ -72,6 +72,8 @@ pub struct Service {
     enhancement_worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     pub cli: Arc<cli_service::CliService>,
     pub(crate) online_import: crate::online_import::Jobs,
+    pub(crate) writing_progress: Mutex<HashMap<String, crate::scheduled::Progress>>,
+    pub(crate) writing_access: Arc<tokio::sync::RwLock<()>>,
 }
 impl Service {
     fn session_lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -1514,6 +1516,9 @@ impl Service {
     }
 
     fn with_store(data: PathBuf, store: Arc<Store>) -> anyhow::Result<Arc<Self>> {
+        if !store.is_enterprise() {
+            crate::scheduled::initialize(&store)?;
+        }
         let stop = CancellationToken::new();
         let (events, _) = broadcast::channel(1024);
         let event_sink = EventSink {
@@ -1740,6 +1745,8 @@ impl Service {
         Ok(Arc::new(Self {
             api: crate::http_api::ApiService::open(&data)?,
             requests: Arc::new(tokio::sync::Semaphore::new(20)),
+            writing_progress: Mutex::new(HashMap::new()),
+            writing_access: Arc::new(tokio::sync::RwLock::new(())),
             explorer: Arc::new(explore::Explorer::new(store.clone())),
             store,
             help_index: tokio::sync::OnceCell::new(),
@@ -1765,6 +1772,7 @@ impl Service {
         self.stop.cancel();
         self.online_import.wait().await;
         self.agent_artifacts.wait().await;
+        let _writing = self.writing_access.write().await;
         self.store.indexing.stop();
         self.store.docling.cancel();
         let api_result = self.api.shutdown().await;
@@ -1916,6 +1924,14 @@ impl Service {
                 Out::Text(path)
             }
             Op::OnlineImport { action } => Out::Api(crate::online_import::handle(self, action).await.map_err(error)?),
+            Op::ScheduledTasks { action } => {
+                if self.store.is_enterprise() { return Err("定时写作需在本地个人工作区使用".into()); }
+                let service = self.clone();
+                let runtime = tokio::runtime::Handle::current();
+                let app = app.clone();
+                Out::Api(tokio::task::spawn_blocking(move || crate::scheduled::handle(&service, action, &runtime, &app))
+                    .await.map_err(error)?.map_err(error)?)
+            }
             Op::AgentArtifacts { action } => {
                 let service = self.clone();
                 Out::Api(tokio::task::spawn_blocking(move || crate::agent_artifacts::handle(&service, action))
@@ -2156,6 +2172,8 @@ impl Service {
                 Out::Unit
             }
             Op::ClearAllData => {
+                let _writing = self.writing_access.try_write()
+                    .map_err(|_| "请等待定时任务完成后再清除所有数据".to_string())?;
                 let _online = self.online_import.exclusive().map_err(error)?;
                 let _access = self.conversation_access.try_write()
                     .map_err(|_| "请先停止正在进行的问答，再清除所有数据".to_string())?;
