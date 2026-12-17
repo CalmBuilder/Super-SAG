@@ -3,6 +3,12 @@
 This repository maintains the Windows and macOS desktop versions of Super-SAG on `main`. Create a `feat/desktop-*` branch from `main` and target `main` when opening a pull request.
 
 
+## Git commits and release acceptance
+
+Write Git commit subjects and bodies in Chinese. Describe the reason for the change, its implementation or impact, and the checks that actually ran. Include any outstanding verification. Commands, paths, and technical names may stay in their original form.
+
+Validate the product candidate before committing and pushing it. For the personal edition, install, launch, and upgrade the candidate on the project owner's Windows host over SSH and on a cloud macOS machine. Verify existing data on both platforms. For the enterprise edition, log in to the candidate deployment in a real browser, run the affected workflows with a live model, and check the answers, source citations, and saved conversation history. Record the tested source and artifact hashes. After acceptance, commit in Chinese, push the corresponding branch, and publish the Release when authorized. See the [release acceptance and Git guide](./docs/zh-CN/应用内更新发布.md).
+
 ## Desktop releases
 
 Before merging a product PR, append user-facing Chinese bullets and matching English bullets to `CHANGELOG.md` under an explicit version heading, such as `## 0.3.4`. Use one single-line `- ` bullet per change, with Chinese first and `### English` before the matching English bullets in the same order. Keep published entries under their actual release versions; do not use a pending-release placeholder heading. PR checks reject missing, unchanged or placeholder release notes for product changes; explicitly labeled `release:skip` internal PRs are exempt. Documentation, CI and release-tooling-only PRs need no product notes. `CHANGELOG.md` is the only editable source for version history. Run `npm --prefix docs-site run changelog:generate` to regenerate both localized changelogs; never edit their generated content directly. `npm --prefix docs-site run changelog:lint` checks every version in PR CI, including documentation-only PRs. PR checks, new-tag preparation and draft publication reject missing or inconsistent entries; a successful documentation build alone is insufficient.
