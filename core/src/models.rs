@@ -261,11 +261,10 @@ async fn request_with_runtime(
     client: &Client, url: &str, key: &str, payload: &Value, timeout: u64,
     runtime: &RuntimeSettings, cancel: &CancellationToken,
 ) -> Result<reqwest::Response> {
-    request_with_runtime_status(client, url, key, payload, timeout, headers, runtime, cancel, &|_| {}).await
+    request_with_runtime_status(client, url, key, payload, timeout, runtime, cancel, &|_| {}).await
 }
 async fn request_with_runtime_status(
     client: &Client, url: &str, key: &str, payload: &Value, timeout: u64,
-    headers: Option<&BTreeMap<String, String>>,
     runtime: &RuntimeSettings, cancel: &CancellationToken,
     on_status: &(dyn Fn(String) + Send + Sync),
 ) -> Result<reqwest::Response> {
