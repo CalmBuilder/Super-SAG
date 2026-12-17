@@ -121,7 +121,7 @@
   keepSchedule=keepRange=!!value;
   if(value)task={...value,frequency:value.frequency??(value.day?'weekly':'daily'),sources:[...value.sources]};
   else{
-   const folder=roots.find(r=>r.name==='sag-wiki');
+   const folder=roots.length===1?roots[0]:undefined;
    task={id:'',name:preset.title,sources:[],output:folder?.path??'',range:preset.range,frequency:preset.day?'weekly':'daily',day:preset.day,time:preset.time,template:preset.id,enabled:true,prompt:preset.prompt};
   }
   scroll=feed.scrollTop;error='';showPreview=false;screen='edit'

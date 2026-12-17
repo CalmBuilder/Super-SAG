@@ -54,7 +54,7 @@ it('opens the editor directly from a result and remembers the list',async()=>{
 
 it('opens management when empty and saves an editable template using selected folders',async()=>{
  invoke.mockResolvedValue({tasks:[],results:[],templates:[]});
- const roots=[{name:'sag-wiki',path:'/kb',count:1,status:'ready',error:null}];
+ const roots=[{name:'知识库',path:'/kb',count:1,status:'ready',error:null}];
  app=mount(ScheduledTasks,{target:document.body,props:{roots,onEdit:vi.fn(),onAdd:vi.fn()}});
  await vi.waitFor(()=>expect(document.querySelector('.feed')?.textContent).toContain('还没有定时任务'));
  const click=async(selector:string)=>{document.querySelector<HTMLButtonElement>(selector)!.click();await tick()};
