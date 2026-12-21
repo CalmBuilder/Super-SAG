@@ -1,106 +1,54 @@
-name: Native desktop candidate acceptance
+name: Package the verified Super-SAG 0.1.8 Mac installers
 on:
   workflow_dispatch:
-    inputs:
-      candidate:
-        description: 'Gzip and base64 encoded Git patch against the frozen base'
-        type: string
-        required: true
-      sha256:
-        description: 'SHA-256 of the uncompressed Git patch'
-        type: string
-        required: true
 permissions:
+  actions: read
   contents: read
 jobs:
-  build:
-    env:
-      BASE: f4780ac086f8f76f8def57b2937e9041af2264c2
-      PATCH_SHA256: ${{ inputs.sha256 }}
-      CARGO_INCREMENTAL: '0'
-      CARGO_TARGET_DIR: ${{ github.workspace }}/candidate/src-tauri/target
-      PLATFORM: ${{ matrix.platform }}
-      TARGET: ${{ matrix.target }}
-      ARCH: ${{ matrix.arch }}
+  mac:
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: macos-26
             platform: macos
-            target: aarch64-apple-darwin
             arch: arm64
+            sha: a9fa764e5addfce131bc8480ed72c8ef23681a22239167eb5b4c4dacaf59e5a6
           - runner: macos-15-intel
             platform: macos-intel
-            target: x86_64-apple-darwin
             arch: x86_64
-          - runner: windows-2025
-            platform: windows
-            target: x86_64-pc-windows-msvc
-            arch: x86_64
+            sha: 0682a0906e2f7e69d394383065d88a20d758ab77b81dd59c90b5ece99bb2b159
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 150
+    timeout-minutes: 20
+    env:
+      BASE: f4780ac086f8f76f8def57b2937e9041af2264c2
+      PATCH_SHA256: 10f330ef4b1637d68529b5a7b7259f46e0eacf6ff35ba63311e5a9f5c54b992b
+      ARCH: ${{ matrix.arch }}
+      EXPECTED_ARCHIVE: ${{ matrix.sha }}
+      GH_TOKEN: ${{ github.token }}
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.BASE }}
-          path: candidate
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: '24.13.0'
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.13.9'
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
-        with:
-          toolchain: '1.98.1'
-          targets: ${{ matrix.target }}
-      - name: Prepare and verify the exact candidate
-        shell: bash
-        working-directory: candidate
-        env:
-          CANDIDATE_INPUT: ${{ inputs.candidate }}
+      - name: Fetch the native candidate archive without recompiling
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$BASE"
-          python -c 'import base64,gzip,hashlib,os,pathlib; patch=gzip.decompress(base64.b64decode(os.environ["CANDIDATE_INPUT"],validate=True)); assert hashlib.sha256(patch).hexdigest()==os.environ["PATCH_SHA256"]; pathlib.Path("candidate.patch").write_bytes(patch)'
-          git apply --index --check candidate.patch
-          git apply --index candidate.patch
-          git diff --cached --check
-          rm candidate.patch
-      - name: Build and stage the exact candidate
-        shell: bash
-        working-directory: candidate
-        run: |
-          set -euo pipefail
-          npm ci
-          GITHUB_SHA="$BASE" node scripts/release.mjs validate
-          if [[ "$PLATFORM" == windows ]]; then
-            npm exec -- tauri build --ci --target "$TARGET" --config src-tauri/tauri.windows.conf.json -- --locked
-          else
-            npm exec -- tauri build --ci --target "$TARGET" --bundles app -- --locked
-          fi
-          node scripts/release.mjs stage --platform "$PLATFORM" --target "$TARGET"
-          printf '%s\n' "$PATCH_SHA256" > "release-artifacts/$PLATFORM/candidate-patch.sha256"
-      - name: Install, launch and upgrade on native macOS
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PYTHONUTF8: '1'
-        run: |
-          bash validation/macos-upgrade.sh "$GITHUB_WORKSPACE/candidate/release-artifacts/$PLATFORM" "$BASE" personal "$ARCH"
+          gh run download 50759176568 --repo CalmBuilder/Super-SAG --name "candidate-${{ matrix.platform }}" --dir stage
+          candidate="$(dirname "$(find stage -name candidate-patch.sha256 -print -quit)")"
+          test "$(cat "$candidate/candidate-patch.sha256")" = "$PATCH_SHA256"
+          archive="$candidate/Super-SAG-0.1.8-macOS-${ARCH}.app.tar.gz"
+          test "$(shasum -a 256 "$archive" | awk '{print $1}')" = "$EXPECTED_ARCHIVE"
+          bash validation/macos-upgrade.sh "$candidate" "$BASE" personal "$ARCH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
         with:
-          name: candidate-${{ matrix.platform }}
+          name: release-macos-${{ matrix.arch }}
           path: |
-            candidate/release-artifacts/${{ matrix.platform }}/
+            output/macos-${{ matrix.arch }}-personal/
             evidence/macos-${{ matrix.arch }}-personal/
-          if-no-files-found: warn
-          retention-days: 5
+          if-no-files-found: error
+          retention-days: 10
           compression-level: 0
