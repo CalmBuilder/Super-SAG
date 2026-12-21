@@ -1,5 +1,7 @@
 # Desktop updates and releases
 
-The initial Super-SAG candidate does not have an independently configured signing and update channel. Configure the project's own signing identity and update metadata before a future release; do not reuse another project's signing key or service.
+For each product sync, verify the release candidate, commit the tested source, push the branch, and publish the corresponding GitHub Release. Publish the personal and Enterprise editions separately as each meets its acceptance criteria. Follow any request from the project owner to pause a release or deliver source only.
 
-Build, sign, verify, and publish only after the project owner authorizes that release. The current candidate is not a published release.
+For the personal edition, verify installation, desktop startup, in-place upgrade, and retention of existing data on the owner's Windows host and in native macOS cloud environments. For the Enterprise edition, use a real browser and configured model with the candidate deployment. Check the answer, source citations, reopened history, and the access boundaries affected by the change. When a release changes folder renaming, use an authorized browser account to rename the folder. Check on the Linux server that the new path exists, the old path is gone, and the original files and subfolders are intact. Verify downloads, search, and permissions through the web interface. Test a name collision and check that both directories retain their contents.
+
+Before publication, check that the version and tag identify the accepted source and that the assets match the verified checksums. After publication, verify the public downloads and update the bilingual download links. Use Super-SAG's signing configuration and metadata when preparing signed releases or automatic updates.

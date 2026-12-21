@@ -1,5 +1,15 @@
 # 更新日志 / Changelog
 
+## 0.1.8
+
+- **桌面文件夹重命名**。在侧栏或「文件」页右键点击已加入知识库的文件夹或子文件夹，选择「重命名」。磁盘上的文件夹会同时改名，索引、会话引用和定时写作路径会随之更新。遇到同名文件夹或相关任务正在运行时，可以根据提示改用其他名称或等待任务结束。
+- **附图问答与原文引用**。修复附带照片提问时的知识库检索。使用支持图片输入的模型，可根据照片提供的线索继续搜索选定的知识库，并打开回答里的原文引用。
+
+### English
+
+- **Rename desktop folders**. Right-click a library folder or subfolder in the sidebar or on the Files page and choose Rename. The folder is renamed on disk, and the app updates its index, conversation references, and scheduled writing paths. If the name already exists or a task is running, choose a different name or wait for the task to finish.
+- **Search and cite sources when asking about photos**. Image-capable models can continue searching the selected library when a question includes a photo. Open citations in the answer to check the original passages.
+
 ## 0.1.7
 
 - **定时写作**。在个人桌面工作区选择资料和输出文件夹，按模板试写或定时生成 Markdown。任务支持用量预估和运行历史。
