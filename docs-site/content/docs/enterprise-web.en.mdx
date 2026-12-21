@@ -5,7 +5,9 @@ description: "Start the Linux enterprise web app with LAN HTTPS and tenant and f
 
 ## Start the enterprise web app
 
-[Enterprise 0.1.3](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.3) provides a Linux x86_64 deployment bundle. Enterprise source is on `feature/enterprise-tenants` and the `enterprise-v0.1.3` tag; the default `main` branch contains the personal source. Check out the enterprise source before building that edition.
+[Enterprise 0.1.4](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.4) provides a Linux x86_64 deployment bundle. Enterprise source is on `feature/enterprise-tenants` and the `enterprise-v0.1.4` tag; the default `main` branch contains the personal source. Check out the enterprise source before building that edition.
+
+**Upgrading from 0.1.3** requires a maintenance window. Stop the service, keep the original deployment and an offline backup, then follow the enrollment and migration steps below. Do not initialize an existing data directory again. The full two-host concurrency test is still pending. Test with your workload before rollout.
 
 ### Choose a deployment method
 
@@ -57,7 +59,7 @@ The Windows, macOS, and Linux desktop apps continue to serve personal knowledge 
 
 After signing in, a system administrator can open **System administration** before choosing a workspace. After choosing one, open **Settings → System administration** in the existing workspace. The **Users** and **Tenants** pages create accounts, freeze or unfreeze accounts, create tenants with an initial owner, and pause or resume tenants. Transfer ownership and folder management before freezing an account that would leave a tenant without a manager.
 
-### Account security and password recovery (development build)
+### Account security and password recovery
 
 Before entering a workspace, open **Account security** on the workspace picker. In the workbench, open the workspace switcher and choose **Account security**. Review current and other sessions and their expiry times. **Sign out other sessions** keeps your current login.
 
@@ -79,7 +81,7 @@ The Linux enterprise CLI disables terminal echo before prompting for a password 
 
 This Linux command requires exclusive access and records the operating system UID, target, ticket and result. It revokes access as a reset would. It cannot grant a role or unfreeze an account. Start the service manually and verify a new login.
 
-### Password retry limits (development build)
+### Password retry limits
 
 Five consecutive failed password checks pause verification for that account for 30 seconds. Browser and CLI sign-ins, changing your password and confirming your own password as an administrator share the counter. An administrator's incorrect password counts against the administrator's account. Letter case and surrounding spaces in the login name do not create separate counters.
 
@@ -87,13 +89,13 @@ The fifth failure still returns the original error. Further attempts during the 
 
 The server runs at most two password calculations at once and tracks up to 10,000 accounts in memory. If the calculation slots are occupied or the table cannot accept another account, the response is `429 busy`. Wait one second before trying again. Both responses include `Retry-After` in seconds. The browser and CLI show the wait time and do not resubmit passwords automatically. Partial counts expire after 15 idle minutes. Restarting the service clears the counters.
 
-### Handling busy requests (development build)
+### Handling busy requests
 
 Event streams, answers, searches, summaries, file folding, exploration, file uploads and downloads, chat image uploads and reads, and API/MCP requests share a budget for active requests. With the default 64 connections, the service admits up to 60 such requests, including at most 58 from one tenant. Each open page may hold an event stream. At either limit, new requests receive `429 busy` and `Retry-After: 1` without queuing. Close unused pages or wait for current work to finish. If the outcome of a write such as an upload is unclear, check whether it succeeded before submitting it again.
 
 For both direct HTTPS and loopback HTTP, subtract one quarter of the configured connection limit, rounded down and capped at 4. For each tenant, subtract another eighth of the original limit, rounded down and capped at 2. Login, membership revocation and folder listings use no slots from this budget. They still require available connections. Idle connections and handshakes also count toward the listener limit.
 
-### Configure the direct HTTPS connection limit (development build)
+### Configure the direct HTTPS connection limit
 
 The enterprise direct HTTPS listener allows 64 simultaneous connections by default. Set `SAG_ENTERPRISE_TLS_CONNECTION_LIMIT` in the startup environment to an integer from 1 to 65535. Keep the existing data directory and IP settings when you restart the service. The following commands set a limit of 96.
 
@@ -104,7 +106,7 @@ export SAG_ENTERPRISE_TLS_CONNECTION_LIMIT=96
 
 Include the same setting each time you start the service. Live event streams count toward the limit, and one account can open multiple connections. If the limit is invalid, `restart` reports an error and leaves the current service running. This setting applies when the enterprise service terminates HTTPS directly.
 
-### Configure backend connections for a reverse proxy (development)
+### Configure backend connections for a reverse proxy
 
 Set `SAG_ENTERPRISE_SESSION_TTL_SECONDS=3600` before starting the enterprise service to give new sign-ins one hour. The default is 43200 seconds (12 hours). Only integers from 900 to 43200 are accepted. Restart after changing the setting. Existing sessions keep their original expiry. The browser cookie and server session use the same lifetime. Unset the variable and restart to restore the default.
 
@@ -168,7 +170,7 @@ python3 scripts/package-enterprise-release.py \
   --bundle /path/to/enterprise-bundle --output /path/to/enterprise-assets
 ```
 
-Download the archive, matching `.bundle-info.json`, `.SHA256SUMS` and `.README.txt` for the same version and architecture into an empty directory. Enterprise 0.1.3 has one archive: `.tar.gz.part-0000` is the complete package and needs no other parts. GitHub Source code assets are source snapshots. For versions with multiple parts, download and combine them all. Follow the README to verify and extract; do not install if a file is missing or a checksum fails.
+Download the archive, matching `.bundle-info.json`, `.SHA256SUMS` and `.README.txt` for the same version and architecture into an empty directory. Enterprise 0.1.4 has one archive: `.tar.gz.part-0000` is the complete package and needs no other parts. GitHub Source code assets are source snapshots. For versions with multiple parts, download and combine them all. Follow the README to verify and extract; do not install if a file is missing or a checksum fails.
 
 Use `./app.sh init` and `./app.sh start` in the deployment directory as shown above. Super-SAG invokes Docling locally on the server; it does not expose a separate port or require a Docker container. When the launcher uses the bundled Python, it does not write bytecode into the deployment bundle, so the component remains verifiable. Installation includes a runtime probe. If the bundled component differs from the installed component, the service does not replace it silently: the operator must stop the service and explicitly update it. When manually updating a deployment bundle, import the component from its `enterprise-components/docling/` directory; to update to a new version, use a bundle containing that version and import its component. A source-tree deployment can also import a complete offline document component (the directory must contain `manifest.json`). After stopping the service, the operator can install the audio/video component online; this requires network access and sufficient disk space. An online download source for the document component is not currently configured.
 
@@ -190,9 +192,9 @@ If an upload, replacement, file or folder removal or restore, original or folder
 
 ## Search and Q&A
 
-In the enterprise development build, Q&A searches the files you can read for that request. If a directory replaces a selected file, select your sources again. The tool will not automatically search the contents of the replacement directory.
+Q&A searches the files you can read for that request. If a directory replaces a selected file, select your sources again. The tool will not automatically search the contents of the replacement directory.
 
-In the enterprise development build, quick search checks the original file, indexed file, and content digest together. If a conversion finishes during a search, the new content may appear only on the next search. Other matching files remain available. Search again after conversion and indexing finish.
+Quick search checks the original file, indexed file, and content digest together. If a conversion finishes during a search, the new content may appear only on the next search. Other matching files remain available. Search again after conversion and indexing finish.
 
 Use the **Search** and **Q&A** tabs. Name, quick, and deep search work within your available files. Q&A defaults to the current tenant’s indexed files you can read. Choose a narrower scope or use an @ reference to focus the question. Conversation history, photos, and drafts are scoped to your tenant membership. The service rechecks access and file revisions when opening a citation or reopening a conversation.
 
@@ -212,7 +214,7 @@ On the same page, **Clear all data** deletes all members' server-side conversati
 
 Extract the new version to a separate directory and identify the **absolute path** of the existing enterprise data directory. If `SAG_ENTERPRISE_DATA_DIR` was not set, the default is `.local/super-sag-enterprise` under the old deployment directory. Stop the old service, back up that directory as described below, and verify the backup is readable.
 
-**When upgrading to the enterprise development branch**, stop the old service with the old launcher, disable automatic restarts and old CLI writers, and verify the offline backup. Older binaries do not honor the maintenance lock. Confirm that the original instance has never been enrolled and is not undergoing restoration. Run these commands from the new deployment as the original service user. Set `FIRST_TENANT_ID` to the tenant ID printed during initial setup.
+**When upgrading from 0.1.3 to 0.1.4**, stop the old service with the old launcher, disable automatic restarts and old CLI writers, and verify the offline backup. Older binaries do not honor the maintenance lock. Confirm that the original instance has never been enrolled and is not undergoing restoration. Run these commands from the new deployment as the original service user. Set `FIRST_TENANT_ID` to the tenant ID printed during initial setup.
 
 ```sh
 export SAG_ENTERPRISE_DATA_DIR=/srv/super-sag-enterprise
@@ -222,7 +224,7 @@ export SAG_ENTERPRISE_DATA_DIR=/srv/super-sag-enterprise
 
 Continue to the schema checks after seeing `ready`. Enrollment checks the control database version and integrity, the first tenant and tenant directories. Retry an interrupted enrollment with the same arguments. An enrolled instance cannot be enrolled again. If you lack the initial tenant ID, a previous record is missing or the identity does not match, preserve the files and avoid reinitializing.
 
-### migrate the control database (development branch)
+### migrate the control database
 
 New instances use control schema version 2. Stop the service and all writers before upgrading a version 1 instance. A `ready` maintenance record alone does not establish schema compatibility. Startup and normal administration commands do not upgrade the database.
 
@@ -242,7 +244,7 @@ After these checks, keep the previous server address and port and run `./app.sh 
 
 For rollback, stop all writes and keep the upgraded instance intact. Use the matching deployment for the backup and follow the isolation steps below. Never open upgraded data with an older binary.
 
-## Audit search and export (enterprise development branch)
+## Audit search and export
 
 Earlier version 2 databases may lack the `aborted` export stage. During a maintenance window, stop all writers, back up and verify the archive, then run `./app.sh migrate` as described above. Existing version 2 events retain their stages, sources and IDs.
 
@@ -254,13 +256,13 @@ Snapshots last 10 minutes. Search again after `snapshot_expired`, including afte
 
 Clearing tenant data while indexing is queued or active returns `409 indexing_busy` and leaves the data intact. Wait for indexing to finish before trying again.
 
-## Authentication audit in the development branch
+## Authentication audit
 
 A login or API key authentication that cannot save its audit event returns `503 audit_unavailable`. The change rolls back. Failed authentication and access denials keep the original response code. Check the service log for `audit_lost_total` if recording fails. This process counter resets on restart. Only the TCP peer network (IPv4 /24 or IPv6 /64) is recorded. Forwarded addresses are ignored.
 
 ## Backup and restore
 
-### Service monitoring on Linux (enterprise development branch)
+### Service monitoring on Linux
 
 Run `./app.sh status` to check whether the process is running. A failed probe while all connections are busy does not mean the service has stopped. Use `./app.sh diagnose` for a local JSON report. Outside the ready phase it reports only the maintenance state and operation ID. In ready it checks the process, HTTPS, instance lock, writable directories, database identities, Docling files, log rotation, storage, connection capacity and queues. Failures return a nonzero code with `reasons`. Keep at least 10% and 1 GiB free. A full connection pool or a current wait of one second or more triggers an alert. This threshold does not change request timeouts.
 
@@ -284,13 +286,13 @@ systemctl --user daemon-reload
 
 The unit tracks the foreground process. Use `./app.sh start`, `stop` or `restart` as usual. After a crash it retries after five seconds, with up to three starts in 60 seconds. Manual stops and maintenance prevent automatic recovery. To start with the user manager, run `systemctl --user enable "$unit"`. This does not configure linger. Before changing paths, address, port, session lifetime or connection limit, stop the service, disable the unit with `systemctl --user disable "$unit"`, remove only the generated unit and run `systemctl --user daemon-reload`. Repeat installation with the new settings or keep using the built-in launcher.
 
-### Inspect the maintenance phase (enterprise development branch)
+### Inspect the maintenance phase
 
 Set `SAG_ENTERPRISE_DATA_DIR` and run `./app.sh diagnose --phase-only` from the deployment directory. This read-only command reports `phase` and `operation_id` as JSON. Only `ready` exits with code 0. During backup, staging, isolation or review pending release, keep the operation ID and preserve the files. A missing record returns `missing`. A damaged record, path mismatch or unsafe permissions return `invalid`. Both exit with a nonzero code.
 
-On the development branch, successful initialization creates a maintenance record. The service and ordinary administration commands hold shared locks. Initialization and enrollment require an exclusive lock. Commands exit on lock conflicts. Keep the sibling `.<directory-name>.maintenance` private to the service account and preserve `.maintenance-id` inside the data directory. Never create, delete or edit the records manually. The phase-only command reports only the persisted phase. It cannot confirm lock availability, service health or backup integrity. Use `./app.sh status` to check the running service.
+Successful initialization creates a maintenance record. The service and ordinary administration commands hold shared locks. Initialization and enrollment require an exclusive lock. Commands exit on lock conflicts. Keep the sibling `.<directory-name>.maintenance` private to the service account and preserve `.maintenance-id` inside the data directory. Never create, delete or edit the records manually. The phase-only command reports only the persisted phase. It cannot confirm lock availability, service health or backup integrity. Use `./app.sh status` to check the running service.
 
-### Offline backup and verification (enterprise development branch)
+### Offline backup and verification
 
 Schedule a low-traffic maintenance window and notify users. Allow uploads, indexing and sync to finish. Disable automatic restarts and stop other writers, including older programs. After `stop`, run `./app.sh status` separately. Expect “企业服务未运行。” (exit 1). Stop if the launcher cannot confirm shutdown, even if the process record is missing. Stopping, checking the stopped state and backing up each require an exclusive maintenance lock. If busy, check for remaining writers or maintenance operations. Never remove the lock. After verification, confirm `diagnose --phase-only` reports `ready`, start the service, check login and restore the previous restart policy.
 
@@ -327,7 +329,7 @@ After an interruption, inspect the phase first. Only for `backing_up`, set `OPER
 
 `./app.sh maintenance-resume` rechecks the original instance and any published archive. If it returns `published: false`, keep the partial file and repeat the backup under a new name. After successful verification and a `ready` phase, run `./app.sh start` when appropriate. Verification does not authorize access after a restore.
 
-### Isolated restore (development branch)
+### Isolated restore
 
 Use `./app.sh restore` only for an isolated drill. Stop the service, disable automatic restarts and all writers, including older binaries. Preserve the original separately. Set `SAG_ENTERPRISE_DATA_DIR` to the original absolute path. It must be absent or empty. Keep the maintenance directory intact. Allow the expanded size plus at least 1 GiB on the same filesystem. Use the independently stored archive digest.
 
@@ -338,7 +340,7 @@ Use `./app.sh restore` only for an isolated drill. Stop the service, disable aut
 
 If interrupted in `staging`, keep the archive at the same path and run `./app.sh maintenance-resume --operation "$OPERATION_ID"` with the ID from `diagnose --phase-only`. The tool checks the archive and files again. Preserve the files for inspection if verification fails. Success leaves the instance in `isolated`. The nonzero exit from `diagnose --phase-only` is expected. Do not start the service or edit maintenance records.
 
-### restore-review access review (development branch)
+### restore-review access review
 
 Begin in `isolated`. Keep the matching deployment, the archive at its original location and the protected maintenance directory. Run the first command to list the items. Have the system administrator and relevant tenant owners reconcile each item against independent records of changes since backup before running the second command. The operator verifies the approvers and evidence. The tool checks consistency.
 
@@ -356,7 +358,7 @@ Keep the decisions file outside the instance and deployment tree, readable only 
 - Review clears sessions, revokes old API keys, disables active jobs and turns off LAN API access. Unconfirmed model and data source credentials are removed from the restored instance. Check existing CA and server certificate SHA-256 fingerprints and current validity against independent records. Stop if either is uncertain.
 - Retry interruptions with the same decisions. Save `review_sha256` separately and check paused tenants. If data or decisions change on recheck, keep the instance isolated and investigate. Never reinstate stale approvals. At `reviewed`, startup remains blocked and `diagnose --phase-only` exits nonzero.
 
-### restore-release after review (development branch)
+### restore-release after review
 
 Run only in `reviewed`. Use the independently saved review digest. Keep the decisions file and archive at their original paths and preserve the sibling maintenance directory. Reconcile revocations since backup and list lost additions and any data that must be entered again. Use the reviewed server IPv4 address. The CA and server certificates must pass OpenSSL verification and stay valid for the next 30 days.
 
@@ -371,7 +373,7 @@ Release rechecks the deployment, archive, restored files, decisions, administrat
 - After interruption, run `diagnose --phase-only` first. Retry with the original arguments if still in `reviewed`. If the phase returns to `isolated`, preserve the files and investigate differences. Never edit records or bypass certificate checks.
 - Sign in again. Verify that old sessions, API keys and revoked permissions no longer work. Check downloaded originals against their digests, search the contents and reopen saved answers and citations. Jobs stay disabled and outbound access is not restored by release.
 
-### Rollback drill after a failed upgrade (development branch)
+### Rollback drill after a failed upgrade
 
 Rehearse on an isolated copy. Before upgrading, keep the matching deployment package, stopped backup, trusted digest and independent access change records. Run `verify-backup` first. Restrict access to the operator and keep external traffic, other writers and automatic restarts disabled throughout recovery.
 
@@ -382,7 +384,7 @@ Rehearse on an isolated copy. Before upgrading, keep the matching deployment pac
 
 ### Manual backup and restore
 
-The steps below apply to the older published release. The development branch keeps maintenance records outside the data directory. Manual extraction does not authorize release.
+The steps below apply only to legacy archives. Version 0.1.4 keeps maintenance records outside the data directory. Manual extraction does not authorize release.
 
 The enterprise data directory contains tenant originals, indexes, accounts and permissions, model credentials, the shared Docling component, and the LAN CA. The backup is sensitive; keep it in a protected location. Pause other writers and stop the enterprise service before backing up; do not copy a live database. This example assumes the data directory is `/srv/super-sag-enterprise` and the backup directory is outside it:
 
