@@ -278,6 +278,8 @@ fn scope_for_file_operation(
          AND NOT (member_id=?2 AND operation_id=?3)
          UNION ALL SELECT 1 FROM enterprise_folder_delete_intents WHERE tenant_id=?1
          AND NOT (member_id=?2 AND operation_id=?3)
+         UNION ALL SELECT 1 FROM enterprise_folder_rename_intents WHERE tenant_id=?1
+         AND NOT (member_id=?2 AND operation_id=?3)
          UNION ALL SELECT 1 FROM enterprise_folder_action_intents WHERE tenant_id=?1
          AND NOT (member_id=?2 AND operation_id=?3)
          UNION ALL SELECT 1 FROM enterprise_cli_registration_intents WHERE tenant_id=?1
@@ -1001,7 +1003,7 @@ impl Control {
         })
     }
 
-    /// Keep an ordinary upload's live intent private until its publication
+    /// Keep a live file operation's intent private until its publication
     /// ends. The first transaction still commits so startup recovery can see
     /// the intent if the process stops between the two databases.
     pub(crate) fn write_upload<T>(

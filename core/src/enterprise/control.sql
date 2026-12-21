@@ -240,6 +240,17 @@ CREATE TABLE IF NOT EXISTS enterprise_folder_delete_intents (
     identity TEXT NOT NULL,
     PRIMARY KEY(tenant_id,member_id,operation_id)
 );
+CREATE TABLE IF NOT EXISTS enterprise_folder_rename_intents (
+    tenant_id TEXT NOT NULL REFERENCES tenants(id),
+    member_id TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    folder_id TEXT NOT NULL,
+    old_path TEXT NOT NULL,
+    name TEXT NOT NULL,
+    identity TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    PRIMARY KEY(tenant_id,member_id,operation_id)
+);
 CREATE TABLE IF NOT EXISTS enterprise_folder_action_intents (
     tenant_id TEXT NOT NULL REFERENCES tenants(id),
     member_id TEXT NOT NULL,

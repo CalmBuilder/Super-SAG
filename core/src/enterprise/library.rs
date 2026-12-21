@@ -1,3 +1,5 @@
+mod folder_rename;
+
 use super::{
     control::{self, Control, Scope},
     mode,
@@ -1219,45 +1221,6 @@ impl Library {
                 Some(&scope.member_id),
                 request,
                 "folder_acl_changed",
-                &folder.id,
-            )
-        })
-    }
-
-    pub(crate) fn rename(
-        &self,
-        control: &Control,
-        caller: &Scope,
-        input: Rename,
-        request: &str,
-    ) -> Result<()> {
-        let name = component(&input.name)?;
-        let service = self.service(control, caller)?;
-        control.write_scoped(caller, |db, scope| {
-            let tree = Tree::load(db, scope)?;
-            tree.permit(&input.folder_id, 3)?;
-            if service.store.is_excluded(&tree.path(&service.data_dir.join("web-library"), &input.folder_id)?)? {
-                return Err(control::missing());
-            }
-            let folder = tree
-                .folders
-                .get(&input.folder_id)
-                .ok_or_else(control::missing)?;
-            if tree.folders.values().any(|other| {
-                other.id != folder.id && other.parent_id == folder.parent_id && other.name == name
-            }) {
-                return Err(control::conflict());
-            }
-            db.execute(
-                "UPDATE folders SET name=? WHERE id=?",
-                params![name, folder.id],
-            )?;
-            control::audit(
-                db,
-                Some(&scope.tenant_id),
-                Some(&scope.member_id),
-                request,
-                "folder_renamed",
                 &folder.id,
             )
         })
@@ -3198,6 +3161,7 @@ pub(crate) fn recover_all_file_intents(control: &Control) -> Result<()> {
             SELECT tenant_id FROM enterprise_maintenance_intents UNION
             SELECT tenant_id FROM enterprise_folder_delete_intents UNION
             SELECT tenant_id FROM enterprise_folder_action_intents UNION
+            SELECT tenant_id FROM enterprise_folder_rename_intents UNION
             SELECT tenant_id FROM enterprise_cli_registration_intents ORDER BY tenant_id")?;
         let rows = query.query_map([], |row| row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
@@ -3211,6 +3175,7 @@ pub(crate) fn recover_all_file_intents(control: &Control) -> Result<()> {
 }
 
 pub(crate) fn recover_file_intents(control: &Control, tenant_filter: Option<&str>) -> Result<()> {
+    folder_rename::recover(control, tenant_filter)?;
     recover_intents(control, tenant_filter, None)
 }
 

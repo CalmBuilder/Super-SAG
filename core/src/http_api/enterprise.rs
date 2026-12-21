@@ -1948,8 +1948,9 @@ async fn dispatch_library(
         }
         (Method::POST, "/enterprise/folder/rename") => {
             let input = body::<Rename>(request).await?;
-            http.library
-                .rename(&http.control, &caller, input, request_id)?;
+            let worker = http.clone();
+            let id = request_id.to_owned();
+            tokio::task::spawn_blocking(move || worker.library.rename(&worker.control, &caller, input, &id)).await??;
             Value::Null
         }
         (Method::POST, "/enterprise/folder/delete") => {

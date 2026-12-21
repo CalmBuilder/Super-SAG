@@ -6,6 +6,8 @@ pub(super) const DDL: &str = include_str!("../control.sql");
 pub(super) const VERSION: i64 = 2;
 
 pub(super) fn check(db: &Connection) -> Result<()> {
+    db.prepare("SELECT old_path,name,identity FROM enterprise_folder_rename_intents LIMIT 0")
+        .context("请停服备份后执行 ./app.sh migrate 增加目录改名恢复表")?;
     // A version marker alone must not turn a v1 file into an openable v2 instance.
     db.prepare(
         "SELECT a.stage,a.source,s.was_active,s.previous_auto_sync,r.reason
@@ -113,9 +115,17 @@ mod linux {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version == VERSION {
+            let added = !tx.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='enterprise_folder_rename_intents'")?
+                .exists([])?;
+            if added {
+                let start = DDL.find("CREATE TABLE IF NOT EXISTS enterprise_folder_rename_intents").unwrap();
+                let end = DDL.find("CREATE TABLE IF NOT EXISTS enterprise_folder_action_intents").unwrap();
+                tx.execute_batch(&DDL[start..end])?;
+            }
             if !old_audit(&tx)? {
                 validate(&tx)?;
-                return Ok(false);
+                tx.commit()?;
+                return Ok(added);
             }
             let mut count = 0;
             {
@@ -230,6 +240,7 @@ mod linux {
             "action",
             "maintenance",
             "folder_delete",
+            "folder_rename",
             "folder_action",
             "cli_registration",
         ] {

@@ -60,7 +60,7 @@ pub struct Service {
     model_http: Arc<crate::model_http::ModelHttp>,
     tasks: Mutex<HashMap<(String, String), CancellationToken>>,
     sessions: Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-    conversation_access: tokio::sync::RwLock<()>,
+    pub(crate) conversation_access: tokio::sync::RwLock<()>,
     approvals: Mutex<HashMap<(String, String), tokio::sync::oneshot::Sender<bool>>>,
     pub(crate) scan: mpsc::Sender<IndexRequest>,
     chat_import_access: Arc<Mutex<()>>,

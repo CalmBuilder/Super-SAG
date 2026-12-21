@@ -1,4 +1,10 @@
 {
+  "请等待索引或文档转换完成后再重命名": "Wait for indexing or document conversion to finish before renaming",
+  "请等待导入完成后再重命名": "Wait for the import to finish before renaming",
+  "请等待索引完成后再重命名": "Wait for indexing to finish before renaming",
+  "请等待问答完成后再重命名": "Wait for the answer to finish before renaming",
+  "请等待写作任务完成后再重命名": "Wait for the writing task to finish before renaming",
+  "目录改名待恢复，请联系部署者重启企业服务": "Folder rename needs recovery. Ask the deployment operator to restart the enterprise service.",
   "恢复任务": "Resume task",
   "确认恢复任务": "Confirm resumption",
   "请刷新任务并核对权限和凭据。": "Refresh the task and check permissions and credentials.",

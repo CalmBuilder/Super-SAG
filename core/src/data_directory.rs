@@ -223,6 +223,20 @@ fn rewrite_database(path: &Path, sources: &[PathBuf], destination: &Path, output
             tx.execute("INSERT OR IGNORE INTO attachment_backups(path) VALUES(?)", [crate::store::path_text(&path)?])?;
         }
     }
+    rewrite_references(&tx, None, remap)?;
+    tx.commit()?;
+    let check: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    ensure!(check == "ok", "迁移后数据库校验失败：{check}");
+    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+    db.close().map_err(|(_, e)| e)?;
+    Ok(())
+}
+
+pub(crate) fn rewrite_references(
+    tx: &rusqlite::Transaction<'_>,
+    prefix: Option<&str>,
+    remap: impl Fn(&Path) -> Option<PathBuf>,
+) -> Result<()> {
     for (table, column) in [
         ("roots", "path"), ("root_watch_errors", "root"),
         ("root_exclusions", "path"), ("root_exclusions", "root"),
@@ -236,8 +250,8 @@ fn rewrite_database(path: &Path, sources: &[PathBuf], destination: &Path, output
         if table == "chat_import_schedules" && !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_import_schedules')", [], |row| row.get::<_, bool>(0),
         )? { continue; }
-        let mut query = tx.prepare(&format!("SELECT rowid,{column} FROM {table} WHERE {column} IS NOT NULL"))?;
-        let rows = query.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        let mut query = tx.prepare(&format!("SELECT rowid,{column} FROM {table} WHERE {column} IS NOT NULL AND (?1 IS NULL OR instr({column},?1)=1)"))?;
+        let rows = query.query_map([prefix], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (id, text) in rows {
             if let Some(path) = remap(Path::new(&text)) {
@@ -245,12 +259,14 @@ fn rewrite_database(path: &Path, sources: &[PathBuf], destination: &Path, output
             }
         }
     }
+    let encoded = prefix.map(serde_json::to_string).transpose()?;
+    let json_prefix = encoded.as_deref().map(|s| &s[1..s.len()-1]);
     for (table, column) in [("preferences", "value"), ("conversations", "messages"), ("drafts", "value"), ("notes", "scope"), ("online_sources", "config"), ("online_items", "files")] {
         if matches!(table, "online_sources" | "online_items") && !tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)", [table], |row| row.get::<_, bool>(0),
         )? { continue; }
-        let mut query = tx.prepare(&format!("SELECT rowid,{column} FROM {table}"))?;
-        let rows = query.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        let mut query = tx.prepare(&format!("SELECT rowid,{column} FROM {table} WHERE ?1 IS NULL OR instr({column},?1)>0"))?;
+        let rows = query.query_map([json_prefix], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for (id, text) in rows {
             let mut value: serde_json::Value = serde_json::from_str(&text).with_context(|| format!("{table}.{column} 中的 JSON 无效"))?;
@@ -297,11 +313,6 @@ fn rewrite_database(path: &Path, sources: &[PathBuf], destination: &Path, output
     tx.execute("UPDATE metadata SET version=version+1", [])?;
     let invalid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)", [], |r| r.get(0))?;
     ensure!(!invalid, "迁移后数据库引用校验失败");
-    tx.commit()?;
-    let check: String = db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-    ensure!(check == "ok", "迁移后数据库校验失败：{check}");
-    db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
-    db.close().map_err(|(_, e)| e)?;
     Ok(())
 }
 

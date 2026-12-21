@@ -1637,6 +1637,10 @@ impl Store {
         }
         Ok(())
     }
+    pub(crate) fn folder_move_access(&self) -> Option<std::sync::RwLockWriteGuard<'_, ()>> {
+        self.conversion_storage_access.try_write().ok()
+    }
+
     pub fn mark_root_pending(&self, root: &str) -> Result<()> {
         self.connection().execute("UPDATE roots SET status='pending',error=NULL WHERE path=?", [root])?;
         Ok(())
