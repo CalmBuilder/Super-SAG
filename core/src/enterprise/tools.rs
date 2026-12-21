@@ -14,6 +14,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+pub(crate) const INDEXED_POSITION_GUIDANCE: &str = "line、spans 和 offset 指向索引正文。Excel 转换稿可能含新增表头分隔线或省略隐藏行，不能据此推算工作表原件的行号。引用 Excel 记录时，使用工作表、记录标识和原文引用；只有来源明确提供工作表原始行号时才写该行号。";
+pub(crate) const TABLE_TOTAL_GUIDANCE: &str = "只按符合条件的实际数据记录计数，排除表头、分隔线和同一记录的重复片段。引用编号、片段数量和索引行号都不能当作记录数。资料不足时直接说明缺少的依据，不附加与问题无关的统计。汇总、计数或去重时，给参与结论的每条表格记录提供可点击引用。可以在分组结论后依次写出各记录的 cite_as，例如 [2][3][4]。请展开每个引用标记，范围写法只能点击首尾。只引用直接支撑回答的资料，不要为说明某份文件与问题无关而列出或引用它。证据不足以支持全量结论时，说明已经核实的范围。";
+
 #[derive(Clone)]
 pub(crate) struct TenantTools {
     pub tools: SagTools,
@@ -112,11 +115,24 @@ impl TenantTools {
         let mut paths = Vec::new();
         self.replace_paths(&mut output.data, &mut paths)?;
         self.remember(paths.iter().map(String::as_str))?;
+        let mut has_converted_source = false;
         for candidate in &mut output.sources {
             let file = self.file_at(&candidate.path)?;
-            candidate.source_path = Some(store::path_text(&file.path)?);
+            let original = store::path_text(&file.path)?;
+            has_converted_source |= candidate.path != original;
+            candidate.source_path = Some(original);
             candidate.path = file.id.clone();
             candidate.title = file.name.clone();
+        }
+        if has_converted_source {
+            output.data["source_positions"] = json!({
+                "basis": "indexed_text",
+                "explanation": INDEXED_POSITION_GUIDANCE,
+            });
+        }
+        if let Some(Value::String(instruction)) = output.data.get_mut("table_citation_instruction") {
+            instruction.push(' ');
+            instruction.push_str(TABLE_TOTAL_GUIDANCE);
         }
         self.control.read_scoped(&self.scope, |_, _| Ok(()))?;
         Ok(output)

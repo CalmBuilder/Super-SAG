@@ -16,7 +16,15 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) const DEFAULT_SESSION_SECONDS: u32 = 43_200;
+
+pub(crate) mod attempts;
+pub(crate) mod events;
+pub(crate) mod audit;
 mod platform;
+pub(crate) mod jobs;
+pub(crate) mod passwords;
+pub(super) mod schema;
 
 #[derive(Debug)]
 pub(crate) struct Rejected(pub u16, pub &'static str, pub &'static str);
@@ -50,6 +58,9 @@ pub(crate) fn conflict() -> anyhow::Error {
 pub struct Control {
     pub(crate) data: PathBuf,
     db: Mutex<Connection>,
+    // Drop after the database, including its final WAL checkpoint.
+    #[cfg(target_os = "linux")]
+    maintenance: super::Maintenance,
 }
 
 #[derive(Clone, Serialize)]
@@ -157,10 +168,10 @@ pub(crate) fn audit(
     action: &str,
     resource: &str,
 ) -> Result<()> {
-    db.execute("INSERT INTO audit_logs(tenant_id,actor_type,actor_id,request_id,action,resource_id,created_at)
-        VALUES(?,?,?,?,?,?,?)", params![tenant, if actor.is_some() { "member" } else { "deployment" },
-        actor.unwrap_or("local"), request, action, resource, now()])?;
-    Ok(())
+    events::Event {
+        tenant, actor: actor.map_or(("deployment","local"), |id| ("member",id)),
+        request, action, resource, stage:"completed", result:"ok",
+    }.insert(db)
 }
 
 fn auth(db: &Connection, digest: &str) -> Result<Session> {
@@ -319,7 +330,9 @@ pub(crate) fn require_governance(db: &Connection, tenant: &str) -> Result<()> {
 }
 
 impl Control {
-    fn connect(data: PathBuf, initialize: bool) -> Result<Self> {
+    fn connect(data: PathBuf, initialize: bool,
+        #[cfg(target_os = "linux")] maintenance: super::Maintenance,
+    ) -> Result<Self> {
         let path = data.join("control.sqlite");
         if path.symlink_metadata().is_ok() {
             ensure!(path.symlink_metadata()?.is_file(), "企业控制库路径无效");
@@ -331,133 +344,36 @@ impl Control {
         };
         let mut db = Connection::open_with_flags(path, flags).context("无法打开企业控制库")?;
         db.busy_timeout(Duration::from_secs(5))?;
-        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
+        db.execute_batch("PRAGMA foreign_keys=ON;")?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version == 0 && initialize {
+            db.execute_batch("PRAGMA journal_mode=WAL;")?;
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("control.sql"))?;
-            tx.pragma_update(None, "user_version", 1)?;
+            ensure!(!tx.prepare("SELECT 1 FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")?.exists([])?,
+                "已有未标记的控制库，禁止重新初始化");
+            tx.execute_batch(schema::DDL)?;
+            tx.pragma_update(None, "user_version", schema::VERSION)?;
             tx.commit()?;
         } else {
-            ensure!(version == 1, "企业控制库版本不兼容");
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let present: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('users') WHERE name='is_system_admin')",
-                [],
-                |row| row.get(0),
-            )?;
-            if !present {
-                tx.execute_batch("ALTER TABLE users ADD COLUMN is_system_admin INTEGER NOT NULL DEFAULT 0 CHECK(is_system_admin IN (0,1));")?;
-            }
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS member_preferences (
-                tenant_id TEXT NOT NULL, member_id TEXT NOT NULL, value TEXT NOT NULL,
-                PRIMARY KEY(tenant_id,member_id),
-                FOREIGN KEY(tenant_id,member_id) REFERENCES tenant_members(tenant_id,id)
-            );
-            CREATE TABLE IF NOT EXISTS enterprise_api_keys (
-                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, member_id TEXT NOT NULL,
-                user_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL,
-                digest TEXT NOT NULL UNIQUE, prefix TEXT NOT NULL, created_at INTEGER NOT NULL,
-                expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER,
-                scope_version INTEGER NOT NULL DEFAULT 1,
-                FOREIGN KEY(tenant_id,member_id,user_id) REFERENCES tenant_members(tenant_id,id,user_id)
-            );
-            CREATE TABLE IF NOT EXISTS enterprise_api_key_folders (
-                key_id TEXT NOT NULL REFERENCES enterprise_api_keys(id), tenant_id TEXT NOT NULL,
-                folder_id TEXT NOT NULL, PRIMARY KEY(key_id,folder_id),
-                FOREIGN KEY(tenant_id,folder_id) REFERENCES folders(tenant_id,id)
-            );
-            CREATE TABLE IF NOT EXISTS enterprise_online_jobs (
-                id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, member_id TEXT NOT NULL,
-                user_id TEXT NOT NULL REFERENCES users(id), folder_id TEXT NOT NULL,
-                scope_version INTEGER NOT NULL DEFAULT 1,
-                state TEXT NOT NULL CHECK(state IN ('active','disabled')),
-                FOREIGN KEY(tenant_id,member_id,user_id) REFERENCES tenant_members(tenant_id,id,user_id),
-                FOREIGN KEY(tenant_id,folder_id) REFERENCES folders(tenant_id,id)
-            );
-            CREATE TABLE IF NOT EXISTS enterprise_network_policy (
-                id INTEGER PRIMARY KEY CHECK(id=1),
-                allow_lan_api INTEGER NOT NULL DEFAULT 0 CHECK(allow_lan_api IN (0,1))
-            );
-            INSERT OR IGNORE INTO enterprise_network_policy(id,allow_lan_api) VALUES(1,0);")?;
-            let has_lan: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('enterprise_online_jobs') WHERE name='requires_lan')",
-                [], |r| r.get(0))?;
-            if !has_lan {
-                tx.execute_batch("ALTER TABLE enterprise_online_jobs ADD COLUMN requires_lan INTEGER NOT NULL DEFAULT 0 CHECK(requires_lan IN (0,1));")?;
-            }
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS enterprise_artifact_jobs (
-                job_id TEXT PRIMARY KEY REFERENCES enterprise_online_jobs(id) ON DELETE CASCADE,
-                tenant_id TEXT NOT NULL, member_id TEXT NOT NULL, agent TEXT NOT NULL, source_folder_id TEXT NOT NULL,
-                formats TEXT NOT NULL, auto_sync INTEGER NOT NULL DEFAULT 0 CHECK(auto_sync IN (0,1)),
-                report TEXT NOT NULL DEFAULT '{\"changed\":0,\"failed\":0,\"errors\":[]}',
-                UNIQUE(tenant_id,member_id,agent),
-                FOREIGN KEY(tenant_id,source_folder_id) REFERENCES folders(tenant_id,id),
-                FOREIGN KEY(tenant_id,member_id) REFERENCES tenant_members(tenant_id,id)
-            );")?;
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS enterprise_file_intents (
-                tenant_id TEXT NOT NULL REFERENCES tenants(id), member_id TEXT NOT NULL,
-                operation_id TEXT NOT NULL, file_id TEXT NOT NULL, revision INTEGER NOT NULL,
-                sha256 TEXT NOT NULL, request_id TEXT NOT NULL,
-                PRIMARY KEY(tenant_id,member_id,operation_id)
-            );")?;
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS enterprise_conversion_intents (
-                tenant_id TEXT NOT NULL REFERENCES tenants(id), member_id TEXT NOT NULL,
-                operation_id TEXT NOT NULL, file_id TEXT NOT NULL, revision INTEGER NOT NULL,
-                source_sha256 TEXT NOT NULL, output TEXT NOT NULL, output_sha256 TEXT NOT NULL,
-                new_sha256 TEXT NOT NULL,
-                request_id TEXT NOT NULL, PRIMARY KEY(tenant_id,member_id,operation_id)
-            );")?;
-            let has_new_conversion_sha: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('enterprise_conversion_intents') WHERE name='new_sha256')",
-                [], |row| row.get(0))?;
-            if !has_new_conversion_sha {
-                tx.execute_batch("ALTER TABLE enterprise_conversion_intents ADD COLUMN new_sha256 TEXT NOT NULL DEFAULT '';")?;
-            }
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS enterprise_folder_intents (
-                tenant_id TEXT NOT NULL REFERENCES tenants(id), member_id TEXT NOT NULL,
-                operation_id TEXT NOT NULL, folder_id TEXT NOT NULL, directory TEXT NOT NULL,
-                old_sha256 TEXT, new_sha256 TEXT NOT NULL, request_id TEXT NOT NULL,
-                PRIMARY KEY(tenant_id,member_id,operation_id)
-            );")?;
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS enterprise_action_intents (
-                tenant_id TEXT NOT NULL REFERENCES tenants(id), member_id TEXT NOT NULL,
-                operation_id TEXT NOT NULL, file_id TEXT NOT NULL, revision INTEGER NOT NULL,
-                path TEXT NOT NULL, sha256 TEXT NOT NULL, action TEXT NOT NULL, audit_action TEXT NOT NULL,
-                request_id TEXT NOT NULL, PRIMARY KEY(tenant_id,member_id,operation_id)
-            );")?;
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS enterprise_maintenance_intents (
-                tenant_id TEXT NOT NULL REFERENCES tenants(id), member_id TEXT NOT NULL,
-                operation_id TEXT NOT NULL, action TEXT NOT NULL, request_id TEXT NOT NULL,
-                PRIMARY KEY(tenant_id,member_id,operation_id)
-            );")?;
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS enterprise_folder_delete_intents (
-                tenant_id TEXT NOT NULL REFERENCES tenants(id), member_id TEXT NOT NULL,
-                operation_id TEXT NOT NULL, folder_id TEXT NOT NULL, path TEXT NOT NULL, identity TEXT NOT NULL,
-                PRIMARY KEY(tenant_id,member_id,operation_id)
-            );")?;
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS enterprise_folder_action_intents (
-                tenant_id TEXT NOT NULL REFERENCES tenants(id), member_id TEXT NOT NULL, operation_id TEXT NOT NULL,
-                folder_id TEXT NOT NULL, path TEXT NOT NULL, identity TEXT NOT NULL, action TEXT NOT NULL,
-                audit_action TEXT NOT NULL, request_id TEXT NOT NULL, rules_used INTEGER NOT NULL CHECK(rules_used IN (0,1)),
-                old_rules_sha256 TEXT, new_rules_sha256 TEXT, PRIMARY KEY(tenant_id,member_id,operation_id)
-            );")?;
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS enterprise_cli_registration_intents (
-                tenant_id TEXT NOT NULL REFERENCES tenants(id), member_id TEXT NOT NULL, operation_id TEXT NOT NULL,
-                kind TEXT NOT NULL, path TEXT NOT NULL, identity TEXT NOT NULL, root TEXT NOT NULL,
-                rules_used INTEGER NOT NULL CHECK(rules_used IN (0,1)), old_rules_sha256 TEXT, new_rules_sha256 TEXT,
-                PRIMARY KEY(tenant_id,member_id,operation_id)
-            );")?;
-            tx.commit()?;
+            ensure!(version != 1, "企业控制库版本为 1，请停服备份后执行 ./app.sh migrate");
+            ensure!(version == schema::VERSION, "企业控制库版本不兼容");
+            schema::check(&db)?;
+            db.execute_batch("PRAGMA journal_mode=WAL;")?;
         }
         Ok(Self {
             data,
             db: Mutex::new(db),
+            #[cfg(target_os = "linux")]
+            maintenance,
         })
     }
 
     pub fn open(root: &Path) -> Result<Self> {
-        let control = Self::connect(mode::enterprise_root(root)?, false)?;
+        #[cfg(target_os = "linux")]
+        let guard = super::Maintenance::shared(root)?;
+        let control = Self::connect(mode::enterprise_root(root)?, false,
+            #[cfg(target_os = "linux")] guard,
+        )?;
         let ready = control.read(|db| {
             db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM bootstrap b
@@ -489,10 +405,26 @@ impl Control {
         tenant_id: Option<Uuid>,
         system_admin: bool,
     ) -> Result<String> {
+        Self::initialize_with_component(root, login, password, tenant_name, tenant_id, system_admin, None)
+    }
+
+    pub fn initialize_with_component(
+        root: &Path,
+        login: &str,
+        password: &str,
+        tenant_name: &str,
+        tenant_id: Option<Uuid>,
+        system_admin: bool,
+        component: Option<&Path>,
+    ) -> Result<String> {
         let login = name(login)?;
         let tenant_name = name(tenant_name)?;
+        #[cfg(target_os = "linux")]
+        let guard = super::Maintenance::initialize(root)?;
         let hashed = password_hash(password)?;
-        let control = Self::connect(mode::prepare_root(root)?, true)?;
+        let control = Self::connect(mode::prepare_root(root)?, true,
+            #[cfg(target_os = "linux")] guard,
+        )?;
         let tenant = control.write(|db| {
             let previous = db
                 .query_row(
@@ -549,6 +481,11 @@ impl Control {
         if tenant.1 {
             control.provision(&tenant.0)?;
         }
+        if let Some(bundle) = component {
+            control.ensure_bundled_docling(bundle)?;
+        }
+        #[cfg(target_os = "linux")]
+        control.maintenance.finish()?;
         Ok(tenant.0)
     }
 
@@ -616,12 +553,11 @@ impl Control {
         self.write(|db| {
             let user: String=db.query_row("SELECT id FROM users WHERE login_key=?", [name(login)?.to_lowercase()], |r| r.get(0)).optional()?.ok_or_else(missing)?;
             if !enabled { platform::protect_last_admin(db, &user)?; }
-            db.execute("UPDATE users SET enabled=?,session_version=session_version+1 WHERE id=? AND enabled<>?",
-                params![enabled,user,enabled])?;
+            if db.execute("UPDATE users SET enabled=?,session_version=session_version+1 WHERE id=? AND enabled<>?",
+                params![enabled,user,enabled])? == 0 {return Ok(Vec::new());}
+            db.execute("DELETE FROM sessions WHERE user_id=?", [&user])?;
             if !enabled {
-                db.execute("DELETE FROM sessions WHERE user_id=?", [&user])?;
-                db.execute("UPDATE enterprise_api_keys SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",params![now(),user])?;
-                db.execute("UPDATE enterprise_online_jobs SET state='disabled',scope_version=scope_version+1 WHERE user_id=? AND state='active'", [&user])?;
+                passwords::secure(db,&user)?;
             }
             let mut paused = Vec::new();
             let tenants = db.prepare("SELECT DISTINCT t.id FROM tenants t JOIN tenant_members m
@@ -632,6 +568,7 @@ impl Control {
                 if let Err(error)=require_governance(db,&tid) {
                     if error.downcast_ref::<Rejected>().is_none() { return Err(error); }
                     db.execute("UPDATE tenants SET state='paused' WHERE id=?", [&tid])?;
+                    jobs::stop_for(db,&tid,None,"tenant")?;
                     clear_tenant_sessions(db,&tid)?;
                     audit(db,Some(&tid),None,&id(),"tenant_paused",&tid)?;
                     paused.push(tid);
@@ -873,21 +810,33 @@ impl Control {
 
     pub(crate) fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         let mut db = self.db.lock().map_err(|_| anyhow!("企业控制库暂不可用"))?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = f(&tx)?;
-        tx.commit()?;
-        Ok(result)
+        Self::transaction(&mut db, f)
     }
 
+    fn transaction<T>(db: &mut Connection, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        events::commit(tx, f)
+    }
+
+    // Publish a successful verification in commit order, before releasing the DB lock.
+    fn write_verified<T>(&self, attempt: attempts::Attempt, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let mut db = self.db.lock().map_err(|_| anyhow!("企业控制库暂不可用"))?;
+        let value = Self::transaction(&mut db, f)?;
+        attempt.finish(true);
+        Ok(value)
+    }
+
+    #[cfg(test)]
     pub(crate) fn sign_in(&self, login: &str, password: &str) -> Result<String> {
-        if login.len() > 400 || password.len() > 1024 {
-            return Err(unauthenticated());
-        }
+        self.login(std::sync::Arc::new(attempts::Gate::default()).begin(login)?, password, &id(), None, DEFAULT_SESSION_SECONDS)
+    }
+
+    pub(crate) fn login(&self, attempt: attempts::Attempt, password: &str, request:&str, previous:Option<&str>, ttl_seconds: u32) -> Result<String> {
         let found = self.read(|db| {
             db.query_row(
                 "SELECT id,password_hash,session_version,enabled FROM users
             WHERE login_key=?",
-                [login.trim().to_lowercase()],
+                [attempt.key()],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -909,17 +858,25 @@ impl Control {
                     .get_or_init(|| password_hash("unused-password").expect("valid dummy password"))
             });
         let valid = verify(password, hash);
-        let (user, _, version, _) = found
-            .filter(|entry| valid && entry.3)
-            .ok_or_else(unauthenticated)?;
+        if let Some((user,_,_,_))=&found {
+            events::identify(request,None,"user",user,valid);
+        }
+        let Some((user, _, version, _)) = found.filter(|entry| valid && entry.3) else {
+            attempt.finish(false);
+            return Err(unauthenticated());
+        };
         let key = token();
         let time = now();
-        self.write(|db| {
+        self.write_verified(attempt, |db| {
             db.execute("DELETE FROM sessions WHERE expires_at<=?", [time])?;
             if db.execute("INSERT INTO sessions(digest,user_id,user_version,expires_at)
                 SELECT ?,id,session_version,? FROM users WHERE id=? AND session_version=? AND enabled=1",
-                params![digest(&key), time+12*3600,user,version])? != 1 { return Err(unauthenticated()); }
-            Ok(())
+                params![digest(&key), time + i64::from(ttl_seconds),user,version])? != 1 { return Err(unauthenticated()); }
+            if let Some(old)=previous {
+                db.execute("DELETE FROM sessions WHERE digest=?", [digest(old)])?;
+            }
+            events::Event{tenant:None,actor:("user",&user),request,action:"login",resource:"",
+                stage:"authentication",result:"ok"}.insert(db)
         })?;
         Ok(key)
     }
@@ -1001,8 +958,9 @@ impl Control {
             let caller = scope(db,&format!("api:{key_digest}"),&tenant,version)?;
             let id = caller.api_key_id.as_ref().ok_or_else(unauthenticated)?;
             db.execute("UPDATE enterprise_api_keys SET last_used_at=? WHERE id=?",params![now(),id])?;
-            db.execute("INSERT INTO audit_logs(tenant_id,actor_type,actor_id,request_id,action,resource_id,created_at)
-                VALUES(?,'api_key',?,?,?,?,?)",params![tenant,id,request,action,caller.member_id,now()])?;
+            events::identify(request,Some(&tenant),"api_key",id,false);
+            events::Event{tenant:Some(&tenant),actor:("api_key",id),request,action,
+                resource:&caller.member_id,stage:"authentication",result:"ok"}.insert(db)?;
             Ok(caller)
         })
     }
@@ -1041,6 +999,32 @@ impl Control {
             if actual.acl_version != caller.acl_version { return Err(stale()); }
             f(db, &actual)
         })
+    }
+
+    /// Keep an ordinary upload's live intent private until its publication
+    /// ends. The first transaction still commits so startup recovery can see
+    /// the intent if the process stops between the two databases.
+    pub(crate) fn write_upload<T>(
+        &self,
+        caller: &Scope,
+        operation: &str,
+        prepare: impl FnOnce(&Transaction<'_>, &Scope) -> Result<(T, bool)>,
+        publish: impl FnOnce(&Transaction<'_>, &Scope, &T) -> Result<()>,
+    ) -> Result<(T, bool)> {
+        if caller.api_key_id.is_some() { return Err(denied()); }
+        let authority = |db: &Connection, operation| {
+            let actual = scope_for_file_operation(db, &caller.session.digest, &caller.tenant_id,
+                caller.session.scope_version, operation)?;
+            if actual.acl_version != caller.acl_version { return Err(stale()); }
+            Ok(actual)
+        };
+        let mut db = self.db.lock().map_err(|_| anyhow!("企业控制库暂不可用"))?;
+        let (prepared, needs_publication) =
+            Self::transaction(&mut db, |tx| prepare(tx, &authority(tx, None)?))?;
+        if needs_publication {
+            Self::transaction(&mut db, |tx| publish(tx, &authority(tx, Some(operation))?, &prepared))?;
+        }
+        Ok((prepared, needs_publication))
     }
 
     pub(crate) fn read_scoped<T>(
@@ -1104,9 +1088,10 @@ impl Control {
                     auth.owner()?;
                     if state!="active" || !enabled || role=="owner" { return Err(denied()); }
                     db.execute("UPDATE tenant_members SET role=? WHERE id=?",params![action,target])?;
-                    if action == "member" {
-                        db.execute("UPDATE enterprise_online_jobs SET state='disabled',scope_version=scope_version+1 WHERE tenant_id=? AND member_id=? AND state='active'",
-                            params![auth.tenant_id,target])?;
+                    if action == "member" && role!="member" {
+                        jobs::stop_for(db,&auth.tenant_id,Some(target),"role")?;
+                    } else if action!=role {
+                        db.execute("UPDATE enterprise_online_jobs SET scope_version=scope_version+1 WHERE tenant_id=? AND member_id=?",params![auth.tenant_id,target])?;
                     }
                 }
                 "owner" => {
@@ -1114,6 +1099,7 @@ impl Control {
                     if target==auth.member_id || state!="active" || !enabled { return Err(denied()); }
                     db.execute("UPDATE tenant_members SET role='admin' WHERE id=?",[&auth.member_id])?;
                     db.execute("UPDATE tenant_members SET role='owner' WHERE id=?",[target])?;
+                    db.execute("UPDATE enterprise_online_jobs SET scope_version=scope_version+1 WHERE tenant_id=? AND member_id IN (?,?)", params![auth.tenant_id,auth.member_id,target])?;
                 }
                 "remove" => {
                     if target!=auth.member_id {
@@ -1123,8 +1109,7 @@ impl Control {
                     if role=="owner" { return Err(Rejected(409,"owner_required","须先交接租户 Owner").into()); }
                     db.execute("UPDATE tenant_members SET state='ended',left_at=? WHERE id=?",params![now(),target])?;
                     db.execute("UPDATE enterprise_api_keys SET revoked_at=? WHERE tenant_id=? AND member_id=? AND revoked_at IS NULL",params![now(),auth.tenant_id,target])?;
-                    db.execute("UPDATE enterprise_online_jobs SET state='disabled',scope_version=scope_version+1 WHERE tenant_id=? AND member_id=? AND state='active'",
-                        params![auth.tenant_id,target])?;
+                    jobs::stop_for(db,&auth.tenant_id,Some(target),"ended")?;
                     db.execute("DELETE FROM folder_permissions WHERE tenant_id=? AND member_id=?",params![auth.tenant_id,target])?;
                     db.execute("UPDATE sessions SET tenant_id=NULL,member_id=NULL,scope_version=scope_version+1 WHERE member_id=?", [target])?;
                 }

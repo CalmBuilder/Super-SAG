@@ -141,8 +141,26 @@ CREATE TABLE IF NOT EXISTS enterprise_api_key_folders (
     PRIMARY KEY(key_id,folder_id),
     FOREIGN KEY(tenant_id,folder_id) REFERENCES folders(tenant_id,id)
 );
+CREATE TABLE IF NOT EXISTS enterprise_job_suspensions (
+    job_id TEXT PRIMARY KEY REFERENCES enterprise_online_jobs(id) ON DELETE CASCADE,
+    was_active INTEGER NOT NULL CHECK(was_active IN (0,1)),
+    previous_auto_sync INTEGER CHECK(previous_auto_sync IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS enterprise_job_stop_reasons (
+    job_id TEXT NOT NULL REFERENCES enterprise_job_suspensions(job_id) ON DELETE CASCADE,
+    reason TEXT NOT NULL CHECK(reason IN ('manual','security','ended','role','acl','tenant','restore')),
+    PRIMARY KEY(job_id,reason)
+);
+CREATE INDEX IF NOT EXISTS jobs_by_member ON enterprise_online_jobs(tenant_id,member_id,state);
+CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions(user_id,expires_at);
+CREATE INDEX IF NOT EXISTS keys_by_user ON enterprise_api_keys(user_id,revoked_at);
+CREATE TABLE IF NOT EXISTS audit_retention (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    generation INTEGER NOT NULL CHECK(generation>=0)
+);
+INSERT OR IGNORE INTO audit_retention(id,generation) VALUES(1,0);
 CREATE TABLE IF NOT EXISTS audit_logs (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     tenant_id TEXT REFERENCES tenants(id),
     actor_type TEXT NOT NULL,
     actor_id TEXT NOT NULL,
@@ -150,8 +168,14 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     action TEXT NOT NULL,
     resource_id TEXT NOT NULL,
     result TEXT NOT NULL DEFAULT 'ok',
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    stage TEXT NOT NULL DEFAULT 'completed' CHECK(stage IN ('legacy','authentication','authorization','started','completed','aborted')),
+    source TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS audit_tenant_page ON audit_logs(tenant_id,id DESC);
+CREATE INDEX IF NOT EXISTS audit_cleanup ON audit_logs(created_at,id);
+CREATE INDEX IF NOT EXISTS audit_actor_page ON audit_logs(actor_type,actor_id,id DESC);
+CREATE INDEX IF NOT EXISTS audit_action_page ON audit_logs(action,id DESC);
 CREATE TABLE IF NOT EXISTS enterprise_file_intents (
     tenant_id TEXT NOT NULL REFERENCES tenants(id),
     member_id TEXT NOT NULL,

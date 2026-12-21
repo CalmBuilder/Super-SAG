@@ -7,18 +7,55 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zipfile
+from datetime import datetime, timezone
 
 from openpyxl import Workbook
 
 spec = importlib.util.spec_from_file_location('online_helpers', Path(__file__).with_name('enterprise-online-e2e.py'))
 helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
+
+
+def workbook_fixture(hidden_marker):
+    """Freeze 12 visible and 14 hidden records so the same bytes can be reused."""
+    book = Workbook()
+    clock = datetime(2026, 12, 17, tzinfo=timezone.utc)
+    book.properties.created = book.properties.modified = clock
+    sheet = book.active
+    sheet.title = '巡检记录'
+    sheet.append(['巡检编号', '处理结果', '索引标记'])
+    rows = []
+    for index in range(1, 27):
+        hidden = index > 12
+        record = hashlib.sha256(f'{hidden_marker}:{index}'.encode()).hexdigest()[:20]
+        record = record.translate(str.maketrans('0123456789', 'ghijklmnop'))
+        sheet.append([record, '已办结', hidden_marker if hidden else 'VisibleRowMarker'])
+        sheet.row_dimensions[index + 1].hidden = hidden
+        rows.append({'term': record, 'sheet': sheet.title, 'row': index + 1, 'hidden': hidden})
+    original = io.BytesIO()
+    book.save(original)
+    # openpyxl saves current modification time and ZIP member timestamps.
+    deterministic = io.BytesIO()
+    with zipfile.ZipFile(original) as source, zipfile.ZipFile(
+        deterministic, 'w', compression=zipfile.ZIP_DEFLATED
+    ) as target:
+        for name in sorted(source.namelist()):
+            value = source.read(name)
+            if name == 'docProps/core.xml':
+                value, replacements = re.subn(rb'(<dcterms:modified[^>]*>)[^<]*(</dcterms:modified>)',
+                                               rb'\g<1>2026-12-17T00:00:00Z\2', value)
+                assert replacements == 1
+            member = zipfile.ZipInfo(name, (2026, 12, 17, 0, 0, 0))
+            target.writestr(member, value, compress_type=zipfile.ZIP_DEFLATED)
+    return deterministic.getvalue(), rows
 
 
 def main():
@@ -93,6 +130,7 @@ def main():
                            ('HiddenBetaMarker832', 'HiddenBetaRenamedXlsx943')]
                 files = []
                 originals = []
+                gold = []
                 for session, tenant, tenant_markers in zip(sessions, (first, second), markers):
                     status, workspace = session.call('workspace')
                     assert status == 200 and workspace['settings']['index_hidden_excel_rows'] is True
@@ -101,15 +139,7 @@ def main():
                     assert status == 200
                     tenant_files = []
                     for name, marker in zip(('测试表.xlsx', '改后缀表.XLS'), tenant_markers):
-                        book = Workbook()
-                        sheet = book.active
-                        sheet.append(['类别', '内容'])
-                        sheet.append(['可见', 'VisibleRowMarker'])
-                        sheet.append(['隐藏', marker])
-                        sheet.row_dimensions[3].hidden = True
-                        output = io.BytesIO()
-                        book.save(output)
-                        original = output.getvalue()
+                        original, rows = workbook_fixture(marker)
                         target = {'folder_id': folder['folder_id'], 'name': name,
                                   'operation_id': str(uuid.uuid4()), 'replace': None}
                         route = 'upload?' + urllib.parse.urlencode({'target': json.dumps(target)})
@@ -119,6 +149,9 @@ def main():
                         assert hashlib.sha256(physical.read_bytes()).digest() == hashlib.sha256(original).digest()
                         originals.append((physical, hashlib.sha256(original).digest()))
                         tenant_files.append(file)
+                        gold.append({'tenant_id': tenant, 'file_id': file['id'], 'name': name,
+                                     'revision': file['revision'], 'sha256': hashlib.sha256(original).hexdigest(),
+                                     'expected_with_hidden': 26, 'expected_visible_only': 12, 'rows': rows})
                     files.append(tenant_files)
 
                 def hits(session, marker):
@@ -126,10 +159,20 @@ def main():
                     assert status == 200, result
                     return result['hits']
 
+                def row_count(session, entry):
+                    return sum(any(result.get('file_id', result.get('resource_id')) == entry['file_id']
+                                   and row['term'] in (result.get('candidate') or {}).get('content', '')
+                                   for result in hits(session, row['term'])) for row in entry['rows'])
+
                 for session, tenant_markers, tenant_files in zip(sessions, markers, files):
                     for marker, file in zip(tenant_markers, tenant_files):
                         helpers.wait_for(lambda: any(hit.get('file_id', hit.get('resource_id')) == file['id']
                                                      for hit in hits(session, marker)), timeout=90)
+                def count_all():
+                    return [row_count(sessions[i // 2], entry) for i, entry in enumerate(gold)]
+
+                observed = [count_all()]
+                assert observed[-1] == [26] * 4, observed
                 for session, foreign_markers, foreign_files in (
                     (sessions[0], markers[1], files[1]), (sessions[1], markers[0], files[0])
                 ):
@@ -155,6 +198,8 @@ def main():
                 for file in files[0]:
                     helpers.wait_for(lambda: any(hit.get('file_id', hit.get('resource_id')) == file['id']
                                                  for hit in hits(sessions[0], 'VisibleRowMarker')), timeout=90)
+                observed.append(count_all())
+                assert observed[-1] == [12, 12, 26, 26], observed
                 browser_setting(sessions[1], True, None)
                 for marker, file in zip(markers[1], files[1]):
                     assert any(hit.get('file_id', hit.get('resource_id')) == file['id']
@@ -165,6 +210,8 @@ def main():
                     helpers.wait_for(lambda: any(hit.get('file_id', hit.get('resource_id')) == file['id']
                                                  for hit in hits(sessions[0], marker)), timeout=90)
                 browser_setting(sessions[0], True, None)
+                observed.append(count_all())
+                assert observed[-1] == [26] * 4, observed
                 for physical, digest in originals:
                     assert hashlib.sha256(physical.read_bytes()).digest() == digest
                 if os.environ.get('SAG_TEST_REPORT'):
@@ -177,6 +224,9 @@ def main():
                                    'real browser default on, toggle off/on and persist',
                                    'visible and hidden rows reindexed on settings change',
                                    'other tenant unaffected by settings change'],
+                        'expected_row_counts': [[26, 26, 26, 26], [12, 12, 26, 26], [26, 26, 26, 26]],
+                        'observed_row_counts': observed,
+                        'fixtures': gold,
                         'real_model_calls': 0, 'cleanup': 'temporary instance removed'}, indent=2) + '\n')
                 print('PASS: 页面开关默认开启、关闭及再开启均生效，索引和租户隔离正确。')
             finally:

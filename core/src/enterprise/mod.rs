@@ -1,6 +1,10 @@
 pub(crate) mod control;
 pub(crate) mod library;
 mod mode;
+#[cfg(target_os = "linux")]
+mod maintenance;
+#[cfg(target_os = "linux")]
+pub use maintenance::Maintenance;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tools;

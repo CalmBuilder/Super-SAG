@@ -16,12 +16,10 @@ fn audit_user(
     action: &str,
     resource: &str,
 ) -> Result<()> {
-    db.execute(
-        "INSERT INTO audit_logs(tenant_id,actor_type,actor_id,request_id,action,resource_id,created_at)
-         VALUES(NULL,'user',?,?,?,?,?)",
-        params![actor, request, action, resource, now()],
-    )?;
-    Ok(())
+    events::Event {
+        tenant: None, actor: ("user",actor), request, action, resource,
+        stage: "completed", result: "ok",
+    }.insert(db)
 }
 
 pub(super) fn protect_last_admin(db: &Connection, user: &str) -> Result<()> {
@@ -52,6 +50,7 @@ impl Control {
             let previous: bool = db.query_row("SELECT allow_lan_api FROM enterprise_network_policy WHERE id=1", [], |r| r.get(0))?;
             if previous == allow { return Ok(()); }
             db.execute("UPDATE enterprise_network_policy SET allow_lan_api=? WHERE id=1", [allow])?;
+            db.execute("UPDATE enterprise_online_jobs SET scope_version=scope_version+1 WHERE requires_lan=1",[])?;
             // Invalidate active tenant requests so a just-revoked network rule
             // is also noticed by previews and in-flight connector work.
             db.execute("UPDATE tenants SET acl_version=acl_version+1", [])?;
@@ -103,13 +102,13 @@ impl Control {
         self.read(|db| {
             admin(db, session)?;
             let mut stmt = db.prepare(
-                "SELECT id,login,enabled,is_system_admin FROM users ORDER BY login_key,id",
+                "SELECT id,login,enabled,is_system_admin,session_version FROM users ORDER BY login_key,id",
             )?;
             let users = stmt
                 .query_map([], |row| {
                     Ok(json!({
                         "id":row.get::<_,String>(0)?, "login":row.get::<_,String>(1)?,
-                        "enabled":row.get::<_,bool>(2)?, "is_system_admin":row.get::<_,bool>(3)?
+                        "enabled":row.get::<_,bool>(2)?, "is_system_admin":row.get::<_,bool>(3)?, "session_version":row.get::<_,i64>(4)?
                     }))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -189,8 +188,7 @@ impl Control {
                 params![enabled, user],
             )?;
             if !enabled {
-                db.execute("UPDATE enterprise_api_keys SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL",params![now(),user])?;
-                db.execute("UPDATE enterprise_online_jobs SET state='disabled',scope_version=scope_version+1 WHERE user_id=? AND state='active'", [&user])?;
+                passwords::secure(db,&user)?;
             }
             let tenants = db
                 .prepare(
@@ -274,6 +272,8 @@ impl Control {
                 "UPDATE tenants SET state=?,acl_version=acl_version+1 WHERE id=?",
                 params![next, tenant],
             )?;
+            if !enabled {jobs::stop_for(db,&tenant,None,"tenant")?;}
+            else {db.execute("UPDATE enterprise_online_jobs SET scope_version=scope_version+1 WHERE tenant_id=?",[&tenant])?;}
             clear_tenant_sessions(db, &tenant)?;
             audit_user(
                 db,

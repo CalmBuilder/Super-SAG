@@ -1,0 +1,526 @@
+"""Run the Linux format-1 backup roundtrip and failure matrix without production data."""
+
+import argparse
+import fcntl
+import time
+from contextlib import closing
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import secrets
+import shutil
+import sqlite3
+import socket
+import subprocess
+import sys
+import tarfile
+import tempfile
+from unittest.mock import patch
+from uuid import uuid4
+
+from enterprise_test_component import synthetic_component
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import enterprise_backup as backup  # noqa: E402
+
+
+def fingerprint(data):
+    return {
+        p.relative_to(data): (p.stat().st_mtime_ns, backup.sha(p)) for p in data.rglob('*') if p.is_file()
+    }
+
+
+def exercise(root, cli):
+    bundle = root / 'bundle'
+    (bundle / 'src-tauri/bin').mkdir(parents=True)
+    (bundle / 'scripts').mkdir()
+    for name in (
+        'app.sh',
+        'scripts/enterprise-launcher.py',
+        'scripts/enterprise_backup.py',
+        'scripts/enterprise_review.py',
+    ):
+        shutil.copy2(ROOT / name, bundle / name)
+    binary = bundle / 'src-tauri/bin/sag'
+    shutil.copy2(cli, binary)
+    component = synthetic_component(bundle)
+    info = dict(
+        enterprise_version='fixture-1',
+        cli_sha256=backup.sha(binary),
+        platform='linux-' + platform.machine(),
+        docling_manifest_sha256=backup.sha(component / 'manifest.json'),
+    )
+    metadata = bundle / 'bundle-info.json'
+    metadata.write_text(json.dumps(info))
+    subprocess.run(
+        [sys.executable, '-B', str(ROOT / 'tests/enterprise-backup-e2e.py'), '--bundle', str(bundle)],
+        check=True,
+        timeout=150,
+    )
+    data = root / 'data'
+    password = secrets.token_urlsafe(24)
+    env = dict(
+        os.environ,
+        SAG_ENTERPRISE_DATA_DIR=str(data),
+        XDG_CONFIG_HOME=str(root / 'config'),
+        APPDATA=str(root / 'config'),
+    )
+
+    def run(*args, ok=True, reason=None):
+        proc = subprocess.run(
+            [bundle / 'app.sh', *args],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            input=password + '\n',
+            timeout=30,
+        )
+        assert proc.returncode == 0 if ok else proc.returncode > 0, (args[0], proc.stderr)
+        assert 'Traceback' not in proc.stderr and password not in proc.stdout + proc.stderr
+        if reason:
+            assert reason in proc.stderr, proc.stderr
+        return proc.stdout
+
+    tenant = run('init', '--login', 'owner', '--tenant', '甲', '--password-stdin').split()[-1]
+    (data / ('长名称' * 20)).write_bytes(b'payload')
+    archive = root / 'full.tar'
+    active = data / 'docling' / json.loads((data / 'docling/active.json').read_text())['directory']
+    extra = active / 'extra'
+    extra.write_bytes(b'unlisted')
+    run('backup', '--output', 'bad.tar', ok=False)
+    extra.unlink()
+    models = active / 'models'
+    models.rename(root / 'models')
+    run('backup', '--output', 'bad.tar', ok=False)
+    (root / 'models').rename(models)
+    assert not (root / 'bad.tar').exists()
+    before = fingerprint(data)
+    result = json.loads(run('backup', '--output', archive.name))
+    assert before == fingerprint(data)
+    assert result['sha256'] == backup.sha(archive)
+    run('verify-backup', archive, '--sha256', result['sha256'])
+    run('verify-backup', archive, ok=False)
+    run('backup', '--output', data / 'bad.tar', ok=False)
+    alias = root / 'alias'
+    alias.symlink_to(root)
+    run('backup', '--output', alias / 'bad.tar', ok=False)
+    run('verify-backup', alias / archive.name, '--sha256', result['sha256'], ok=False)
+    (data / 'link').symlink_to(data / 'control.sqlite')
+    run('backup', '--output', 'bad.tar', ok=False)
+    (data / 'link').unlink()
+    metadata.write_text(json.dumps(dict(info, enterprise_version='other')))
+    run('verify-backup', archive, '--sha256', result['sha256'], ok=False)
+    metadata.write_text(json.dumps(info))
+    print('PASS immutable original, long paths, parent links, output boundary, version and digest')
+
+    raw = archive.read_bytes()
+    with tarfile.open(archive) as tar:
+        manifest = json.load(tar.extractfile('manifest.json'))
+        first = tar.getmembers()[1]
+        payload = tar.getmember('data/' + ('长名称' * 20))
+    bad = root / 'bad.tar'
+
+    def reject(content):
+        bad.write_bytes(content)
+        run('verify-backup', bad, '--sha256', backup.sha(bad), ok=False)
+        bad.unlink()
+
+    reject(raw[: payload.offset] + raw[payload.offset_data + 512 :])
+    reject(raw[: first.offset] + raw[first.offset : first.offset + 512] + raw[first.offset :])
+    reject(raw[: payload.offset_data] + b'X' + raw[payload.offset_data + 1 :])
+    reject(raw[:-1024] + tarfile.TarInfo('extra').tobuf() + bytes(1024))
+    reject(raw[:-1])
+    for kind in (tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.CHRTYPE, tarfile.FIFOTYPE):
+        member = tarfile.TarInfo(first.name)
+        member.type = kind
+        reject(raw[: first.offset] + member.tobuf() + raw[first.offset + 512 :])
+
+    def invalid_manifest(modified):
+        encoded = backup.encode(modified)
+        reject(
+            backup.header('manifest.json', len(encoded), 0o600)
+            + encoded
+            + backup.padding(len(encoded))
+            + raw[first.offset :]
+        )
+
+    for name in ('../outside', '/outside', 'a/../b', 'a//b', 'a\\b', 'C:/outside'):
+        invalid_manifest(dict(manifest, members=[dict(manifest['members'][0], path=name)]))
+    invalid_manifest(dict(manifest, schemas={}))
+    invalid_manifest(dict(manifest, members=manifest['members'] * 2))
+    assert not (root / 'outside').exists()
+    print('PASS malformed paths, links, devices, duplicate, extra, missing, damaged and schema mismatch')
+
+    # Use the same publication code but stop it before/after the atomic rename.
+    spec = importlib.util.spec_from_file_location('launcher', ROOT / 'scripts/enterprise-launcher.py')
+    api = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(api)
+    backup.ROOT = bundle
+    for published in (False, True):
+        output = root / f'interrupt-{published}.tar'
+        pid = os.fork()
+        if pid == 0:
+            original = backup.publish
+
+            def cut(*args):
+                if published:
+                    original(*args)
+                os._exit(42)
+
+            backup.publish = cut
+            backup.backup(api, binary, data, output)
+            os._exit(1)
+        assert os.waitpid(pid, 0)[1] == 42 << 8
+        state = json.loads(run('diagnose', ok=False))
+        assert state['phase'] == 'backing_up'
+        run('maintenance-resume', '--operation', str(uuid4()), ok=False)
+        run('start', ok=False)
+        run('enterprise', '--data-dir', data, 'add-user', '--login', 'blocked', '--password-stdin', ok=False)
+        checked = output if published else root / ('.sag-backup-' + state['operation_id'] + '.partial')
+        contents = checked.read_bytes()
+        checked.write_bytes(b'changed')
+        run('maintenance-resume', '--operation', state['operation_id'], ok=False)
+        checked.unlink()
+        checked.symlink_to(archive)
+        run('maintenance-resume', '--operation', state['operation_id'], ok=False)
+        assert json.loads(run('diagnose', ok=False))['phase'] == 'backing_up'
+        checked.unlink()
+        checked.write_bytes(contents)
+        checked.chmod(0o600)
+        response = json.loads(run('maintenance-resume', '--operation', state['operation_id']))
+        assert output.exists() == published
+        assert response.get('sha256') == backup.sha(output) if published else response['retry_new_output']
+        assert json.loads(run('diagnose', '--phase-only'))['phase'] == 'ready'
+    with patch.object(os, 'fstatvfs', return_value=type('Full', (), dict(f_bavail=0, f_frsize=4096))()):
+        try:
+            backup.backup(api, binary, data, bad)
+            raise AssertionError('disk space check bypassed')
+        except backup.BackupError as error:
+            assert '空间' in str(error)
+    assert not bad.exists() and fingerprint(data) == before
+    original_publish = backup.publish
+
+    def race(dest, temporary, target):
+        bad.write_bytes(b'other writer')
+        original_publish(dest, temporary, target)
+
+    with patch.object(backup, 'publish', race):
+        try:
+            backup.backup(api, binary, data, bad)
+            raise AssertionError('published over existing output')
+        except backup.BackupError as error:
+            assert '未覆盖' in str(error)
+    assert bad.read_bytes() == b'other writer'
+    bad.unlink()
+    assert json.loads(run('diagnose', '--phase-only'))['phase'] == 'ready'
+    print('PASS disk full, interruption both sides of publication, wrong ID and changed digest')
+
+    with closing(sqlite3.connect(data / 'control.sqlite')) as db:
+        kinds = {
+            'file',
+            'conversion',
+            'folder',
+            'action',
+            'maintenance',
+            'folder_delete',
+            'folder_action',
+            'cli_registration',
+        }
+        assert set(backup.INTENTS) == kinds
+        db.execute('PRAGMA journal_mode=WAL')
+        run('backup', '--output', 'wal-control.tar')
+        for kind in sorted(kinds):
+            table = f'enterprise_{kind}_intents'
+            cols = [row[1] for row in db.execute('PRAGMA table_info(' + table + ')')]
+            values = [tenant if key == 'tenant_id' else 1 for key in cols]
+            db.execute(f'INSERT INTO {table} VALUES(' + ','.join('?' * len(cols)) + ')', values)
+            db.commit()
+            run('backup', '--output', bad, ok=False, reason='存在未完成操作')
+            assert not bad.exists()
+            db.execute(f'DELETE FROM {table}')
+            db.commit()
+    assert json.loads(run('diagnose', '--phase-only'))['phase'] == 'ready'
+    run('backup', '--output', 'clean.tar')
+    print('PASS all eight unfinished operation classes, including committed WAL rows')
+
+    restore_args = ('restore', '--archive', archive, '--sha256', result['sha256'])
+    run(*restore_args, ok=False)
+    data.rename(root / 'inactive')
+    maintenance = root / '.data.maintenance'
+    run(*restore_args[:-1], '0' * 64, ok=False)
+    data.symlink_to(root / 'inactive')
+    run(*restore_args, ok=False)
+    data.unlink()
+    assert json.loads(run('diagnose', '--phase-only'))['phase'] == 'ready'
+    with patch.object(os, 'fstatvfs', return_value=type('Full', (), dict(f_bavail=0, f_frsize=4096))()):
+        try:
+            backup.restore(api, binary, data, archive, result['sha256'])
+            raise AssertionError('restore ignored free space')
+        except backup.BackupError as error:
+            assert '空间' in str(error)
+    assert not data.exists()
+    for point in ('file', 'before', 'after'):
+        if point == 'before':
+            data.mkdir()
+        pid = os.fork()
+        if pid == 0:
+
+            def interrupt(fd, tmp, name):
+                if point == 'file' and name != data.name:
+                    original_publish(fd, tmp, name)
+                    os._exit(42)
+                if name == data.name and point == 'before':
+                    os._exit(42)
+                original_publish(fd, tmp, name)
+                if name == data.name:
+                    os._exit(42)
+
+            backup.publish = interrupt
+            backup.restore(api, binary, data, archive, result['sha256'])
+            os._exit(1)
+        assert os.waitpid(pid, 0)[1] == 42 << 8
+        state = json.loads(run('diagnose', ok=False))
+        assert state['phase'] == 'staging'
+        operation = state['operation_id']
+        stage = root / ('.data.staging-' + operation)
+        resume = ('maintenance-resume', '--operation', operation)
+        assert stage.exists() == (point != 'after')
+        run('maintenance-resume', '--operation', str(uuid4()), ok=False)
+        run(*restore_args, ok=False)
+        run('start', ok=False)
+
+        def blocked():
+            proc = subprocess.run(
+                [
+                    binary,
+                    'enterprise',
+                    '--data-dir',
+                    data,
+                    'add-user',
+                    '--login',
+                    'guest',
+                    '--password-stdin',
+                ],
+                env=env,
+                input=password + '\n',
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            assert proc.returncode > 0 and '维护' in proc.stderr, proc.stderr
+
+        blocked()
+        archive.write_bytes(b'changed')
+        run(*resume, ok=False)
+        archive.write_bytes(raw)
+        tree = data if point == 'after' else stage
+        marker = tree / '.maintenance-id'
+        identity = marker.read_bytes()
+        marker.write_bytes(b'changed')
+        run(*resume, ok=False)
+        assert marker.read_bytes() == b'changed'
+        marker.write_bytes(identity)
+        inode = marker.stat().st_ino
+        if point != 'after':
+            data.mkdir()
+            (data / 'other').write_bytes(b'other writer')
+            run(*resume, ok=False)
+            assert (data / 'other').read_bytes() == b'other writer'
+            data.rename(root / ('other-' + point))
+        assert json.loads(run('diagnose', ok=False)) == state
+        isolated = dict(phase='isolated', operation_id=operation)
+        assert json.loads(run(*resume)) == isolated
+        assert not stage.exists() and (data / '.maintenance-id').stat().st_ino == inode
+        assert backup.inventory(data) == manifest['members']
+        run('start', ok=False)
+        blocked()
+        run(*resume, ok=False)
+        run(*restore_args, ok=False)
+        assert json.loads(run('diagnose', ok=False)) == isolated
+        assert backup.inventory(data) == manifest['members']
+        data.rename(root / ('done-' + point))
+        maintenance.rename(root / ('record-' + point))
+        print(
+            'PASS restore interruption',
+            point,
+            'changed archive/tree, no replay, direct CLI and launcher blocked',
+        )
+    assert json.loads(run(*restore_args))['phase'] == 'isolated'
+    assert backup.inventory(data) == manifest['members']
+    print('PASS fresh restore without previous maintenance record, disk reserve, path and collision checks')
+
+    data.rename(root / 'fresh-complete')
+    maintenance.rename(root / 'fresh-record')
+    tenant = run('init', '--login', 'owner', '--tenant', '复核', '--password-stdin').split()[-1]
+    env['SAG_ENTERPRISE_LAN_IP'] = '127.0.0.1'
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        env['SAG_ENTERPRISE_PORT'] = str(probe.getsockname()[1])
+    api.certificate(data, '127.0.0.1')
+    for login in ('former', 'frozen', 'invitee'):
+        run('enterprise', '--data-dir', data, 'add-user', '--login', login, '--password-stdin')
+    folder, sub, mid, inv, key, job = [str(uuid4()) for _ in range(6)]
+    base = data / 'tenants' / tenant
+    (base / 'web-library/root/sub').mkdir(parents=True)
+    (base / 'credentials.json').write_text(json.dumps({'online:fixture': 'synthetic-secret'}))
+    dbpath = data / 'control.sqlite'
+    with closing(sqlite3.connect(dbpath)) as db:
+        db.execute('PRAGMA foreign_keys=ON')
+        users = dict(db.execute('SELECT login,id FROM users'))
+        owner = users['owner']
+        boss = db.execute('SELECT id FROM tenant_members WHERE user_id=?', (owner,)).fetchone()[0]
+        db.execute("UPDATE users SET enabled=0 WHERE login='frozen'")
+        db.executemany(
+            "INSERT INTO tenant_members(id,tenant_id,user_id,role,state) VALUES(?,?,?,'member',?)",
+            [(mid, tenant, users['former'], 'active'), (inv, tenant, users['invitee'], 'invited')],
+        )
+        db.executemany(
+            "INSERT INTO folders VALUES(?,?,?,?,?,'active',?,?)",
+            [
+                (folder, tenant, None, 'root', 'root', owner, 'custom'),
+                (sub, tenant, folder, 'sub', 'sub', owner, 'inherit'),
+            ],
+        )
+        db.executemany(
+            'INSERT INTO folder_permissions VALUES(?,?,?,?,?)',
+            [
+                (tenant, folder, 'user', boss, 3),
+                (tenant, folder, 'user', mid, 2),
+                (tenant, folder, 'tenant_all', None, 1),
+            ],
+        )
+        db.execute(
+            "INSERT INTO enterprise_api_keys(id,tenant_id,member_id,user_id,name,digest,prefix,created_at) VALUES(?,?,?,?,'old','digest','old',1)",
+            (key, tenant, mid, users['former']),
+        )
+        db.execute(
+            "INSERT INTO enterprise_online_jobs(id,tenant_id,member_id,user_id,folder_id,state) VALUES(?,?,?,?,?,'active')",
+            (job, tenant, boss, owner, folder),
+        )
+        db.execute(
+            "INSERT INTO enterprise_artifact_jobs(job_id,tenant_id,member_id,agent,source_folder_id,formats,auto_sync) VALUES(?,?,?,'fixture',?,'[]',1)",
+            (job, tenant, boss, folder),
+        )
+        db.commit()
+        versions = dict(db.execute('SELECT id,session_version FROM users'))
+        # Capture committed WAL bytes, then revoke independently after the snapshot.
+        snapshot = json.loads(run('backup', '--output', 'review.tar'))
+        db.execute("UPDATE tenant_members SET state='ended' WHERE id=?", (mid,))
+        db.execute('UPDATE enterprise_api_keys SET revoked_at=2')
+        db.commit()
+    data.rename(root / 'after-revocation')
+    op = json.loads(run('restore', '--archive', 'review.tar', '--sha256', snapshot['sha256']))['operation_id']
+    review = ('restore-review', '--operation', op)
+    listing = run(*review, '--list')
+    assert 'synthetic-secret' not in listing and '$argon' not in listing
+    items = json.loads(listing)['items']
+    assert {'invite', 'job', 'key', 'grant', 'membership', 'credential'} <= {item['type'] for item in items}
+    assert any(i.get('mode') == 'inherit' for i in items)
+    decisions = []
+    for item in items:
+        ident = item['id']
+        action = 'retain'
+        if ident in (mid, inv, key, folder + '/' + mid, users['former']):
+            action = 'revoke'
+        if ident in (job, users['frozen']) or item['type'] == 'credential':
+            action = 'isolate'
+        decisions.append(
+            dict(
+                id=ident,
+                type=item['type'],
+                decision=action,
+                evidence='ticket-12',
+                owner='owner',
+                at=int(time.time()),
+            )
+        )
+    decision_path = root / 'review.json'
+    command = (*review, '--decisions', decision_path)
+    before = backup.inventory(data)
+    for change in (mid, job, key, users['frozen']):
+        decision_path.write_text(
+            json.dumps([dict(row, decision='retain') if row['id'] == change else row for row in decisions])
+        )
+        run(*command, ok=False)
+        assert backup.inventory(data) == before
+    decision_path.write_text(json.dumps(decisions))
+    with backup.closing_fd(api.maintenance_directory(data)) as fd:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        run(*command, ok=False, reason='正在使用')
+    pid = os.fork()
+    if pid == 0:
+        import enterprise_review
+
+        orig = os.replace
+
+        def interrupt_review(src, dst):
+            orig(src, dst)
+            if dst == base / 'credentials.json':
+                os._exit(42)
+
+        os.replace = interrupt_review
+        enterprise_review.review(
+            api,
+            argparse.Namespace(data_dir=data, operation=op, cli=binary, list=False, decisions=decision_path),
+        )
+        os._exit(1)
+    assert os.waitpid(pid, 0)[1] == 42 << 8
+    assert json.loads(run('diagnose', ok=False))['phase'] == 'isolated'
+    run('start', ok=False)
+    result = json.loads(run(*command))
+    assert result['phase'] == 'reviewed' and result['disabled_jobs'] == 1 and not result['paused_tenants']
+    assert result == json.loads(run(*command))
+    assert json.loads((base / 'credentials.json').read_text()) == {}
+    with closing(sqlite3.connect(dbpath.as_uri() + '?immutable=1', uri=True)) as db:
+        assert dict(db.execute('SELECT id,session_version FROM users')) == {
+            k: v + 1 for k, v in versions.items()
+        }
+        assert db.execute(
+            "SELECT count(*) FROM users WHERE enabled=0 AND login IN ('former','frozen')"
+        ).fetchone() == (2,)
+        assert db.execute(
+            "SELECT count(*) FROM tenant_members WHERE id IN (?,?) AND state='ended'", (mid, inv)
+        ).fetchone() == (2,)
+        assert not db.execute('SELECT 1 FROM folder_permissions WHERE member_id=?', (mid,)).fetchone()
+        assert db.execute('SELECT revoked_at FROM enterprise_api_keys').fetchone()[0] > 2
+        assert db.execute('SELECT state FROM enterprise_online_jobs').fetchone() == ('disabled',)
+        assert db.execute(
+            'SELECT was_active,previous_auto_sync,reason FROM enterprise_job_suspensions JOIN enterprise_job_stop_reasons USING(job_id)'
+        ).fetchall() == [(1, 1, 'restore')]
+        assert db.execute('SELECT auto_sync FROM enterprise_artifact_jobs').fetchone() == (0,)
+        assert db.execute(
+            "SELECT count(*) FROM audit_logs WHERE action='restore_reviewed' AND stage='completed'"
+        ).fetchone() == (1,)
+    run('start', ok=False)
+    blocked()
+    print(
+        'PASS C2 WAL, post-backup revocation, inherited permissions, freeze, invite, key, jobs, lock and interrupted review'
+    )
+
+    release = ('restore-release', '--operation', op, '--review-sha256', result['review_sha256'])
+    env['SAG_ENTERPRISE_LAN_IP'] = '127.0.0.2'
+    run(*release, ok=False)
+    assert json.loads(run('diagnose', ok=False))['phase'] == 'isolated'
+    env['SAG_ENTERPRISE_LAN_IP'] = '127.0.0.1'
+    assert json.loads(run(*command)) == result
+    assert json.loads(run(*release))['disabled_jobs'] == 1
+    run('start')
+    try:
+        with closing(sqlite3.connect(dbpath.as_uri() + '?mode=ro', uri=True)) as db:
+            assert db.execute('SELECT state FROM enterprise_online_jobs').fetchone() == ('disabled',)
+            assert db.execute('SELECT auto_sync FROM enterprise_artifact_jobs').fetchone() == (0,)
+            assert not db.execute('SELECT 1 FROM enterprise_api_keys WHERE revoked_at IS NULL').fetchone()
+    finally:
+        run('stop')
+    print('PASS C2 TLS address mismatch, WAL release and disabled jobs after service restart')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, required=True)
+    with tempfile.TemporaryDirectory(prefix='enterprise-backup-failures-') as tmp:
+        exercise(Path(tmp), parser.parse_args().binary.resolve(strict=True))

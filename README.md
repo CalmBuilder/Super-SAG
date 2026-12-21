@@ -55,6 +55,18 @@ export SAG_ENTERPRISE_LAN_IP=192.168.1.20
 
 [企业版部署、管理与备份](docs-site/content/docs/enterprise-web.mdx) · [发布说明](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.3)
 
+### 从企业版源码部署
+
+请在干净的 `feature/enterprise-tenants` 工作树操作。`main` 是个人版。准备 Node.js、Rust、Python 3、OpenSSL 和 uv，在目标架构的 Linux 上从仓库根目录执行以下命令。
+
+```sh
+npm ci
+./app.sh build
+python3 scripts/build-docling-linux.py --output enterprise-components/docling
+```
+
+已有同架构的完整离线组件时，把最后一条命令换成 `export SAG_ENTERPRISE_DOCLING_BUNDLE=/绝对路径/组件目录`，目录内须有 `manifest.json`。新实例接着按上方示例设置环境变量、初始化并启动。初始化中断时使用原数据目录、账号、口令和租户参数续办。已有实例不重复初始化，需要[更新组件](docs-site/content/docs/enterprise-web.mdx)时先停服、备份并校验。
+
 ### 个人版：桌面与网页
 
 1. 从[最新个人版发布页](https://github.com/CalmBuilder/Super-SAG/releases/latest)下载 Windows 或 macOS 安装包。Windows x64 安装包未签名；macOS Apple Silicon / Intel 包为未公证的测试包，使用前请查看[安装说明](docs-site/content/docs/installation.mdx)。

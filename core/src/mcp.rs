@@ -173,6 +173,14 @@ impl McpSession {
         let definitions = crate::sag_mcp::definitions().into_iter()
             .filter(|tool| tools.tools.enabled.iter().any(|name| name == tool.name.as_ref()))
             .map(|mut tool| {
+                if matches!(tool.name.as_ref(), "search" | "read" | "grep") {
+                    let description = tool.description.as_deref().unwrap_or_default();
+                    tool.description = Some(format!(
+                        "{description}\n{}\n{}",
+                        crate::enterprise::tools::INDEXED_POSITION_GUIDANCE,
+                        crate::enterprise::tools::TABLE_TOTAL_GUIDANCE,
+                    ).into());
+                }
                 let schema = std::sync::Arc::make_mut(&mut tool.input_schema);
                 if let Some(path) = schema.get_mut("properties").and_then(|properties| properties.get_mut("path")) {
                     path["description"] = json!("直接使用 list、grep 或 search 返回的 path 值。该值为文件 ID，原样传入。有需要时省略以搜索当前可用资料。");

@@ -8,6 +8,7 @@
  import {icon} from '../lib/icons';
  import {t} from '../lib/i18n';
  import {web} from '../lib/web-connection';
+ import ResumeJob from './ResumeJob.svelte';
  import {enterprise} from '../lib/enterprise-connection';
  import type {ArtifactSource,Root} from '../lib/types';
 
@@ -24,10 +25,11 @@
  type Options={sources:Source[]; formats:Format[]; destination:string};
  type Item={id:string; path:string; name:string};
  type Report={changed:number; failed:number; errors:string[]};
- type Overview={running:boolean; options:Options; detected:{directories:string[]}[]; default_destination:string; report:Report; _enterprise_disabled?:boolean};
+ type Overview={running:boolean; options:Options; detected:{directories:string[]}[]; default_destination:string; report:Report; _resume?:import('../lib/enterprise-connection').ResumeTicket|null; _enterprise_disabled?:boolean};
  type Catalog={scan:string; total:number; page:number; page_size:number; candidates:Item[]; report:Report};
 
  let options:Options|null=null, paths:string[]=[], catalog:Catalog|null=null, report:Report|null=null;
+ let resumeTicket:Overview['_resume'];
  let webRoots:Root[]=[], writableRoots:Root[]=[], defaultDestination='', authorizationDisabled=false;
  let busy=true, running=false, initialError='', error='', excludeAll=false, exceptions=new Set<string>();
  $: chosen=catalog?(excludeAll?exceptions.size:catalog.total-exceptions.size):0;
@@ -69,6 +71,7 @@
    writableRoots=enterprise?writable:roots;
    defaultDestination=state.default_destination;
    running=state.running;
+   resumeTicket=state._resume;
    authorizationDisabled=!!state._enterprise_disabled;
    paths=state.detected[0].directories;
    report=state.report;
@@ -184,7 +187,7 @@
     <span>{$t('自动同步')}</span>
     <Switch bind:checked={running} label={$t('自动同步')} disabled={busy||(!running&&!canScan)} onCheckedChange={changeSync}/>
    </div>
-   {#if authorizationDisabled}<p class="artifact-status">{$t('数据源授权已停止，请在配置中重新授权。')}</p>{/if}
+   {#if authorizationDisabled}<ResumeJob ticket={resumeTicket} refresh={load}/>{/if}
    </aside>
    <section class="artifact-history" aria-label={$t('已有产物')}>
     <div class="artifact-list-head">

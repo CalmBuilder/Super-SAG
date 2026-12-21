@@ -25,6 +25,23 @@ enum Action {
         #[command(subcommand)]
         action: crate::enterprise_session::Action,
     },
+    /// 停服备份后，将企业控制库迁移至版本 2。
+    #[cfg(target_os = "linux")]
+    Migrate,
+    /// 停服后由唯一启用的系统管理员现场恢复口令。
+    #[cfg(target_os="linux")]
+    RecoverAdmin {
+        #[arg(long)]
+        login:String,
+        #[arg(long)]
+        ticket:String,
+    },
+    /// 停用旧程序后，以首个租户 ID 核验并接管旧实例。
+    #[cfg(target_os = "linux")]
+    MaintenanceAdopt {
+        #[arg(long)]
+        tenant_id: Uuid,
+    },
     /// 开通首个账号及其租户。
     Init {
         #[arg(long)]
@@ -160,9 +177,11 @@ fn password(stdin: bool) -> Result<String> {
             .context("缺少企业口令")?;
         return Ok(value);
     }
-    let value = rpassword::prompt_password("企业口令：")?;
+    let (value, confirmation) = crate::enterprise_prompt::hidden(|| {
+        Ok((rpassword::prompt_password("企业口令：")?, rpassword::prompt_password("确认口令：")?))
+    })?;
     ensure!(
-        value == rpassword::prompt_password("确认口令：")?,
+        value == confirmation,
         "两次输入的口令不一致"
     );
     Ok(value)
@@ -171,6 +190,21 @@ fn password(stdin: bool) -> Result<String> {
 pub(super) fn run(options: &Options) -> Result<()> {
     let data = &options.data_dir;
     match &options.action {
+        #[cfg(target_os = "linux")]
+        Action::RecoverAdmin { login,ticket } => {
+            Control::recover_admin(data,login,ticket,||password(false))?;
+            println!("口令已恢复，请重新登录并复核授权");
+        }
+        #[cfg(target_os="linux")]
+        Action::Migrate => {
+            let changed = sag_core::enterprise::Maintenance::migrate(data)?;
+            println!("{}", if changed { "企业控制库已迁移至版本 2 最新结构" } else { "企业控制库已是版本 2，无需迁移" });
+        }
+        #[cfg(target_os = "linux")]
+        Action::MaintenanceAdopt { tenant_id } => {
+            let operation = sag_core::enterprise::Maintenance::adopt(data, *tenant_id)?;
+            println!("维护接管完成，操作 ID {operation}");
+        }
         Action::Session { action } => crate::enterprise_session::run(data, action)?,
         Action::Init {
             login,
@@ -179,11 +213,11 @@ pub(super) fn run(options: &Options) -> Result<()> {
             password_stdin,
             system_admin,
         } => {
-            let id =
-                Control::initialize_with_admin(data, login, &password(*password_stdin)?, tenant, *tenant_id, *system_admin)?;
-            if let Some(bundle) = std::env::var_os("SAG_ENTERPRISE_DOCLING_BUNDLE") {
-                Control::open(data)?.ensure_bundled_docling(&PathBuf::from(bundle))?;
-            }
+            let bundle = std::env::var_os("SAG_ENTERPRISE_DOCLING_BUNDLE").map(PathBuf::from);
+            let id = Control::initialize_with_component(
+                data, login, &password(*password_stdin)?, tenant, *tenant_id, *system_admin,
+                bundle.as_deref(),
+            )?;
             println!("租户已开通 {id}");
         }
         Action::SystemAdmin { action } => {
@@ -246,7 +280,7 @@ pub(super) fn run(options: &Options) -> Result<()> {
                     .transpose()?
                     .context("缺少模型凭证")?
             } else {
-                rpassword::prompt_password("模型凭证：")?
+                crate::enterprise_prompt::hidden(|| rpassword::prompt_password("模型凭证："))?
             };
             Control::open(data)?.configure_model(*tenant_id, kind, url, model, &value)?;
             println!("租户模型已配置");
@@ -275,6 +309,9 @@ pub(super) fn run(options: &Options) -> Result<()> {
             println!("已校验并登记 {count} 份原件");
         }
         Action::Serve { host, port, origin, tls_cert, tls_key } => {
+            // Cover component preparation, listener lifetime and runtime shutdown.
+            #[cfg(target_os = "linux")]
+            let _maintenance = sag_core::enterprise::Maintenance::shared(data)?;
             if let Some(bundle) = std::env::var_os("SAG_ENTERPRISE_DOCLING_BUNDLE") {
                 Control::open(data)?.ensure_bundled_docling(&PathBuf::from(bundle))?;
             }

@@ -246,7 +246,7 @@ fn password(stdin: bool) -> Result<String> {
     if stdin {
         return std::io::stdin().lock().lines().next().transpose()?.context("缺少企业口令");
     }
-    Ok(rpassword::prompt_password("企业口令：")?)
+    Ok(crate::enterprise_prompt::hidden(|| rpassword::prompt_password("企业口令："))?)
 }
 
 pub(super) fn run(data: &Path, action: &Action) -> Result<()> {
@@ -270,12 +270,22 @@ pub(super) fn run(data: &Path, action: &Action) -> Result<()> {
                     .header(header::ORIGIN, &origin)
                     .json(&json!({"login":login,"password":password(*password_stdin)?}))
                     .send().await.context("无法连接企业服务")?;
+                let retry_after = reply.headers().get(header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok())
+                    .filter(|s| *s > 0);
                 let cookie = reply.headers().get_all(header::SET_COOKIE).iter()
                     .filter_map(|value| value.to_str().ok())
                     .filter_map(|value| value.split(';').next()?.split_once('='))
                     .find(|(name, value)| *name == COOKIE_NAME && valid_cookie(value))
                     .map(|(_, value)| value.to_owned());
                 let (status, value) = response(reply).await?;
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    match (value.pointer("/error/code").and_then(Value::as_str), retry_after) {
+                        (Some("account_cooldown"), Some(s)) => bail!("企业登录（429 account_cooldown）：此账号暂时无法验证口令，请在 {s} 秒后重试。"),
+                        (Some("busy"), Some(s)) => bail!("企业登录（429 busy）：服务繁忙，请在 {s} 秒后重试。"),
+                        _ => {}
+                    }
+                }
                 checked(status, value)?;
                 let record = Record { version:1, origin, cookie:cookie.context("企业服务没有返回会话")? };
                 let result = async {

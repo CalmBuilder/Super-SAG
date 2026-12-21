@@ -100,7 +100,13 @@ function endpoint(path: string, params: Record<string, string>) {
 
 async function responseError(response: Response) {
   const value = await response.json().catch(() => undefined)
-  return new EnterpriseError(response.status, value?.error?.message ?? '无法完成操作', value?.error?.code)
+  const code = value?.error?.code
+  const seconds = Number(response.headers.get('Retry-After'))
+  if (response.status === 429 && Number.isSafeInteger(seconds) && seconds > 0) {
+    if (code === 'account_cooldown') return new EnterpriseError(429, `此账号暂时无法验证口令，请在 ${seconds} 秒后重试。`, code)
+    if (code === 'busy' && seconds === 1) return new EnterpriseError(429, '服务繁忙，请在 1 秒后重试。', code)
+  }
+  return new EnterpriseError(response.status, value?.error?.message ?? '无法完成操作', code)
 }
 
 async function retrieve(path: string, session: EnterpriseSession | undefined, body?: BodyInit,
@@ -1075,4 +1081,15 @@ export async function enterpriseOperation<T>(command: string, args: Record<strin
   }
   scope.lifetime.signal.throwIfAborted()
   return value as T
+}
+
+export async function auditDownload(path: string, session: EnterpriseSession, signal: AbortSignal) {
+  const { verifiedAuditCsv } = await import('./audit-csv')
+  const response = await retrieve(path, session, undefined, signal)
+  return verifiedAuditCsv(await response.arrayBuffer())
+}
+
+export type ResumeTicket = {job_id:string; scope_version:number}
+export function resumeJob(ticket: ResumeTicket) {
+  return scoped<{scope_version:number}>(current(),'jobs/resume',ticket)
 }

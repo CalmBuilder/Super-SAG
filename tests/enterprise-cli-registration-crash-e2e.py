@@ -130,7 +130,7 @@ def run_case(binary, root, kind, point):
                     CREATE TRIGGER inject_commit_failure AFTER INSERT ON audit_logs WHEN NEW.action='{audit}'
                         BEGIN INSERT INTO inject_child VALUES(1); END;
                 ''')
-            owner.call('cli/execute', payload, expected=500)
+            owner.call('cli/execute', payload, expected=503)
             assert stats() == before
             with sqlite3.connect(control) as db: db.execute('DROP TRIGGER inject_commit_failure')
             stop(server)

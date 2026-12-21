@@ -1,12 +1,12 @@
 use super::{listen_http, response, web, ApiError, HttpResponse};
 use crate::enterprise::{
-    control::{self, Control, Rejected, Scope, Session},
+    control::{self, attempts::{Gate, Limit}, events, Control, Rejected, Scope, Session},
     library::{
         FolderCreation, KeyCreate, KeyRevoke, KeyUpdate, Permissions, QuestionDraft, Rename,
         SearchAccess, SourceRevision, StoredChat, Upload,
     },
 };
-use anyhow::{ensure, Result};
+use anyhow::{anyhow, ensure, Result};
 use http_body_util::{BodyExt, Limited, StreamBody};
 use hyper::{
     body::{Bytes, Frame, Incoming},
@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
+    num::NonZeroU16,
     path::PathBuf,
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
@@ -31,6 +32,9 @@ use tokio::{
 use tokio_rustls::{rustls, TlsAcceptor};
 use tokio_util::sync::CancellationToken;
 
+mod admission;
+mod audit;
+mod operations;
 mod settings;
 mod workspace;
 mod notes;
@@ -42,15 +46,65 @@ mod artifact;
 mod fold;
 
 const COOKIE: &str = "sag_enterprise";
+const TLS_CONNECTION_LIMIT_ENV: &str = "SAG_ENTERPRISE_TLS_CONNECTION_LIMIT";
+const HTTP_CONNECTION_LIMIT_ENV: &str = "SAG_ENTERPRISE_HTTP_CONNECTION_LIMIT";
+
+fn listener_limit(name: &str) -> Result<u16> {
+    match std::env::var(name) {
+        Err(std::env::VarError::NotPresent) => Ok(64),
+        value => value
+            .ok()
+            .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|value| value.parse::<NonZeroU16>().ok())
+            .map(NonZeroU16::get)
+            .ok_or_else(|| anyhow!("{name} 必须是 1 到 65535 之间的整数")),
+    }
+}
+
+#[cfg(feature = "test-fault-injection")]
+async fn hold_download_frame(marker: PathBuf, disconnected: &CancellationToken) -> bool {
+    if tokio::fs::write(marker.with_extension("ready"), []).await.is_err() {
+        return false;
+    }
+    let release = marker.with_extension("release");
+    tokio::select! {
+        _ = disconnected.cancelled() => false,
+        result = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match tokio::fs::try_exists(&release).await {
+                    Ok(true) => return true,
+                    Ok(false) => tokio::time::sleep(Duration::from_millis(10)).await,
+                    Err(_) => return false,
+                }
+            }
+        }) => result.unwrap_or(false),
+    }
+}
+
+fn session_ttl_seconds() -> Result<u32> {
+    const NAME: &str = "SAG_ENTERPRISE_SESSION_TTL_SECONDS";
+    let Some(raw) = std::env::var_os(NAME) else {
+        return Ok(control::DEFAULT_SESSION_SECONDS);
+    };
+    raw.to_str()
+        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|n| (900..=control::DEFAULT_SESSION_SECONDS).contains(n))
+        .ok_or_else(|| anyhow!("{NAME} 必须是 900 到 43200 之间的整数"))
+}
 
 struct Http {
+    admission: Arc<admission::Admission>,
+    metrics: Arc<operations::Metrics>,
+    session_seconds: u32,
+    snapshots: control::audit::Snapshots,
     control: Arc<Control>,
     library: crate::enterprise::library::Library,
     origin: Option<String>,
     direct_tls: bool,
-    passwords: Semaphore,
+    passwords: Arc<Gate>,
     undo: Mutex<HashMap<String, workspace::ChatUndo>>,
-    summary_sources: Mutex<HashMap<String, SummarySource>>,
+    summary_sources: Mutex<SummaryTickets>,
     graphs: Mutex<HashMap<String, explore::GraphTicket>>,
     history_locks: Mutex<HashMap<(String, String), Weak<tokio::sync::RwLock<()>>>>,
     tenant_history_locks: Mutex<HashMap<String, Weak<tokio::sync::RwLock<()>>>>,
@@ -84,9 +138,41 @@ struct SummarySource {
     tenant: String,
     scope_version: i64,
     acl_version: i64,
-    created: Instant,
     candidate: sag_protocol::types::Candidate,
     source: SourceRevision,
+}
+
+// Creation and eviction are serialized by Http::summary_sources. Reads never
+// extend the lifetime, so expired tickets always form a prefix of the queue.
+#[derive(Default)]
+struct SummaryTickets {
+    by_id: HashMap<String, (Instant, SummarySource)>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl SummaryTickets {
+    const LIMIT: usize = 4096;
+    const TTL: Duration = Duration::from_secs(1800);
+
+    fn insert(&mut self, source: SummarySource) -> String {
+        let now = Instant::now();
+        while let Some(id) = self.order.front() {
+            if self.order.len() < Self::LIMIT && now.duration_since(self.by_id[id].0) < Self::TTL {
+                break;
+            }
+            self.by_id.remove(id);
+            self.order.pop_front();
+        }
+        let id = control::id();
+        self.order.push_back(id.clone());
+        self.by_id.insert(id.clone(), (now, source));
+        id
+    }
+
+    fn get(&self, id: &str) -> Option<&SummarySource> {
+        let (created, source) = self.by_id.get(id)?;
+        (created.elapsed() < Self::TTL).then_some(source)
+    }
 }
 
 pub async fn serve_enterprise(
@@ -95,7 +181,7 @@ pub async fn serve_enterprise(
     origin: Option<String>,
     stop: CancellationToken,
 ) -> Result<()> {
-    serve_enterprise_inner(data, listen, origin, None, stop).await
+    serve_enterprise_inner(data, listen, origin, None, listener_limit(HTTP_CONNECTION_LIMIT_ENV)?, stop).await
 }
 
 /// Direct TLS for the Linux enterprise listener. The existing loopback HTTP
@@ -109,6 +195,7 @@ pub async fn serve_enterprise_tls(
     stop: CancellationToken,
 ) -> Result<()> {
     use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    let connection_limit = listener_limit(TLS_CONNECTION_LIMIT_ENV)?;
     let certificates = CertificateDer::pem_file_iter(&certificate)?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     ensure!(!certificates.is_empty(), "HTTPS 证书文件中没有证书");
@@ -119,7 +206,8 @@ pub async fn serve_enterprise_tls(
     .with_safe_default_protocol_versions()?
     .with_no_client_auth()
     .with_single_cert(certificates, key)?;
-    serve_enterprise_inner(data, listen, Some(origin), Some(TlsAcceptor::from(Arc::new(config))), stop).await
+    let tls = TlsAcceptor::from(Arc::new(config));
+    serve_enterprise_inner(data, listen, Some(origin), Some(tls), connection_limit, stop).await
 }
 
 async fn serve_enterprise_inner(
@@ -127,8 +215,10 @@ async fn serve_enterprise_inner(
     listen: SocketAddr,
     origin: Option<String>,
     tls: Option<TlsAcceptor>,
+    connection_limit: u16,
     stop: CancellationToken,
 ) -> Result<()> {
+    let session_seconds = session_ttl_seconds()?;
     let origin = origin.as_deref().map(web::external_origin).transpose()?;
     ensure!(
         origin
@@ -143,9 +233,15 @@ async fn serve_enterprise_inner(
     ensure!(tls.is_none() || origin.is_some(), "直接提供 HTTPS 时必须指定浏览器访问地址");
     let control = Control::open(&data)?;
     let _instance = crate::cli_service::lock_instance(&control.data)?;
+    control.reconcile_exports()?;
     crate::enterprise::library::recover_all_file_intents(&control)?;
     ensure!(web::available(), "请先构建包含 Web 页面的开发版 CLI");
     let listener = TcpListener::bind(listen).await?;
+    if tls.is_some() {
+        println!("企业直连 HTTPS 连接上限：{connection_limit}");
+    } else {
+        println!("企业回环 HTTP 连接上限：{connection_limit}");
+    }
     println!(
         "企业知识库：{}",
         origin
@@ -153,11 +249,15 @@ async fn serve_enterprise_inner(
             .unwrap_or_else(|| format!("http://{}", listener.local_addr().unwrap()))
     );
     let http = Arc::new(Http {
+        admission: admission::Admission::new(connection_limit),
+        metrics: Default::default(),
+        session_seconds,
+        snapshots: Default::default(),
         control: Arc::new(control),
         library: Default::default(),
         origin,
         direct_tls: tls.is_some(),
-        passwords: Semaphore::new(2),
+        passwords: Arc::default(),
         undo: Default::default(),
         summary_sources: Default::default(),
         graphs: Default::default(),
@@ -166,45 +266,115 @@ async fn serve_enterprise_inner(
         artifact_tickets: Default::default(),
     });
     let online_stop = stop.child_token();
+    let retention = tokio::spawn(audit::schedule(http.control.clone(),online_stop.clone()));
     let online_scheduler = tokio::spawn(online::schedule(http.clone(), online_stop.clone()));
     let artifact_stop = stop.child_token();
     let artifact_scheduler = tokio::spawn(artifact::schedule(http.clone(), artifact_stop.clone()));
     let state = http.clone();
-    let handler = move |request, disconnected, local| {
+    let handler = move |request: Request<Incoming>, disconnected, local| {
         let http = state.clone();
         async move {
             let request_id = uuid::Uuid::new_v4().to_string();
-            match route(&http, request, local, &request_id, disconnected).await {
+            let peer = request.extensions().get::<SocketAddr>().expect("TCP peer").ip();
+            let _audit = events::RequestAudit::new(&request_id, peer);
+            let action = match request.uri().path() {
+                "/enterprise/audit"|"/enterprise/platform/audit" if audit::is_export(request.uri().query().unwrap_or_default()) => "audit_export",
+                "/enterprise/jobs/resume" if request.method()==Method::POST => "job_resumed",
+                "/enterprise/login" => "login",
+                "/enterprise/password/change" => "password_changed",
+                "/enterprise/platform/user/reset-password" => "password_reset",
+                "/enterprise/sessions/revoke-others" => "sessions_revoked",
+                "/enterprise/folder/permissions" if request.method()==Method::POST => "folder_acl_changed",
+                "/enterprise/invite" => "member_invited",
+                "/enterprise/accept" => "membership_accepted",
+                "/enterprise/api/keys/create" => "api_key_created",
+                "/enterprise/api/keys/update" => "api_key_scope_changed",
+                "/enterprise/api/keys/revoke" => "api_key_revoked",
+                "/enterprise/platform/users" if request.method()==Method::POST => "user_created",
+                "/enterprise/platform/tenants" if request.method()==Method::POST => "tenant_created",
+                path if path.starts_with("/v1/") || path=="/mcp" => events::program_action(path),
+                _ => "access",
+            };
+            // Only the configured HTTPS authority can identify the proxy path.
+            // Forwarded headers are not trusted on the loopback listener.
+            let https = http.direct_tls || request.headers().get(header::HOST)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|host| https_authority(&http, host));
+            let health = request.method() == Method::GET && request.uri().path() == "/enterprise/health";
+            let mut reauth=false;
+            let mut response = match route(&http, request, local, &request_id, disconnected).await {
                 Ok(result) => result,
-                Err(error) => api_error(error).response(&request_id),
+                Err(error) => {
+                    reauth=matches!(error.downcast_ref::<Rejected>(),Some(Rejected(_,"reauthentication_failed",_)));
+                    if let Some(limit) = error.downcast_ref::<Limit>() {
+                        let (code, seconds) = match limit {
+                            Limit::Busy => ("busy", 1),
+                            Limit::Cooldown(seconds) => ("account_cooldown", *seconds),
+                        };
+                        let mut reply = ApiError::new(StatusCode::TOO_MANY_REQUESTS, code, limit).response(&request_id);
+                        reply.headers_mut().insert(header::RETRY_AFTER, seconds.into());
+                        reply
+                    } else {
+                        api_error(error).response(&request_id)
+                    }
+                },
+            };
+            let status=response.status().as_u16();
+            if status >= 400 { http.metrics.reject(&request_id); }
+            // Health checks must not access the database, even for a bad Host.
+            if !health && (matches!(status,401|403|429) || (action=="audit_export" && matches!(status,400|409)) || (matches!(action,"password_changed"|"password_reset"|"job_resumed") && matches!(status,400|404|409))) {
+                events::rejection(http.control.clone(),&request_id,action,status,reauth).await;
             }
+            let headers = response.headers_mut();
+            headers.insert("x-request-id", request_id.parse().unwrap());
+            headers.insert("x-content-type-options", header::HeaderValue::from_static("nosniff"));
+            headers.entry(header::CACHE_CONTROL).or_insert(header::HeaderValue::from_static("no-store"));
+            if https {
+                headers.insert("strict-transport-security", header::HeaderValue::from_static("max-age=31536000"));
+            }
+            response
         }
     };
+    let slots = Arc::new(Semaphore::new(usize::from(connection_limit)));
+    #[cfg(target_os = "linux")]
+    let monitor = if tls.is_some() && std::env::var_os("SAG_ENTERPRISE_MANAGED").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        Some(operations::monitor(data.join(".launcher"), http.metrics.clone(), slots.clone(), connection_limit, online_stop.clone())?)
+    } else { None };
     let result = match tls {
-        Some(acceptor) => listen_https(listener, stop, acceptor, handler).await,
-        None => listen_http(listener, stop, handler).await,
+        Some(acceptor) => {
+            listen_https(listener, stop, acceptor, slots, handler).await
+        }
+        None => listen_http(listener, stop, connection_limit, handler).await,
     };
     online_stop.cancel();
+    #[cfg(target_os = "linux")]
+    if let Some(thread) = monitor { let _ = thread.join(); }
     artifact_stop.cancel();
+    retention.await?;
     online_scheduler.await?;
     artifact_scheduler.await?;
     http.library.finish().await?;
     result
 }
 
-async fn listen_https<F, H>(listener: TcpListener, stop: CancellationToken, acceptor: TlsAcceptor, handler: F) -> Result<()>
+async fn listen_https<F, H>(
+    listener: TcpListener,
+    stop: CancellationToken,
+    acceptor: TlsAcceptor,
+    connections: Arc<Semaphore>,
+    handler: F,
+) -> Result<()>
 where
     F: Fn(Request<Incoming>, CancellationToken, SocketAddr) -> H + Clone + Send + 'static,
     H: std::future::Future<Output = HttpResponse> + Send + 'static,
 {
-    let connections = Arc::new(Semaphore::new(64));
     let mut jobs = JoinSet::new();
     loop {
         tokio::select! {
             biased;
             _ = stop.cancelled() => break,
             accepted = listener.accept() => {
-                let (stream, _) = accepted?;
+                let (stream, peer) = accepted?;
                 let Ok(permit) = connections.clone().try_acquire_owned() else { continue };
                 let local = stream.local_addr()?;
                 let handler = handler.clone();
@@ -221,7 +391,8 @@ where
                     let disconnected = CancellationToken::new();
                     let _guard = disconnected.clone().drop_guard();
                     let disconnect = disconnected.clone();
-                    let service = hyper::service::service_fn(move |request| {
+                    let service = hyper::service::service_fn(move |mut request: Request<Incoming>| {
+                        request.extensions_mut().insert(peer);
                         let response = handler(request, disconnected.clone(), local);
                         async move { Ok::<_, std::convert::Infallible>(response.await) }
                     });
@@ -230,8 +401,15 @@ where
                     let connection = builder.serve_connection(TokioIo::new(stream), service);
                     tokio::pin!(connection);
                     let result = tokio::select! {
+                        _ = disconnect.cancelled() => return,
                         result = &mut connection => result,
-                        _ = shutdown.cancelled() => { connection.as_mut().graceful_shutdown(); connection.await },
+                        _ = shutdown.cancelled() => {
+                            connection.as_mut().graceful_shutdown();
+                            tokio::select! {
+                                _ = disconnect.cancelled() => return,
+                                result = &mut connection => result,
+                            }
+                        },
                     };
                     disconnect.cancel();
                     if let Err(error) = result {
@@ -269,6 +447,12 @@ fn api_error(error: anyhow::Error) -> ApiError {
     ApiError::internal("企业操作失败")
 }
 
+fn https_authority(http: &Http, host: &str) -> bool {
+    http.origin.as_ref().is_some_and(|configured| {
+        web::external_origin(&format!("https://{host}")).is_ok_and(|actual| &actual == configured)
+    })
+}
+
 fn origin(http: &Http, request: &Request<Incoming>, local: SocketAddr, program: bool) -> Result<bool> {
     let host = request
         .headers()
@@ -277,9 +461,7 @@ fn origin(http: &Http, request: &Request<Incoming>, local: SocketAddr, program: 
         .ok_or_else(control::denied)?;
     let authority: hyper::http::uri::Authority = host.parse().map_err(|_| control::denied())?;
     let name = authority.host().trim_matches(['[', ']']);
-    let secure = http.origin.as_ref().is_some_and(|configured| {
-        web::external_origin(&format!("https://{host}")).is_ok_and(|actual| &actual == configured)
-    });
+    let secure = https_authority(http, host);
     if http.direct_tls && !secure { return Err(control::denied()); }
     let expected = if secure {
         http.origin.clone().expect("verified configured origin")
@@ -319,8 +501,8 @@ fn cookie(request: &Request<Incoming>) -> Option<&str> {
         .filter(|value| value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn set_cookie(response: &mut HttpResponse, token: &str, secure: bool) {
-    let seconds = if token.is_empty() { 0 } else { 12 * 3600 };
+fn set_cookie(response: &mut HttpResponse, token: &str, secure: bool, ttl: u32) {
+    let seconds = if token.is_empty() { 0 } else { ttl };
     let secure = if secure { "; Secure" } else { "" };
     let value =
         format!("{COOKIE}={token}; Path=/; Max-Age={seconds}; HttpOnly; SameSite=Strict{secure}");
@@ -502,12 +684,19 @@ async fn route(
     let method = request.method().clone();
     let is_program = path == "/mcp" || path.starts_with("/v1/");
     let secure = origin(http, &request, local, is_program)?;
+    if method == Method::GET && path == "/enterprise/health" {
+        return Ok(response(StatusCode::OK, json!({"status":"ok"})));
+    }
     if is_program {
         return program::handle(http,request,local,request_id,disconnected).await;
     }
     if !path.starts_with("/enterprise/") {
         if method == Method::GET {
-            return web::asset(&path, true).ok_or_else(control::missing);
+            let mut asset = web::asset(&path, true).ok_or_else(control::missing)?;
+            asset.headers_mut().insert("permissions-policy", header::HeaderValue::from_static(
+                "camera=(), microphone=(), geolocation=()",
+            ));
+            return Ok(asset);
         }
         return Err(control::missing());
     }
@@ -515,21 +704,18 @@ async fn route(
     if path == "/enterprise/login" && method == Method::POST {
         let previous = cookie(&request).map(str::to_owned);
         let input = body::<Login>(request).await?;
-        let permit = http
-            .passwords
-            .try_acquire()
-            .map_err(|_| Rejected(429, "busy", "请稍后重试"))?;
-        let http = http.clone();
+        if input.login.len() > 400 || input.password.len() > 1024 {
+            return Err(control::unauthenticated());
+        }
+        let attempt = http.passwords.begin(&input.login)?;
+        let worker = http.clone();
+        let id = request_id.to_owned();
         let token = tokio::task::spawn_blocking(move || {
-            http.control.sign_in(&input.login, &input.password)
+            worker.control.login(attempt, &input.password, &id, previous.as_deref(), worker.session_seconds)
         })
         .await??;
-        drop(permit);
-        if let Some(old) = previous {
-            control.sign_out(&old)?;
-        }
         let mut result = response(StatusCode::OK, view(control, &control.session(&token)?)?);
-        set_cookie(&mut result, &token, secure);
+        set_cookie(&mut result, &token, secure, http.session_seconds);
         return Ok(result);
     }
     let token = cookie(&request)
@@ -538,11 +724,40 @@ async fn route(
     if path == "/enterprise/logout" && method == Method::POST {
         control.sign_out(&token)?;
         let mut result = response(StatusCode::OK, Value::Null);
-        set_cookie(&mut result, "", secure);
+        set_cookie(&mut result, "", secure, http.session_seconds);
         return Ok(result);
     }
     let session = control.session(&token)?;
+    events::identify(request_id,None,"user",&session.user_id,false);
+    if method==Method::GET && matches!(path.as_str(),"/enterprise/audit"|"/enterprise/platform/audit") {
+        return audit::handle(http.clone(),request,session,request_id.to_owned(),disconnected).await;
+    }
+    if method==Method::POST && matches!(path.as_str(),"/enterprise/password/change"|"/enterprise/platform/user/reset-password") {
+        use control::passwords::Operation;
+        let reset=path=="/enterprise/platform/user/reset-password";
+        let operation=if reset {
+            if !session.is_system_admin {return Err(control::denied())}
+            Operation::Reset(body(request).await?)
+        }else{Operation::Change(body(request).await?)};
+        let worker=http.clone();
+        let id=request_id.to_owned();
+        let attempt = http.passwords.begin(&session.login)?;
+        tokio::task::spawn_blocking(move||{
+            worker.control.change_password(&session,operation,attempt,&id)
+        }).await??;
+        let mut result=response(StatusCode::OK,Value::Null);
+        if !reset {set_cookie(&mut result,"",secure, http.session_seconds);}
+        return Ok(result);
+    }
     let value = match (method, path.as_str()) {
+        (Method::GET, "/enterprise/sessions") => control.sessions(&session)?,
+        (Method::POST, "/enterprise/sessions/revoke-others") => {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Empty {}
+            body::<Empty>(request).await?;
+            control.revoke_others(&session,request_id)?
+        }
         (Method::GET, "/enterprise/session") => view(control, &session)?,
         (Method::GET, "/enterprise/platform/users") => control.platform_users(&session)?,
         (Method::GET, "/enterprise/platform/tenants") => control.platform_tenants(&session)?,
@@ -554,13 +769,14 @@ async fn route(
         }
         (Method::POST, "/enterprise/platform/users") => {
             let input = body::<Login>(request).await?;
-            let permit = http.passwords.try_acquire().map_err(|_| Rejected(429, "busy", "请稍后重试"))?;
+            let permit = http.passwords.permit()?;
             let control = control.clone();
             let session = session.clone();
             let id = request_id.to_owned();
-            let user = tokio::task::spawn_blocking(move ||
-                control.platform_add_user(&session, &input.login, &input.password, &id)).await??;
-            drop(permit);
+            let user = tokio::task::spawn_blocking(move || {
+                let _permit=permit;
+                control.platform_add_user(&session, &input.login, &input.password, &id)
+            }).await??;
             json!({"id":user})
         }
         (Method::POST, "/enterprise/platform/user/state") => {
@@ -608,6 +824,7 @@ async fn route(
                 .and_then(|value| value.parse().ok())
                 .ok_or_else(control::stale)?;
             let caller = control.scope(&session, tenant, version)?;
+            events::identify(request_id,Some(&caller.tenant_id),"member",&caller.member_id,false);
             match (method, action) {
                 (Method::GET, "/enterprise/members") => json!(control.members(&caller)?),
                 (Method::POST, "/enterprise/invite") => {
@@ -662,19 +879,12 @@ fn search_citation(http: &Http, caller: &Scope, access: &SearchAccess, candidate
         indexed_sha256: candidate.hash.clone(),
     };
     if !access.has_source(&source) { return Err(control::stale()); }
-    let ticket = control::id();
-    let mut saved = http.summary_sources.lock().map_err(|_| control::stale())?;
-    saved.retain(|_, value| value.created.elapsed() < Duration::from_secs(1800));
-    while saved.len() >= 4096 {
-        if let Some(oldest) = saved.iter().min_by_key(|(_, value)| value.created).map(|(id, _)| id.clone()) {
-            saved.remove(&oldest);
-        }
-    }
-    saved.insert(ticket.clone(), SummarySource {
+    let entry = SummarySource {
         session: caller.session.digest.clone(), tenant: caller.tenant_id.clone(),
         scope_version: caller.session.scope_version, acl_version: caller.acl_version,
-        created: Instant::now(), candidate: candidate.clone(), source,
-    });
+        candidate: candidate.clone(), source,
+    };
+    let ticket = http.summary_sources.lock().map_err(|_| control::stale())?.insert(entry);
     result["candidate"]["summary_ticket"] = json!(ticket);
     Ok(result)
 }
@@ -752,21 +962,63 @@ async fn guarded<T>(
 }
 
 async fn search(
-    http: &Http,
+    http: &Arc<Http>,
     caller: &Scope,
     search: Search,
     disconnected: &CancellationToken,
-) -> Result<Value> {
+) -> Result<HttpResponse> {
     if search.query.trim().is_empty() || search.query.chars().count() > 2000 {
         return Err(control::invalid());
     }
     let started = std::time::Instant::now();
-    let (service, mut access) = http.library.search_access(&http.control, caller)?;
+    let worker = http.clone();
+    let scope = caller.clone();
+    let wait = http.metrics.wait(&scope.tenant_id);
+    let (service, mut access) = tokio::task::spawn_blocking(move || {
+        drop(wait);
+        worker.library.search_access(&worker.control, &scope)
+    })
+    .await??;
     access.restrict(&search.scope)?;
-    let terms = crate::text::search_terms(&search.query);
     let page = search.page.unwrap_or(1).max(1);
     let cancel = CancellationToken::new();
+    let _on_drop = cancel.clone().drop_guard();
     let result = guarded(http, caller, disconnected, &cancel, async {
+        // A page can require 20 source reads, digest checks and a large JSON
+        // response. Keep those off the runtime that drives sockets and revocation.
+        if search.mode == "quick" {
+            let worker = http.clone();
+            let scope = caller.clone();
+            let stop = cancel.clone();
+            let wait = http.metrics.wait(&scope.tenant_id);
+            return tokio::task::spawn_blocking(move || {
+                drop(wait);
+                if stop.is_cancelled() { return Err(control::stale()); }
+                use sag_protocol::types::QuickSearchHit;
+                let versions = access.documents.iter().map(|(document, original)| {
+                    let file = access.files.get(original).ok_or_else(control::stale)?;
+                    let digest = access.document_hashes.get(&file.id).ok_or_else(control::stale)?;
+                    Ok((original.as_str(), document.as_str(), digest.as_str()))
+                }).collect::<Result<Vec<_>>>()?;
+                let page = service.store.quick_page_with_access(
+                    &search.query,
+                    &[],
+                    page,
+                    &stop,
+                    Some((&access.names, &versions)),
+                )?;
+                let hits = page
+                    .hits
+                    .into_iter()
+                    .map(|hit| match hit {
+                        QuickSearchHit::Entry(entry) => named(&access, entry),
+                        QuickSearchHit::Candidate(candidate) => search_citation(&worker, &scope, &access, &candidate),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(response(StatusCode::OK, json!({"hits":hits,"pagination":page.pagination,"terms":page.terms})))
+            }).await?;
+        }
+        let terms = crate::text::search_terms(&search.query);
         let value = match search.mode.as_str() {
             "name" => {
                 let page = service.store.search_name_page(
@@ -782,26 +1034,6 @@ async fn search(
                     .map(|entry| named(&access, entry))
                     .collect::<Result<Vec<_>>>()?;
                 json!({"hits":hits,"pagination":page.pagination,"terms":terms})
-            }
-            "quick" => {
-                use sag_protocol::types::QuickSearchHit;
-                let originals = access.documents.values().cloned().collect::<Vec<_>>();
-                let page = service.store.quick_page_with_access(
-                    &search.query,
-                    &[],
-                    page,
-                    &cancel,
-                    Some((&access.names, &originals)),
-                )?;
-                let hits = page
-                    .hits
-                    .into_iter()
-                    .map(|hit| match hit {
-                        QuickSearchHit::Entry(entry) => named(&access, entry),
-                        QuickSearchHit::Candidate(candidate) => search_citation(http, caller, &access, &candidate),
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                json!({"hits":hits,"pagination":page.pagination,"terms":page.terms})
             }
             "deep" => {
                 let authorize = || http.control.read_scoped(caller, |_, _| Ok(()));
@@ -821,7 +1053,7 @@ async fn search(
             }
             _ => return Err(control::invalid()),
         };
-        Ok(value)
+        Ok(response(StatusCode::OK, value))
     })
     .await;
     cancel.cancel();
@@ -837,7 +1069,7 @@ fn public_turn(access: &SearchAccess, turn: &sag_protocol::types::Message) -> Re
 }
 
 async fn answer(
-    http: &Http,
+    http: &Arc<Http>,
     caller: &Scope,
     input: Ask,
     disconnect: &CancellationToken,
@@ -857,10 +1089,25 @@ async fn answer(
         return Err(control::invalid());
     }
     let tenant_lock = http.tenant_history_lock(caller)?;
+    let wait = http.metrics.wait(&caller.tenant_id);
     let _tenant_access = tenant_lock.read().await;
-    let (service, visible) = http.library.search_access(&http.control, caller)?;
+    drop(wait);
+    // Enumerating authorized documents does filesystem and SQLite work. Leave
+    // the HTTP runtime available to stream answers and notice disconnections.
+    let worker = http.clone();
+    let scope = caller.clone();
+    let wait = http.metrics.wait(&scope.tenant_id);
+    let (service, visible) = tokio::task::spawn_blocking(move || {
+        drop(wait);
+        worker.library.search_access(&worker.control, &scope)
+    }).await??;
+    if cancel.is_cancelled() || disconnect.is_cancelled() {
+        return Err(control::stale());
+    }
     let history_lock = http.history_lock(caller)?;
+    let wait = http.metrics.wait(&caller.tenant_id);
     let _history_access = history_lock.read().await;
+    drop(wait);
     let mut access = visible.clone();
     access.restrict(&input.scope)?;
     let references: Vec<_> = input
@@ -1252,7 +1499,7 @@ fn launch_answer(
 }
 
 async fn summarize(
-    http: &Http,
+    http: &Arc<Http>,
     caller: &Scope,
     input: SummaryRequest,
     disconnect: &CancellationToken,
@@ -1262,23 +1509,38 @@ async fn summarize(
     if input.question.trim().is_empty() || input.question.chars().count() > 2000 || input.tickets.is_empty() {
         return Err(control::invalid());
     }
-    let (service, access) = http.library.search_access(&http.control, caller)?;
-    let settings = service.store.settings()?;
-    if !settings.search_summary_enabled {
-        return Err(Rejected(409, "summary_disabled", "自动总结已关闭").into());
-    }
-    let sources = {
-        let saved = http.summary_sources.lock().map_err(|_| control::stale())?;
-        input.tickets.iter().take(settings.search_summary_sources).map(|ticket| {
-            let entry = saved.get(ticket).ok_or_else(control::stale)?;
-            if entry.session != caller.session.digest || entry.tenant != caller.tenant_id
-                || entry.scope_version != caller.session.scope_version || entry.acl_version != caller.acl_version
-                || entry.created.elapsed() >= Duration::from_secs(1800) || !access.has_source(&entry.source) {
-                return Err(control::stale());
+    let worker = http.clone();
+    let scope = caller.clone();
+    let tickets = input.tickets;
+    let stop = cancel.clone();
+    let (service, access, settings, sources) = guarded(http, caller, disconnect, cancel, async {
+        tokio::task::spawn_blocking(move || {
+            let (service, access) = worker.library.search_access(&worker.control, &scope)?;
+            let settings = service.store.settings()?;
+            if !settings.search_summary_enabled {
+                return Err(Rejected(409, "summary_disabled", "自动总结已关闭").into());
             }
-            Ok(entry.clone())
-        }).collect::<Result<Vec<_>>>()?
-    };
+            let sources = {
+                let saved = worker.summary_sources.lock().map_err(|_| control::stale())?;
+                tickets.iter().take(settings.search_summary_sources).map(|ticket| {
+                    let entry = saved.get(ticket).ok_or_else(control::stale)?;
+                    if entry.session != scope.session.digest || entry.tenant != scope.tenant_id
+                        || entry.scope_version != scope.session.scope_version || entry.acl_version != scope.acl_version
+                    {
+                        return Err(control::stale());
+                    }
+                    Ok(entry.clone())
+                }).collect::<Result<Vec<_>>>()?
+            };
+            // File checksums must not hold the cross-tenant ticket lock.
+            for entry in &sources {
+                if stop.is_cancelled() || !access.has_source(&entry.source) {
+                    return Err(control::stale());
+                }
+            }
+            Ok((service, access, settings, sources))
+        }).await?
+    }).await?;
     let candidates = sources.iter().map(|entry| entry.candidate.clone()).collect::<Vec<_>>();
     let mut config = settings.answer.clone();
     if !settings.search_summary_model.is_empty() { config.model.clone_from(&settings.search_summary_model); }
@@ -1302,7 +1564,14 @@ async fn summarize(
                 }
                 let _ = events.try_send(json!({"type":"append","text":delta}));
             })).await?;
-    if sources.iter().any(|entry| !access.has_source(&entry.source)) { return Err(control::stale()); }
+    let access = guarded(http, caller, disconnect, cancel, async {
+        tokio::task::spawn_blocking(move || {
+            if sources.iter().any(|entry| !access.has_source(&entry.source)) {
+                return Err(control::stale());
+            }
+            Ok(access)
+        }).await?
+    }).await?;
     let evidence = plan.evidence.iter().map(|candidate| workspace::candidate(&access, candidate)).collect::<Result<Vec<_>>>()?;
     let mut context = plan.context;
     context.input_tokens = result.input_tokens;
@@ -1344,7 +1613,7 @@ fn launch_summary(http: Arc<Http>, caller: Scope, input: SummaryRequest,
 
 async fn library_route(
     http: Arc<Http>,
-    mut request: Request<Incoming>,
+    request: Request<Incoming>,
     session: &Session,
     request_id: &str,
     disconnected: CancellationToken,
@@ -1361,8 +1630,34 @@ async fn library_route(
         .and_then(|value| value.parse().ok())
         .ok_or_else(control::stale)?;
     let caller = http.control.scope(session, tenant, version)?;
+    events::identify(request_id,Some(&caller.tenant_id),"member",&caller.member_id,false);
+    let permit = if admission::metered(request.uri().path()) {
+        Some(http.admission.enter(&caller.tenant_id)?)
+    } else {
+        None
+    };
+    let response = dispatch_library(http, request, caller, request_id, disconnected).await?;
+    Ok(match permit {
+        Some(permit) => permit.hold(response),
+        None => response,
+    })
+}
+
+async fn dispatch_library(
+    http: Arc<Http>,
+    mut request: Request<Incoming>,
+    caller: Scope,
+    request_id: &str,
+    disconnected: CancellationToken,
+) -> Result<HttpResponse> {
     let path = request.uri().path().to_owned();
     let value = match (request.method().clone(), path.as_str()) {
+        (Method::POST, "/enterprise/jobs/resume") => {
+            let input = body::<control::jobs::Resume>(request).await?;
+            let http=http.clone();
+            let id=request_id.to_owned();
+            tokio::task::spawn_blocking(move||http.library.resume_job(&http.control,&caller,input,&id)).await??
+        }
         (Method::GET, "/enterprise/folders") => {
             json!(http.library.folders(&http.control, &caller)?)
         }
@@ -1451,7 +1746,7 @@ async fn library_route(
             workspace::index_history(&http, &caller, Some(id))?
         }
         (Method::POST, "/enterprise/search") => {
-            search(&http, &caller, body(request).await?, &disconnected).await?
+            return search(&http, &caller, body(request).await?, &disconnected).await;
         }
         (Method::POST, "/enterprise/summary") => {
             let input = body(request).await?;
@@ -1795,37 +2090,58 @@ async fn library_route(
                 return Err(Rejected(409, "source_changed", "引用来源已更新").into());
             }
             let source = tokio::fs::File::open(&file.path).await?;
+            let length = source.metadata().await?.len();
             let name = percent_encoding::utf8_percent_encode(
                 &file.name,
                 percent_encoding::NON_ALPHANUMERIC,
             )
             .to_string();
             http.control.read_scoped(&caller, |_, _| Ok(()))?;
+            #[cfg(feature = "test-fault-injection")]
+            let mut hold = std::env::var_os("SAG_TEST_DOWNLOAD_GATE_DIR")
+                .map(|dir| PathBuf::from(dir).join(format!("{}.arm", file.id)))
+                .filter(|marker| marker.is_file());
+            #[cfg(feature = "test-fault-injection")]
+            let mut first = true;
             let frames = futures_util::stream::unfold(
-                (source, http, caller, disconnected),
-                |(mut file, http, caller, disconnected)| async move {
-                    let mut buffer = vec![0; 64 * 1024];
-                    let count = file.read(&mut buffer).await.ok()?;
-                    if count == 0
-                        || disconnected.is_cancelled()
-                        || http.control.read_scoped(&caller, |_, _| Ok(())).is_err()
-                    {
-                        return None;
+                (source.take(length), http, caller, disconnected),
+                move |(mut file, http, caller, disconnected)| {
+                    #[cfg(feature = "test-fault-injection")]
+                    let marker = if std::mem::take(&mut first) { None } else { hold.take() };
+                    async move {
+                        let mut buffer = vec![0; 64 * 1024];
+                        let count = file.read(&mut buffer).await.ok()?;
+                        // The acceptance build pauses only a selected fixture's second frame.
+                        #[cfg(feature = "test-fault-injection")]
+                        if let Some(marker) = marker {
+                            if !hold_download_frame(marker, &disconnected).await {
+                                return None;
+                            }
+                        }
+                        if count == 0
+                            || disconnected.is_cancelled()
+                            || http.control.read_scoped(&caller, |_, _| Ok(())).is_err()
+                        {
+                            return None;
+                        }
+                        buffer.truncate(count);
+                        Some((
+                            Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from(buffer))),
+                            (file, http, caller, disconnected),
+                        ))
                     }
-                    buffer.truncate(count);
-                    Some((
-                        Ok::<_, std::convert::Infallible>(Frame::data(Bytes::from(buffer))),
-                        (file, http, caller, disconnected),
-                    ))
                 },
             );
             return Ok(Response::builder()
                 .header(header::CONTENT_TYPE, "application/octet-stream")
+                // Clients must detect a response stopped before all authorized bytes arrived.
+                .header(header::CONTENT_LENGTH, length)
                 .header(
                     header::CONTENT_DISPOSITION,
                     format!("attachment; filename*=UTF-8''{name}"),
                 )
                 .header(header::CACHE_CONTROL, "no-store")
+                .header("x-request-id", request_id)
                 .header("x-content-type-options", "nosniff")
                 .body(StreamBody::new(frames).boxed())
                 .expect("download response"));

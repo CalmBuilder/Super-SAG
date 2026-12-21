@@ -579,24 +579,24 @@ async fn listen(
     stop: CancellationToken,
 ) -> Result<()> {
     let shutdown = stop.clone();
-    listen_http(listener, shutdown, move |request, disconnected, local| {
+    listen_http(listener, shutdown, 64, move |request, disconnected, local| {
         handle_http(request, service.clone(), api.clone(), stop.clone(), disconnected, local)
     }).await
 }
 
-async fn listen_http<F, H>(listener: TcpListener, stop: CancellationToken, handler: F) -> Result<()>
+async fn listen_http<F, H>(listener: TcpListener, stop: CancellationToken, connection_limit: u16, handler: F) -> Result<()>
 where
     F: Fn(Request<Incoming>, CancellationToken, SocketAddr) -> H + Clone + Send + 'static,
     H: std::future::Future<Output = HttpResponse> + Send + 'static,
 {
-    let connections = Arc::new(Semaphore::new(64));
+    let connections = Arc::new(Semaphore::new(usize::from(connection_limit)));
     let mut jobs = JoinSet::new();
     loop {
         tokio::select! {
             biased;
             _=stop.cancelled()=>break,
             accepted=listener.accept()=>{
-                let (stream,_)=accepted?;
+                let (stream,peer)=accepted?;
                 let Ok(permit)=connections.clone().try_acquire_owned() else {continue};
                 let local=stream.local_addr()?;
                 let handler=handler.clone();let stop=stop.clone();
@@ -604,16 +604,24 @@ where
                     let _permit=permit;
                     let disconnected=CancellationToken::new();let _guard=disconnected.clone().drop_guard();
                     let disconnect=disconnected.clone();let shutdown=stop.clone();
-                    let handler=hyper::service::service_fn(move|request|{
+                    let handler=hyper::service::service_fn(move|mut request: Request<Incoming>|{
+                        request.extensions_mut().insert(peer);
                         let response=handler(request,disconnected.clone(),local);
                         async move {Ok::<_,std::convert::Infallible>(response.await)}
                     });
                     let mut builder=hyper::server::conn::http1::Builder::new();
                     builder.timer(TokioTimer::new()).header_read_timeout(Duration::from_secs(10));
                     let connection=builder.serve_connection(TokioIo::new(stream),handler);tokio::pin!(connection);
-                    let result=tokio::select! {
-                        result=&mut connection=>result,
-                        _=shutdown.cancelled()=>{connection.as_mut().graceful_shutdown();connection.await},
+                    let result = tokio::select! {
+                        _ = disconnect.cancelled() => return,
+                        result = &mut connection => result,
+                        _ = shutdown.cancelled() => {
+                            connection.as_mut().graceful_shutdown();
+                            tokio::select! {
+                                _ = disconnect.cancelled() => return,
+                                result = &mut connection => result,
+                            }
+                        },
                     };
                     disconnect.cancel();
                     if let Err(e)=result {if !e.is_incomplete_message()&&!e.is_closed(){eprintln!("API HTTP 连接结束：{e}")}}

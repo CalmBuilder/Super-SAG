@@ -9,6 +9,10 @@
  import Modal from './components/ui/Modal.svelte';
  import Select from './components/ui/Select.svelte';
  import TenantMembers from './components/TenantMembers.svelte';
+ import AccountSecurity from './components/AccountSecurity.svelte';
+ import AuditLog from './components/AuditLog.svelte';
+ let auditView:'tenant'|'platform'|undefined;
+ let securityOpen=false;
  import PlatformUsers from './components/PlatformUsers.svelte';
  import PlatformTenants from './components/PlatformTenants.svelte';
  import PlatformNetwork from './components/PlatformNetwork.svelte';
@@ -34,6 +38,8 @@
  }
  function signOut(){disconnectWeb();connected=false;}
  function useSession(next?:EnterpriseSession){
+  auditView=undefined;
+  securityOpen=false;
   session=next;
   enterEnterprise(next);
   generation++;
@@ -169,8 +175,10 @@
   <section class="login-card">
    <div class="web-brand">{@html logo}<h1>Super-SAG</h1></div>
    {@render tenantChoices()}
+   {#if session.is_system_admin}<Button.Root type="button" class="outline" onclick={()=>auditView='platform'} disabled={busy}>{$t('平台审计')}</Button.Root>{/if}
    {#if session.is_system_admin}<Button.Root type="button" class="outline" onclick={()=>platformOpen=true} disabled={busy}>{$t('系统管理')}</Button.Root>{/if}
    {#if error}<p class="form-error" role="alert">{$t(error)}</p>{/if}
+   <Button.Root type="button" class="outline" onclick={()=>securityOpen=true} disabled={busy}>{$t('账号安全')}</Button.Root>
    <Button.Root type="button" class="outline" onclick={signOutEnterprise} disabled={busy}>{$t('退出登录')}</Button.Root>
   </section>
  </main>
@@ -217,6 +225,9 @@
  </Modal>
 {/if}
 
+{#if securityOpen&&enterprise&&session}
+ <AccountSecurity onClose={()=>securityOpen=false} onSuccess={()=>{closeAccount();useSession();error='口令已修改，请重新登录。'}}/>
+{/if}
 {#if accountOpen&&session?.tenant_id}
  <Modal label={$t('切换租户')} onClose={closeAccount}>
   <div class="dialog-head"><h2>{$t('切换租户')}</h2></div>
@@ -224,6 +235,8 @@
    <p>{session.login}{selected?' · '+$t(roles[selected.role]):''}</p>
    {@render tenantChoices()}
    {#if error}<p class="form-error" role="alert">{$t(error)}</p>{/if}
+   {#if session.is_system_admin}<Button.Root type="button" class="outline" onclick={()=>auditView='platform'} disabled={busy}>{$t('平台审计')}</Button.Root>{/if}
+   {#if canManage}<Button.Root type="button" class="outline" onclick={()=>auditView='tenant'} disabled={busy}>{$t('租户审计')}</Button.Root>{/if}
    {#if canManage&&!showMembers}
     <Button.Root type="button" class="outline" onclick={()=>showMembers=true} disabled={busy}>{$t('成员管理')}</Button.Root>
    {/if}
@@ -240,10 +253,15 @@
    {#if selected&&selected.role!=='owner'}
     <Button.Root type="button" class="outline" onclick={()=>confirmMember={id:selected!.member_id,login:session!.login,action:'remove'}} disabled={busy}>{$t('退出知识库')}</Button.Root>
    {/if}
+   <Button.Root type="button" class="outline" onclick={()=>securityOpen=true} disabled={busy}>{$t('账号安全')}</Button.Root>
    <Button.Root type="button" class="outline" onclick={signOutEnterprise} disabled={busy}>{$t('退出登录')}</Button.Root>
    <Button.Root type="button" class="primary" onclick={closeAccount}>{$t('完成')}</Button.Root>
   </div>
  </Modal>
+{/if}
+
+{#if auditView&&session&&enterprise}
+ <AuditLog {session} platform={auditView==='platform'} onClose={()=>auditView=undefined}/>
 {/if}
 
 <style>

@@ -1273,7 +1273,9 @@ impl Store {
             [], |row| row.get(0),
         )?;
         if busy || !self.indexing.status().tasks.is_empty() {
-            bail!("正在索引，请等待当前任务完成后再清除所有数据")
+            return Err(crate::enterprise::control::Rejected(
+                409, "indexing_busy", "正在索引，请等待当前任务完成后再清除所有数据",
+            ).into());
         }
         let roots = {
             let mut query = tx.prepare("SELECT path FROM roots ORDER BY rowid")?;
@@ -1358,7 +1360,7 @@ impl Store {
         let path = self.docling.data_directory().join(sag_protocol::photo::ATTACHMENT_DIRECTORY);
         path.canonicalize().unwrap_or(path)
     }
-    fn private_attachment_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+    pub(crate) fn private_attachment_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
         std::iter::once(self.attachment_directory()).chain(self.attachment_backups.iter().cloned())
     }
     fn is_private_attachment(&self, path: &Path) -> bool {
@@ -1463,12 +1465,40 @@ impl Store {
         Ok(restored_root.unwrap_or(root))
     }
     fn path_excluded(db: &Connection, path: &str) -> Result<bool> {
-        Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM root_exclusions e WHERE e.path=?1 OR instr(?1,e.path || ?2)=1 OR EXISTS(SELECT 1 FROM conversions cv WHERE cv.output=?1 AND (cv.source=e.path OR instr(cv.source,e.path || ?2)=1)))",
+        Ok(db.prepare_cached("SELECT EXISTS(SELECT 1 FROM root_exclusions e WHERE e.path=?1 OR instr(?1,e.path || ?2)=1 OR EXISTS(SELECT 1 FROM conversions cv WHERE cv.output=?1 AND (cv.source=e.path OR instr(cv.source,e.path || ?2)=1)))")?.query_row(
             params![path,std::path::MAIN_SEPARATOR.to_string()], |row| row.get(0))?)
     }
     pub fn is_excluded(&self, path: &Path) -> Result<bool> {
         if self.is_private_attachment(path) { return Ok(true); }
         Self::path_excluded(&self.connection(), &path_text(path)?)
+    }
+    // A root hint is never an authorization. Check its current registration and
+    // exclusions in one statement. All non-trivial cases use indexed_path/authorize.
+    pub(crate) fn plain_grep_path(&self, path: &Path, roots: &[String]) -> Result<bool> {
+        if crate::docling::in_output(path) || crate::docling::is_source(path) {
+            return Ok(false);
+        }
+        let Some(root) = roots.iter().find(|root| path.starts_with(root.as_str())) else {
+            return Ok(false);
+        };
+        let canonical = path.canonicalize()
+            .with_context(|| format!("路径不可用：{}", path.display()))?;
+        if canonical != path || self.is_private_attachment(&canonical) {
+            return Ok(false);
+        }
+        let db = self.connection();
+        let mut query = db.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM roots WHERE path=?1)
+             AND NOT EXISTS(SELECT 1 FROM root_exclusions)
+             AND NOT EXISTS(SELECT 1 FROM conversions WHERE output=?2)",
+        )?;
+        Ok(query.query_row(params![root, path_text(&canonical)?], |row| row.get(0))?)
+    }
+    pub(crate) fn grep_root_hints(&self) -> Result<Vec<String>> {
+        let db = self.connection();
+        let mut query = db.prepare_cached("SELECT path FROM roots")?;
+        let paths = query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(paths)
     }
     pub fn authorize(&self, path: &Path) -> Result<PathBuf> {
         let canonical = path
@@ -1523,18 +1553,26 @@ impl Store {
         self.path_in_registered_root(canonical).map(|(path, _)| path)
     }
     pub(crate) fn path_in_registered_root(&self, canonical: PathBuf) -> Result<(PathBuf, String)> {
-        let roots = self.roots()?;
-        if let Some(root) = roots.iter().find(|root| canonical.starts_with(&root.path)) {
-            return Ok((canonical, root.path.clone()));
+        // Only the registered paths matter here. roots() also counts indexed
+        // documents for display, which would repeat the count for every file.
+        let roots = {
+            let connection = self.connection();
+            let mut query = connection.prepare_cached("SELECT path FROM roots ORDER BY rowid")?;
+            let paths = query.query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            paths
+        };
+        if let Some(root) = roots.iter().find(|root| canonical.starts_with(root.as_str())) {
+            return Ok((canonical, root.clone()));
         }
         for root in roots {
-            let actual = match Path::new(&root.path).canonicalize() {
+            let actual = match Path::new(root.as_str()).canonicalize() {
                 Ok(path) => path,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error).with_context(|| format!("路径不可用：{}", root.path)),
+                Err(error) => return Err(error).with_context(|| format!("路径不可用：{}", root)),
             };
             if let Ok(relative) = canonical.strip_prefix(actual) {
-                return Ok((Path::new(&root.path).join(relative), root.path));
+                return Ok((Path::new(root.as_str()).join(relative), root));
             }
         }
         bail!("目录已从知识库移除")
@@ -3563,7 +3601,9 @@ impl Store {
         visible_names: Option<&HashMap<String,String>>,
     ) -> Result<Vec<Entry>> {
         let query = query.trim().to_lowercase();
-        if query.is_empty() {
+        if query.is_empty() || visible_names.is_some_and(|names| {
+            !names.values().any(|name| name.to_lowercase().contains(&query))
+        }) {
             return Ok(Vec::new());
         }
         let mut matches = BTreeMap::new();
@@ -3642,7 +3682,7 @@ impl Store {
         scope: &[String],
         page: usize,
         cancel: &tokio_util::sync::CancellationToken,
-        enterprise: Option<(&HashMap<String,String>, &[String])>,
+        enterprise: Option<(&HashMap<String,String>, &[(&str, &str, &str)])>,
     ) -> Result<QuickSearchPage> {
         let page_size = SEARCH_PAGE_SIZE;
         let entries = self.matching_name_entries(query, scope, cancel, enterprise.map(|(names,_)|names))?;
@@ -3654,10 +3694,16 @@ impl Store {
             format!("{{heading body}} : ({expression})")
         };
         let files_only = enterprise.is_some();
-        let scope = serde_json::to_string(enterprise.map(|(_, files)|files).unwrap_or(scope))?;
+        let scope = match enterprise {
+            Some((_, versions)) => serde_json::to_string(versions)?,
+            None => serde_json::to_string(scope)?,
+        };
         let page = page.max(1).min(i64::MAX as usize);
 
         // Rank one passage per original file, then merge and paginate before reading source text.
+        // Conversion can publish a new document between the ACL scan and this read.
+        // Rank only the authorized original, indexed path and hash together. The
+        // uncorrelated IN builds the exact allowlist once, even for an empty grant.
         let connection = self.connection();
         let mut statement = connection.prepare(
             "WITH names AS MATERIALIZED (
@@ -3667,12 +3713,16 @@ impl Store {
                 FROM chunk_fts JOIN chunks c ON c.id=chunk_fts.rowid
                 JOIN documents d ON d.id=c.document_id
                 LEFT JOIN conversions cv ON cv.output=d.path AND cv.valid=1
-                WHERE chunk_fts MATCH ?1 AND ((NOT ?6 AND json_array_length(?2)=0) OR EXISTS(
+                WHERE chunk_fts MATCH ?1 AND CASE WHEN ?6 THEN
+                    (COALESCE(cv.source,d.path),d.path,d.hash) IN (
+                        SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]')
+                        FROM json_each(?2)
+                    )
+                ELSE json_array_length(?2)=0 OR EXISTS(
                     SELECT 1 FROM json_each(?2) s
-                    WHERE CASE WHEN ?6 THEN s.value=COALESCE(cv.source,d.path)
-                    ELSE instr(replace(d.path,char(92),'/')||'/',rtrim(replace(s.value,char(92),'/'),'/')||'/')=1
-                    OR instr(replace(cv.source,char(92),'/')||'/',rtrim(replace(s.value,char(92),'/'),'/')||'/')=1 END
-                ))
+                    WHERE instr(replace(d.path,char(92),'/')||'/',rtrim(replace(s.value,char(92),'/'),'/')||'/')=1
+                    OR instr(replace(cv.source,char(92),'/')||'/',rtrim(replace(s.value,char(92),'/'),'/')||'/')=1
+                ) END
             ), best AS MATERIALIZED (
                 SELECT id,path,score FROM (
                     SELECT *,row_number() OVER (PARTITION BY path ORDER BY score,id) AS rank FROM matched
@@ -6204,6 +6254,49 @@ while [ ! -f "$(dirname "$0")/release" ]; do sleep 0.02; done
         cancel.cancel();
         assert!(store.search_entries("udget", &[], 1, &cancel).is_err());
     }
+    #[test]
+    fn enterprise_quick_page_requires_exact_original_file_membership() -> Result<()> {
+        let (_dir, store, root) = setup();
+        let allowed = root.join("allowed.md");
+        let other = root.join("other.md");
+        for file in [&allowed, &other] {
+            fs::write(file, "shared evidence")?;
+            store.index_file(root.to_str().unwrap(), file, 100)?;
+        }
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let names = HashMap::new();
+        let search = |files: &[(&str, &str, &str)]| {
+            store.quick_page_with_access("shared", &[], 1, &cancel, Some((&names, files)))
+        };
+        let path = path_text(&allowed)?;
+        let second = path_text(&other)?;
+        let digest = hash(b"shared evidence");
+        for files in [vec![], vec![(root.to_str().unwrap(), path.as_str(), digest.as_str())],
+                      vec![(path.as_str(), second.as_str(), digest.as_str())]] {
+            let page = search(&files)?;
+            assert_eq!(page.pagination.total, 0);
+            assert!(page.hits.is_empty());
+        }
+        let grant = (path.as_str(), path.as_str(), digest.as_str());
+        let page = search(&[grant, grant])?;
+        assert_eq!(page.pagination.total, 1);
+        assert!(matches!(&page.hits[..], [QuickSearchHit::Candidate(hit)] if hit.path == path));
+        // Publishing another revision between authorization and ranking must
+        // neither displace the stable hit nor expose the new text to the old grant.
+        let other_grant = (second.as_str(), second.as_str(), digest.as_str());
+        fs::write(&allowed, "shared new revision")?;
+        store.index_file(root.to_str().unwrap(), &allowed, 100)?;
+        let stable = search(&[grant, other_grant])?;
+        assert_eq!(stable.pagination.total, 1);
+        assert!(matches!(&stable.hits[..], [QuickSearchHit::Candidate(hit)] if hit.path == second));
+        let new_hash = hash(b"shared new revision");
+        let refreshed = search(&[(&path, &path, &new_hash)])?;
+        assert!(matches!(&refreshed.hits[..], [QuickSearchHit::Candidate(hit)] if hit.path == path));
+        let next = search(&[other_grant])?;
+        assert!(matches!(&next.hits[..], [QuickSearchHit::Candidate(hit)] if Path::new(&hit.path) == other));
+        Ok(())
+    }
+
     #[test]
     fn search_quick_page_merges_names_and_content_before_pagination() {
         let (_dir, store, root) = setup();

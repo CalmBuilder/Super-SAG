@@ -8,6 +8,7 @@
  import {language,t} from '../lib/i18n';
  import {icon} from '../lib/icons';
  import {web} from '../lib/web-connection';
+ import ResumeJob from './ResumeJob.svelte';
  import {enterprise} from '../lib/enterprise-connection';
  import type {Root} from '../lib/types';
  import {renderMarkdown,splitFrontmatter} from '../lib/markdown';
@@ -31,7 +32,7 @@
  type Actor={id:string;slug:string;title:string;preset:boolean;schema:null|{properties?:Record<string,InputField>;required?:string[]}};
  type Preview={fields:[string,string][];samples:string[];total:number|null};
  type Connection={id:string;name:string;directory:string;connection:{app_id:string;address:string};schedule:OnlineSchedule;daily_time:string;paused:boolean};
- type ConnectionRow={source:Connection;next_at:number|null;last:OnlineReport|null;running:boolean;_enterprise_disabled?:boolean};
+ type ConnectionRow={source:Connection;next_at:number|null;last:OnlineReport|null;running:boolean;_resume?:import('../lib/enterprise-connection').ResumeTicket|null; _enterprise_disabled?:boolean};
  type ConnectionDetails={input:Record<string,unknown>;has_mapping:boolean};
  type StoreActor={id:string;username:string;name:string;title:string;description:string|null};
  type StorePage={items:StoreActor[];offset:number;limit:number;next:number|null};
@@ -352,7 +353,7 @@
       <strong>{saved.name}</strong>
       <p class="secondary">{saved.connection.address}</p>
       <p class="path" title={saved.directory}>{saved.directory}</p>
-      {#if row._enterprise_disabled}<p class="secondary">{$t('数据源授权已停止，请在配置中重新授权。')}</p>{/if}
+      {#if row._enterprise_disabled}<ResumeJob ticket={row._resume} refresh={()=>refresh()}/>{/if}
       {#if job}
        {#if runLabels[job.phase]&&job.phase!=='preview'}<p class="secondary" role="status">{$t(runLabels[job.phase])}</p>{/if}
        {#if job.error}<p class="error" role="alert">{$t(job.error)}</p>{/if}

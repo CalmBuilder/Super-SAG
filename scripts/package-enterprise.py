@@ -96,6 +96,8 @@ def assemble(cli, component, qpdf, pdfium, output, enterprise_version):
         shutil.copytree(ROOT/'src-tauri/licenses', staging/'licenses')
         (staging/'scripts').mkdir()
         shutil.copy2(ROOT/'scripts/enterprise-launcher.py', staging/'scripts/enterprise-launcher.py')
+        shutil.copy2(ROOT/'scripts/enterprise_backup.py', staging/'scripts/enterprise_backup.py')
+        shutil.copy2(ROOT/'scripts/enterprise_review.py', staging/'scripts/enterprise_review.py')
         shutil.copy2(cli, binary_dir/'sag')
         shutil.copytree(qpdf, binary_dir/'qpdf')
         shutil.copytree(pdfium, binary_dir/'pdfium')

@@ -632,6 +632,12 @@ fn saved_source(service: &Service, id: &str) -> Result<Source> {
     Ok(source)
 }
 
+pub(super) fn validate_resume(service:&Service,id:&str)->Result<()> {
+    saved_source(service,id)?;
+    ensure!(!saved_credentials(service,id)?.token.trim().is_empty(),"请填写连接凭据");
+    Ok(())
+}
+
 fn saved_credentials(service: &Service, id: &str) -> Result<Credentials> {
     let secret = models::online_secret(&service.data_dir, id)?.context("请填写连接凭据")?;
     Ok(serde_json::from_str(&secret)?)

@@ -1,0 +1,143 @@
+--- a/core/src/enterprise/control.rs
++++ b/core/src/enterprise/control.rs
+@@ -804,18 +804,28 @@
+     }
+
+     pub(crate) fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
++        let mut timing = super::a3_probe::Probe::new();
+         let db = self.db.lock().map_err(|_| anyhow!("企业控制库暂不可用"))?;
+-        f(&db)
++        timing.mark("read_wait");
++        let result = f(&db);
++        timing.mark("read_held");
++        result
+     }
+
+     pub(crate) fn write<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
++        let mut timing = super::a3_probe::Probe::new();
+         let mut db = self.db.lock().map_err(|_| anyhow!("企业控制库暂不可用"))?;
++        timing.mark("write_wait");
+         Self::transaction(&mut db, f)
+     }
+
+     fn transaction<T>(db: &mut Connection, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
++        let mut timing = super::a3_probe::Probe::new();
+         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+-        events::commit(tx, f)
++        timing.mark("transaction_begin");
++        let result = events::commit(tx, |db| {let out = f(db); timing.mark("transaction_body"); out});
++        timing.mark("transaction_commit");
++        result
+     }
+
+     // Publish a successful verification in commit order, before releasing the DB lock.
+--- a/core/src/enterprise/mod.rs
++++ b/core/src/enterprise/mod.rs
+@@ -1,4 +1,5 @@
+ pub(crate) mod control;
++pub(crate) mod a3_probe;
+ pub(crate) mod library;
+ mod mode;
+ #[cfg(target_os = "linux")]
+--- /dev/null
++++ b/core/src/enterprise/a3_probe.rs
+@@ -0,0 +1,56 @@
++//! Request-local timings for the disposable capacity experiment.
++use std::{collections::BTreeMap, future::Future, sync::{Arc, Mutex}, time::Instant};
++
++type Data = Arc<Mutex<BTreeMap<&'static str, Vec<u64>>>>;
++tokio::task_local! { static DATA: Data; }
++
++pub(crate) struct Probe(Option<Instant>);
++
++impl Probe {
++    pub(crate) fn new() -> Self {
++        Self(DATA.try_with(|_| Instant::now()).ok())
++    }
++
++    pub(crate) fn mark(&mut self, name: &'static str) {
++        if let Some(start) = self.0 {
++            let now = Instant::now();
++            let micros = now.duration_since(start).as_micros() as u64;
++            self.0 = Some(now);
++            let _ = DATA.try_with(|data| data.lock().unwrap().entry(name).or_default().push(micros));
++        }
++    }
++}
++
++pub(crate) async fn trace<T>(work: impl Future<Output = T>) -> (T, String) {
++    DATA.scope(Data::default(), async move {
++        let mut clock = Probe::new();
++        let value = work.await;
++        clock.mark("total");
++        let metrics = DATA.with(|data| serde_json::to_string(&*data.lock().unwrap()).unwrap());
++        (value, metrics)
++    }).await
++}
++
++pub(crate) fn worker<T>(queue: &'static str, work: &'static str, run: impl FnOnce() -> T) -> impl FnOnce() -> T {
++    let trace = DATA.try_with(Arc::clone).ok();
++    let mut clock = Probe::new();
++    move || match trace {
++        Some(data) => DATA.sync_scope(data, || {
++            clock.mark(queue);
++            let result = run();
++            clock.mark(work);
++            result
++        }),
++        None => run(),
++    }
++}
++
++pub(crate) fn child<T>(work: impl Future<Output = T>) -> impl Future<Output = T> {
++    let trace = DATA.try_with(Arc::clone).ok();
++    async move {
++        match trace {
++            Some(data) => DATA.scope(data, work).await,
++            None => work.await,
++        }
++    }
++}
+--- a/core/src/http_api/enterprise/program.rs
++++ b/core/src/http_api/enterprise/program.rs
+@@ -10,7 +10,21 @@
+     response
+ }
+
+-pub(super) async fn handle(http: &Arc<Http>, mut request: Request<Incoming>, local: SocketAddr,
++pub(super) async fn handle(http: &Arc<Http>, request: Request<Incoming>, local: SocketAddr,
++    id: &str, disconnected: CancellationToken) -> anyhow::Result<HttpResponse> {
++    let trace = request.uri().path() == "/v1/search" && std::env::var_os("SAG_TEST_A3_TIMING").is_some();
++    let operation = handle_inner(http, request, local, id, disconnected);
++    if trace {
++        let (result, timing) = crate::enterprise::a3_probe::trace(operation).await;
++        let mut response = result?;
++        response.headers_mut().insert("x-sag-test-a3-timing", timing.parse()?);
++        response.headers_mut().insert("x-request-id", id.parse()?);
++        return Ok(response);
++    }
++    operation.await
++}
++
++async fn handle_inner(http: &Arc<Http>, mut request: Request<Incoming>, local: SocketAddr,
+     id: &str, disconnected: CancellationToken) -> anyhow::Result<HttpResponse> {
+     let started = Instant::now();
+     let path = request.uri().path().to_owned();
+@@ -22,7 +36,7 @@
+     let worker = http.clone();
+     let request_id = id.to_owned();
+     let action = control::events::program_action(&path);
+-    let scoped = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
++    let scoped = tokio::task::spawn_blocking(crate::enterprise::a3_probe::worker("queue","scope",move || -> anyhow::Result<_> {
+         let caller = match worker.control.api_key_scope(&secret, &request_id, action) {
+             Ok(caller) => caller,
+             Err(error) if matches!(error.downcast_ref::<control::Rejected>(),Some(control::Rejected(401|403|409,_,_))) => return Ok(None),
+@@ -30,7 +44,7 @@
+         let permit = worker.admission.enter(&caller.tenant_id)?;
+         let (service, access) = worker.library.search_access(&worker.control, &caller)?;
+         Ok(Some((caller, service, access, permit)))
+-    }).await??;
++    })).await??;
+     let Some((caller, service, access, permit)) = scoped else {
+         return Ok(unauthorized(id, is_mcp));
+     };

@@ -7,6 +7,7 @@
  import type {Root} from '../lib/types';
  import {api} from '../lib/api';
  import {copyText,web} from '../lib/web-connection';
+ import ResumeJob from './ResumeJob.svelte';
  import {enterprise} from '../lib/enterprise-connection';
  import {icon} from '../lib/icons';
  import {language,t} from '../lib/i18n';
@@ -371,7 +372,7 @@
     <section class="connection-card">
      <div class="connection-title"><strong>{row.source.name}</strong>{#if usesAccountLogin}<span class="secondary">{$t(row.source.connection.drive?'云盘':'知识库')}</span>{/if}</div>
      <p class="secondary path" title={row.source.directory}>{row.source.directory}</p>
-     {#if row._enterprise_disabled}<p class="secondary">{$t('数据源授权已停止，请在配置中重新授权。')}</p>{/if}
+     {#if row._enterprise_disabled}<ResumeJob ticket={row._resume} refresh={()=>refresh()}/>{/if}
      <p class="secondary" role={row.running?'status':undefined}>{$t(row.source.resources.length?(row.last?statusNames[row.last.result.status]??row.last.result.status:'尚未同步'):(row.source.connection.drive?'未选择文件夹':'未选择知识库或页面'))}{#if row.source.resources.length&&row.last?.finished} · {date(row.last.finished)}{/if}{#if row.next_at} · {$t('下次同步')} {date(row.next_at)}{/if}</p>
      {#if actionNeeded}<p class="secondary">{$t(actionNeeded.reason)}</p>{/if}
      {#if removeId===row.source.id}<p>{$t('移除连接后，本地文件会保留。')}</p><div class="actions"><Button.Root class="outline" disabled={busy} onclick={()=>removeId=null}>{$t('取消')}</Button.Root><Button.Root class="outline" disabled={busy} onclick={()=>operate({action:'remove',id:row.source.id})}>{$t('移除连接')}</Button.Root></div>

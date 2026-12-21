@@ -161,7 +161,9 @@ impl SagTools {
         allowed.sort();
         let mut roots: Vec<PathBuf> = vec![];
         for path in allowed {
-            if !roots.iter().any(|parent| path.starts_with(parent)) {
+            // Path ordering groups each ancestor with all its descendants.
+            // If a retained root covers this path, it must be the last one.
+            if !roots.last().is_some_and(|parent| path.starts_with(parent)) {
                 roots.push(path);
             }
         }
@@ -177,9 +179,13 @@ impl SagTools {
         }
     }
     fn selected_file_paths(&self, requested: Option<&str>) -> Result<Vec<PathBuf>> {
+        self.select_files(requested, &[])
+    }
+    fn select_files(&self, requested: Option<&str>, roots: &[String]) -> Result<Vec<PathBuf>> {
         let mut paths = self.scope.iter()
             .map(|path| {
-                if self.store.indexed_path(Path::new(path))? != Path::new(path) {
+                if (roots.is_empty() || !self.store.plain_grep_path(Path::new(path), roots)?)
+                    && self.store.indexed_path(Path::new(path))? != Path::new(path) {
                     bail!("搜索范围已变化，请重试")
                 }
                 Ok(PathBuf::from(path))
@@ -200,6 +206,37 @@ impl SagTools {
             Ok(paths)
         }
     }
+    // Enterprise grep receives exact indexed files. Reuse ignore rules within
+    // this call only, and never walk a directory substituted for a selected file.
+    fn visit_indexed_files(
+        &self,
+        paths: Vec<PathBuf>,
+        mut visit: impl FnMut(&Path, &Path, fs::Metadata) -> Result<bool>,
+    ) -> Result<()> {
+        let excluded = self.store.excluded_directories()?;
+        let projects = self.store.roots()?;
+        let mut rules = std::collections::HashMap::new();
+        for path in paths {
+            if self.cancel.is_cancelled() { bail!("已停止") }
+            let source = self.store.conversion_source(&path)?;
+            let original = source.as_deref().unwrap_or(&path);
+            let project = projects.iter().find(|p| original.starts_with(&p.path))
+                .context("目录已从知识库移除")?;
+            let (private, ignore) = rules.entry(&project.path).or_insert_with(|| {
+                let root = Path::new(&project.path);
+                (self.store.attachment_subtrees(root), ignore_rules::matcher(root))
+            });
+            let metadata = fs::symlink_metadata(&path)?;
+            if !metadata.is_file() { bail!("搜索范围已变化，请重试") }
+            if private.iter().any(|dir| path.starts_with(dir))
+                || excluded.iter().any(|dir| path.starts_with(dir))
+                || ignore_rules::is_ignored(ignore, original, false)? { continue; }
+            if crate::docling::converted_markdown(&path) && self.store.authorize(&path).is_err() { continue; }
+            if !visit(&path, path.parent().context("文件缺少父目录")?, metadata)? { break; }
+        }
+        Ok(())
+    }
+
     pub(crate) fn visit(
         &self,
         paths: Vec<PathBuf>,
@@ -413,10 +450,12 @@ impl SagTools {
             sources,
         ))
     }
-    fn grep_may_match(&self, path: &Path, regex: &regex::Regex) -> Result<bool> {
+    fn grep_may_match(&self, path: &Path, regex: &regex::Regex, roots: &[String]) -> Result<bool> {
         // Converted documents and redirected paths must use the full read path.
-        if crate::docling::is_source(path) || crate::docling::in_output(path)
-            || self.store.authorize(path)? != path { return Ok(true); }
+        if roots.is_empty() || !self.store.plain_grep_path(path, roots)? {
+            if crate::docling::is_source(path) || crate::docling::in_output(path)
+                || self.store.authorize(path)? != path { return Ok(true); }
+        }
         let mut raw = Vec::new();
         std::io::Read::read_to_end(
             &mut std::io::Read::take(fs::File::open(path)?, GREP_PREFILTER_BYTES + 1),
@@ -435,6 +474,8 @@ impl SagTools {
         &self,
         paths: Vec<PathBuf>,
         pattern: &Option<Pattern>,
+        exact_files: bool,
+        roots: &[String],
         regex: &regex::Regex,
         mut check: impl FnMut(&Path) -> Result<bool>,
     ) -> Result<()> {
@@ -451,7 +492,7 @@ impl SagTools {
                     scope.spawn(move || {
                         for (path, hit) in chunk {
                             if self.cancel.is_cancelled() { break; }
-                            *hit = self.grep_may_match(path, &regex);
+                            *hit = self.grep_may_match(path, &regex, roots);
                         }
                     });
                 }
@@ -462,7 +503,7 @@ impl SagTools {
             }
             Ok(true)
         };
-        self.visit(paths, true, |path, base, metadata| {
+        let visit = |path: &Path, base: &Path, metadata: fs::Metadata| -> Result<bool> {
             if !metadata.is_file() || !(text::is_supported(path) || crate::anydoc::is_excel(path))
                 || !Self::matches(pattern, path, base) { return Ok(true); }
             // Process large files one at a time instead of multiplying peak memory by worker count.
@@ -471,16 +512,26 @@ impl SagTools {
             }
             batch.push((path.to_owned(), Ok(false)));
             Ok(batch.len() < BATCH || flush(&mut batch, &mut check)?)
-        })?;
+        };
+        if exact_files {
+            self.visit_indexed_files(paths, visit)?;
+        } else {
+            self.visit(paths, true, visit)?;
+        }
         flush(&mut batch, &mut check)?;
         Ok(())
     }
 
-    fn grep(&self, args: GrepArgs, table_rows: bool) -> Result<Output> {
+    fn grep(&self, args: GrepArgs, table_rows: bool, exact_files: bool) -> Result<Output> {
         if args.query.is_empty() || args.query.chars().count() > TEXT_LIMIT || args.length == 0 {
             bail!("query 长度必须为 1–2000 字符，length 必须大于 0")
         }
-        let paths = self.selected_paths(args.path.as_deref())?;
+        let roots = if exact_files { self.store.grep_root_hints()? } else { Vec::new() };
+        let paths = if exact_files {
+            self.select_files(args.path.as_deref(), &roots)?
+        } else {
+            self.selected_paths(args.path.as_deref())?
+        };
         let pattern = Self::pattern(args.pattern.as_deref())?;
         let regex = regex::RegexBuilder::new(&regex::escape(&args.query))
             .case_insensitive(!args.case_sensitive)
@@ -492,7 +543,7 @@ impl SagTools {
         let mut remaining = TEXT_LIMIT;
         let mut truncated = false;
         let mut seen_excel_outputs = std::collections::HashSet::new();
-        self.grep_files(paths, &pattern, &regex, |path| {
+        self.grep_files(paths, &pattern, exact_files, &roots, &regex, |path| {
             let mut allowed = vec![];
             let Some(document) = self.store.matching_document(path, |resolved, body| {
                 allowed = text::indexable_ranges(body, resolved);
@@ -584,7 +635,8 @@ impl SagTools {
         if self.scope.is_empty() && matches!(name, "list" | "read" | "grep") {
             bail!("当前范围内没有可读取的已索引资料")
         }
-        if matches!(name, "list" | "read" | "grep") {
+        // grep validates the exact file selection once inside its blocking task.
+        if matches!(name, "list" | "read") {
             self.selected_file_paths(None)?;
         }
         let output = self.execute_checked(name, arguments, true, true, Some(check)).await?;
@@ -780,7 +832,7 @@ impl SagTools {
         tokio::task::spawn_blocking(move || match name.as_str() {
             "list" => this.list(serde_json::from_value(arguments).context("list 参数无效")?),
             "read" => this.read(serde_json::from_value(arguments).context("read 参数无效")?,table_rows),
-            "grep" => this.grep(serde_json::from_value(arguments).context("grep 参数无效")?,table_rows),
+            "grep" => this.grep(serde_json::from_value(arguments).context("grep 参数无效")?, table_rows, files_only),
             "getTime" => crate::utility_tools::get_time(arguments).map(|data| Output::new(data, vec![])),
             "calculate" => crate::utility_tools::calculate(arguments).map(|data| Output::new(data, vec![])),
             _ => bail!("未知 SAG 工具：{name}"),
@@ -878,6 +930,23 @@ pub(crate) mod tests {
             progress: Arc::new(|_, _, _| {}),
         };
         (dir, tools, root)
+    }
+    #[test]
+    fn selected_paths_collapse_descendants_but_keep_sibling_prefixes() -> Result<()> {
+        let (_dir, mut tools, root) = fixture();
+        let parent = root.join("src");
+        let sibling = root.join("src-other");
+        let nested = parent.join("sub");
+        fs::create_dir_all(&nested)?;
+        fs::create_dir(&sibling)?;
+        let file = parent.join("main.rs");
+        tools.scope = [&nested, &sibling, &file, &parent, &parent]
+            .into_iter().map(|path| store::path_text(path)).collect::<Result<_>>()?;
+        tools.references = vec![store::path_text(&file)?];
+        assert_eq!(tools.selected_paths(None)?, vec![parent, sibling]);
+        assert_eq!(tools.selected_paths(file.to_str())?, vec![file]);
+        assert!(tools.selected_paths(root.join("README.md").to_str()).is_err());
+        Ok(())
     }
     #[tokio::test]
     async fn private_chat_attachments_stay_out_of_knowledge_tools_and_indexes() {
@@ -1179,9 +1248,9 @@ pub(crate) mod tests {
         fs::write(root.join("271.md"), "astra")?;
         let args = json!({"query":"Astra","pattern":"*.md","offset":14,"length":3});
         tools.settings.runtime.query_workers = 1;
-        let expected = tools.grep(serde_json::from_value(args.clone())?, false)?;
+        let expected = tools.grep(serde_json::from_value(args.clone())?, false, false)?;
         tools.settings.runtime.query_workers = 4;
-        let actual = tools.grep(serde_json::from_value(args)?, false)?;
+        let actual = tools.grep(serde_json::from_value(args)?, false, false)?;
         assert_eq!(actual.sources.len(), 3);
         assert_eq!(actual.sources[2].title, "271.md");
         assert_eq!(serde_json::to_value(actual)?, serde_json::to_value(expected)?);
@@ -1431,6 +1500,59 @@ pub(crate) mod tests {
         assert!(!found.sources.is_empty());
         assert!(found.sources.iter().all(|source| !source.path.ends_with("secret.md") && !source.path.ends_with("private.md")));
     }
+    #[test]
+    fn grep_root_hints_cannot_grant_or_retain_access() -> Result<()> {
+        let (dir, tools, root) = fixture();
+        let file = root.join("README.md");
+        let hints = tools.store.grep_root_hints()?;
+        assert!(tools.store.plain_grep_path(&file, &hints)?);
+        let outside = dir.path().join("outside.md");
+        fs::write(&outside, "needle")?;
+        let fake = vec![store::path_text(dir.path())?];
+        assert!(!tools.store.plain_grep_path(&outside, &fake)?);
+        tools.store.exclude_enterprise_root(&root)?;
+        assert!(!tools.store.plain_grep_path(&file, &hints)?);
+        assert!(tools.store.indexed_path(&file).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn grep_root_hints_fall_back_after_subdirectory_exclusion() -> Result<()> {
+        let (_dir, mut tools, root) = fixture();
+        let file = root.join("src/main.rs");
+        let hints = tools.store.grep_root_hints()?;
+        assert!(tools.store.plain_grep_path(&file, &hints)?);
+        tools.store.remove_path(&root.join("src"))?;
+        tools.scope = vec![store::path_text(&file)?];
+        assert!(tools.select_files(None, &hints).is_err());
+        tools.scope = vec![store::path_text(&root.join("README.md"))?];
+        assert_eq!(tools.select_files(None, &hints)?, vec![root.join("README.md")]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn authorized_grep_preserves_exact_scope_and_reloads_ignore_rules() -> Result<()> {
+        let (_dir, mut tools, root) = fixture();
+        let first = store::path_text(&root.join("README.md"))?;
+        let second = store::path_text(&root.join("src/main.rs"))?;
+        tools.scope = vec![first.clone(), second.clone(), first.clone()];
+        let query = json!({"query":"needle"});
+        let allow = |_: &[Candidate], _: &[Candidate]| Ok(());
+        let found = tools.execute_authorized("grep", query.clone(), &allow).await?;
+        let normal = tools.execute("grep", query.clone()).await?;
+        assert_eq!(found.data, normal.data);
+        fs::write(root.join(".sagignore"), "src/main.rs\n")?;
+        let filtered = tools.execute_authorized("grep", query.clone(), &allow).await?;
+        assert!(!filtered.sources.is_empty());
+        assert!(filtered.sources.iter().all(|hit| hit.path == first));
+        tools.scope = vec![first];
+        tools.references = vec![second.clone()];
+        assert!(tools.execute_authorized("grep", json!({"query":"needle","path":second}), &allow).await.is_err());
+        tools.scope.clear();
+        assert!(tools.execute_authorized("grep", query, &allow).await.is_err());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn scope_symlinks_errors_and_cancellation() {
         let (dir, tools, root) = fixture();
@@ -1515,6 +1637,7 @@ pub(crate) mod tests {
         tools.store.index_file(root.to_str().unwrap(), &excluded, 512).unwrap();
         tools.scope = allowed;
         tools.references = vec![store::path_text(&excluded).unwrap()];
+        assert!(tools.execute_authorized("grep", json!({"query":"needle"}), &|_, _| Ok(())).await.is_err());
         tools.settings.retrieval.max_hops = 0;
         models::save_secret(dir.path(), "jev", "fixture-only").unwrap();
 
@@ -1537,6 +1660,7 @@ pub(crate) mod tests {
         fs::remove_file(&selected).unwrap();
         std::os::unix::fs::symlink(&excluded, &selected).unwrap();
         tools.references = vec![store::path_text(&excluded).unwrap()];
+        assert!(tools.execute_authorized("grep", json!({"query":"needle"}), &|_, _| Ok(())).await.is_err());
         tools.settings.retrieval.max_hops = 0;
         models::save_secret(dir.path(), "jev", "fixture-only").unwrap();
 

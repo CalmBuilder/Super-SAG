@@ -51,6 +51,29 @@ class Model(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError,ConnectionResetError): pass
 
 
+def check_ticket_eviction(owner, folder):
+    # A full page of 20 hits, issued 205 times, crosses the 4096-ticket limit by four.
+    expected=set()
+    for index in range(20):
+        target={'folder_id':folder,'name':f'样本{index}.txt','operation_id':str(uuid.uuid4())}
+        file=owner.call('upload?'+urllib.parse.urlencode({'target':json.dumps(target)}),
+                        f'ticketlimitfixture {index}'.encode())
+        expected.add(file['id'])
+    helpers.wait_for(lambda:expected <= {f['id'] for f in owner.call('workspace')['files'] if f['indexed']},
+                     timeout=90)
+    for index in range(205):
+        hits=owner.call('search',{'query':'ticketlimitfixture','mode':'quick'})['hits']
+        assert len(hits)==20 and {hit['file_id'] for hit in hits}==expected
+        if index==0:
+            first=[hit['candidate']['summary_ticket'] for hit in hits]
+    calls=len(Model.calls)
+    denied=owner.call('summary',{'question':'总结样本','tickets':[first[3]]})
+    assert denied[-1].get('code')=='scope_changed' and len(Model.calls)==calls,denied
+    allowed=owner.call('summary',{'question':'总结样本','tickets':[first[4]]})
+    assert allowed[-1]['type']=='complete' and len(Model.calls)>calls,allowed
+    print('PASS: ticket 4 evicted, ticket 5 usable after 4100 results')
+
+
 def document(title):
     return {'title':title,'sections':[{'id':0,'title':'测试章节','depth':2,'tables':[],
         'units':[{'id':0,'kind':'paragraph','sentences':['这是合成文档的一段内容。']}]}]}
@@ -97,7 +120,7 @@ def main():
                     except urllib.error.HTTPError as error: response=error
                     with response:
                         raw=response.read()
-                        if route=='file/fold':
+                        if route in ('file/fold','summary'):
                             value=[json.loads(line) for line in raw.splitlines() if line]
                         else:
                             try: value=json.loads(raw)
@@ -138,6 +161,17 @@ def main():
                 assert status==200,file
                 helpers.wait_for(lambda:any(item['id']==file['id'] and item['indexed']
                                             for item in owner.call('workspace')['files']),timeout=90)
+                # Summary tickets must not outlive the reader's session or directory grant.
+                page=reader.call('search',{'query':'合成文档','mode':'quick'})
+                hit=next(row for row in page['hits'] if row.get('file_id')==file['id'])
+                summary={'question':'总结资料','tickets':[hit['candidate']['summary_ticket']]}
+                for unauthorized in (owner,foreign):
+                    denied=unauthorized.call('summary',summary)
+                    assert denied[-1].get('code')=='scope_changed',denied
+                assert not Model.calls
+                allowed=reader.call('summary',summary)
+                assert allowed[-1]['type']=='complete' and Model.calls,allowed
+                Model.calls.clear()
                 preview=owner.call('file/preview?'+urllib.parse.urlencode({'file_id':file['id']}))
                 item={'file_id':file['id'],'revision':file['revision'],'source_hash':preview['hash'],
                       'document':document('初次折叠')}
@@ -167,6 +201,11 @@ def main():
                     Model.release.set()
                     result=future.result(timeout=20)
                     assert not any(event['type']=='complete' for event in result),result
+                calls=len(Model.calls)
+                denied=reader.call('summary',summary)
+                assert denied[-1].get('code')=='scope_changed' and len(Model.calls)==calls,denied
+                print('PASS: quick search summary ticket, session isolation, tenant isolation and revocation')
+                check_ticket_eviction(owner,folder)
                 if os.environ.get('SAG_TEST_REPORT'):
                     with open(binary,'rb') as built: fingerprint=hashlib.file_digest(built,'sha256').hexdigest()
                     Path(os.environ['SAG_TEST_REPORT']).write_text(json.dumps({'candidate_sha256':fingerprint,

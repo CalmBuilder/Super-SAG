@@ -105,7 +105,7 @@ def main():
                     CREATE TRIGGER inject_commit_failure AFTER INSERT ON audit_logs WHEN NEW.action='{action}'
                     BEGIN INSERT INTO inject_child(parent_id) VALUES(1); END;
                 ''')
-                call('file/action',payload,expected=500)
+                call('file/action',payload,expected=503)
                 assert stats(action)==(before[0],before[1],1)
                 call('workspace',expected=503)
                 with sqlite3.connect(control) as db:db.execute('DROP TRIGGER inject_commit_failure')
@@ -115,7 +115,7 @@ def main():
                 assert status==('deleted' if action=='delete' else 'active') and excluded==(action!='restore')
                 if action=='delete':assert not path.exists()
                 else:assert path.read_bytes()==content
-                outcomes.append({'action':action,'point':'deferred_control_commit_failure','http':500,
+                outcomes.append({'action':action,'point':'deferred_control_commit_failure','http':503,
                                  'blocked_before_recovery':True,'audit_added_once':True})
             if os.environ.get('SAG_TEST_REPORT'):
                 with open(binary,'rb') as executable:fingerprint=hashlib.file_digest(executable,'sha256').hexdigest()

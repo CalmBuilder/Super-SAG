@@ -24,7 +24,7 @@ fn select(control: &Control, token: &str, tenant: &str) -> Result<Scope> {
 #[test]
 fn online_job_identity_tracks_membership_and_cannot_be_used_as_a_cookie() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let (control, tenant) = setup(temp.path())?;
+    let (control, tenant) = setup(&temp.path().join("enterprise"))?;
     control.add_user("sync-admin", PASSWORD)?;
     let owner_token = control.sign_in("owner", PASSWORD)?;
     let owner = select(&control, &owner_token, &tenant)?;
@@ -106,7 +106,7 @@ fn bootstrap_is_idempotent_and_keeps_personal_indexes_separate() -> Result<()> {
 #[test]
 fn membership_confirmation_and_retirement_bind_the_exact_membership() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let (control, first) = setup(temp.path())?;
+    let (control, first) = setup(&temp.path().join("enterprise"))?;
     let second = Uuid::new_v4();
     control.create_tenant(second, "知识库 B", "owner")?;
     control.add_user("reader", PASSWORD)?;
@@ -152,7 +152,7 @@ fn membership_confirmation_and_retirement_bind_the_exact_membership() -> Result<
 #[test]
 fn owner_freeze_pauses_tenant_until_explicit_recovery() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let (control, tenant) = setup(temp.path())?;
+    let (control, tenant) = setup(&temp.path().join("enterprise"))?;
     control.add_user("successor", PASSWORD)?;
     let owner = control.sign_in("owner", PASSWORD)?;
     let actor = select(&control, &owner, &tenant)?;
@@ -183,7 +183,7 @@ fn owner_freeze_pauses_tenant_until_explicit_recovery() -> Result<()> {
 #[test]
 fn system_administration_is_explicit_and_protects_governance() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let (control, tenant) = setup(temp.path())?;
+    let (control, tenant) = setup(&temp.path().join("enterprise"))?;
     let old_token = control.sign_in("owner", PASSWORD)?;
     let old = control.session(&old_token)?;
     assert!(!old.is_system_admin);

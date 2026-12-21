@@ -73,8 +73,8 @@ def main():
                     return response.status,value,response.headers
 
             class Session:
-                def __init__(self,login):
-                    status,self.state,headers = request('login',{'login':login,'password':password},{'Origin':base})
+                def __init__(self,login,secret=password):
+                    status,self.state,headers = request('login',{'login':login,'password':secret},{'Origin':base})
                     assert status == 200
                     self.cookie = headers['Set-Cookie'].split(';',1)[0]
                 def headers(self,scoped=True):
@@ -277,7 +277,14 @@ def main():
             grant(source,0,1)
             assert start(writer,preview['scan'])[0] != 200
             assert not any(f['name']=='pending.md' for f in output_files(writer))
+            ticket=writer.call('artifacts',{'type':'status','agent':'codex'})[1]['_resume']
+            assert writer.call('jobs/resume',ticket)[0]==403
             grant(source,1,1)
+            status,preview=scan(writer);assert status==200
+            assert start(writer,preview['scan'])[0]==403
+            ticket=writer.call('artifacts',{'type':'status','agent':'codex'})[1]['_resume']
+            assert writer.call('jobs/resume',ticket)[0]==200
+            print("PASS restored ACL requires explicit creator resume")
 
             # A changed source never overwrites a destination edited by a member.
             upload(writer,copied['folder_id'],copied['name'],b'# member edit\n',
@@ -310,6 +317,29 @@ def main():
             wait_for(lambda:writer.call('artifacts',{'type':'status','agent':'codex'})[1].get('_enterprise_disabled'))
             time.sleep(2)
             assert not any(f['name']=='revoked.md' for f in output_files(writer))
+
+            # Reauthorizing the folder is insufficient after a password reset.
+            grant(source, 1)
+            account=next(u for u in owner.call('platform/users',scoped=False)[1] if u['login']=='writer')
+            replacement=str(uuid.uuid4())
+            assert owner.call('platform/user/reset-password',dict(user_id=account['id'],
+                expected_version=account['session_version'],admin_password=password,
+                new_password=replacement,confirm_password=replacement),False)[0]==200
+            writer=Session('writer',replacement)
+            writer.select(tenant)
+            status,preview=scan(writer)
+            assert status==200
+            assert start(writer,preview['scan'],True)[0]==403
+            assert writer.call('artifacts',{'type':'status','agent':'codex'})[1]['_enterprise_disabled']
+            resume=writer.call('artifacts',{'type':'status','agent':'codex'})[1]['_resume']
+            with sqlite3.connect(data/'control.sqlite') as db:
+                assert set(db.execute('SELECT reason FROM enterprise_job_stop_reasons WHERE job_id=?',[resume['job_id']]))=={('acl',),('security',)}
+            assert writer.call('jobs/resume',resume)[0]==200
+            assert writer.call('jobs/resume',resume)[0]==409
+            with sqlite3.connect(data/'control.sqlite') as db:
+                assert db.execute('SELECT auto_sync FROM enterprise_artifact_jobs WHERE job_id=?',[resume['job_id']]).fetchone()==(1,)
+            print('PASS stacked ACL and security reasons, restore previous Agent schedule')
+            print('PASS password reset prevents restarting a suspended Agent job via save')
 
             # A conflicting newer original is never replaced by recovery; a
             # damaged tenant must not prevent another tenant from serving.

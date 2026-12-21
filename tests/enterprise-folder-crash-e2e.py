@@ -175,7 +175,7 @@ def main():
                       WHEN NEW.action='folder_index_options_updated'
                       BEGIN INSERT INTO inject_child(parent_id) VALUES(1); END;
                 ''')
-            owner.call('folder/index', {'folder_id':folder,'options':options,'rebuild':True}, expected=500)
+            owner.call('folder/index', {'folder_id':folder,'options':options,'rebuild':True}, expected=503)
             assert stats() == (before[0],before[1],1)
             owner.call('workspace',expected=503)
             foreign.call('workspace')

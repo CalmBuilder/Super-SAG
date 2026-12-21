@@ -159,6 +159,25 @@ fn normalize_resources(source: &mut Source) {
     }
 }
 
+// Check the saved connector locally. Never contact a remote provider under the control lock.
+pub(crate) fn validate_resume(service:&Service,id:&str,lan:bool)->Result<()> {
+    let (src,_)=source(&service.store,id)?;
+    let platform=src.connection.platform;
+    ensure!(src.id==id && !src.connection.user_access && !matches!(platform,Platform::Feishu|Platform::Lark),"连接不可用");
+    let secret=models::online_secret(&service.data_dir,id)?;
+    if platform==Platform::Api {
+        let config=src.api.as_ref().context("API 配置缺失")?;
+        ensure!(config.request.allow_lan==lan,"网络策略已变更");
+        let token=api_source::secret(service,Some(config),Some(id),&config.request,None)?;
+        api_source::validate(config,token.as_deref())?;
+    } else if platform==Platform::Apify {
+        apify::validate_resume(service,id)?;
+    } else if platform.requires_secret(){
+        ensure!(secret.is_some_and(|v|!v.trim().is_empty()),"连接凭据缺失");
+    }
+    Ok(())
+}
+
 pub(crate) fn source(store: &Store, id: &str) -> Result<(Source, Option<i64>)> {
     let (config, next) = store
         .connection()

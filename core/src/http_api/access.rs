@@ -6,7 +6,7 @@ use sag_protocol::ApiScope;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{collections::HashSet, path::Path, sync::Arc};
-use crate::enterprise::{control::{Control, Scope}, library::{SearchAccess, SourceRevision}};
+use crate::enterprise::{control::{Control, Scope}, library::SearchAccess};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -53,6 +53,10 @@ impl EnterpriseAccess {
 
     fn check(&self, path: &Path) -> std::result::Result<(), ApiError> {
         self.current()?;
+        self.check_path(path)
+    }
+
+    fn check_path(&self, path: &Path) -> std::result::Result<(), ApiError> {
         let value = crate::store::path_text(path).map_err(|_| forbidden())?;
         if self.access.folders.contains_key(&value) {
             return if path.canonicalize().ok().as_deref() == Some(path) { Ok(()) } else { Err(forbidden()) };
@@ -292,11 +296,9 @@ impl KeyScope {
             for (document,original) in &state.access.documents {
                 if !selected.iter().any(|folder|Path::new(original).starts_with(folder))
                     || excluded.as_ref().is_some_and(|allowed|!allowed.contains(document)) { continue; }
-                let file = state.access.files.get(original).ok_or_else(unavailable)?;
-                let hash = state.access.document_hashes.get(&file.id).ok_or_else(unavailable)?;
-                let source = SourceRevision {file_id:file.id.clone(),revision:file.revision,sha256:file.sha256.clone(),indexed_sha256:hash.clone()};
-                if !state.access.has_source(&source) { return Err(unavailable()); }
-                state.check(Path::new(document))?;
+                // The scope snapshot already binds each document to a managed revision.
+                // Verify its bytes once here and recheck the whole scope before returning.
+                state.check_path(Path::new(document)).map_err(|_| unavailable())?;
                 files.push(document.clone());
             }
             state.current()?;files.sort();files.dedup();

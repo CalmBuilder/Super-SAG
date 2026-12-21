@@ -115,8 +115,8 @@ def main():
                         return response.status, value, response.headers
 
                 class Session:
-                    def __init__(self, login):
-                        status, self.state, headers = request('/enterprise/login', {'login': login, 'password': password}, {'Origin': base})
+                    def __init__(self, login, secret=password):
+                        status, self.state, headers = request('/enterprise/login', {'login': login, 'password': secret}, {'Origin': base})
                         assert status == 200
                         self.cookie = headers['Set-Cookie'].split(';', 1)[0]
 
@@ -306,6 +306,13 @@ def main():
                 wait_for(lambda: (r if (r := completed(owner, slow['id'])) and r['result']['status'] != 'running' else None))
                 with sqlite3.connect(data / 'control.sqlite') as db:
                     assert db.execute('SELECT state FROM enterprise_online_jobs WHERE id=?', (slow['id'],)).fetchone() == ('disabled',)
+                def resume_ticket(s, job):
+                    rows=s.call('online', {'action':'list','platform':'api'})[1]['sources']
+                    return next(r for r in rows if r['source']['id']==job).get('_resume')
+                ticket=resume_ticket(manager,slow['id'])
+                assert ticket and not resume_ticket(owner,slow['id'])
+                assert manager.call('jobs/resume',ticket)[0]==403
+                assert owner.call('jobs/resume',ticket)[0]==404
                 assert owner.call('member', {'member_id': member, 'action': 'admin'})[0] == 200
                 assert manager.call('online', {'action': 'run', 'id': slow['id'], 'retry': False})[0] != 200
                 rows = owner.call('online', {'action': 'list', 'platform': 'api'})[1]['sources']
@@ -330,6 +337,48 @@ def main():
                 assert not any('网络撤权' in f['name'] for f in owner.call('workspace')[1]['folders'])
                 assert owner.call('online', {'action': 'run', 'id': restricted['id'], 'retry': False})[0] != 200
                 assert owner.call('platform/network', {'allow_lan_api': True}, False)[0] == 200
+                assert manager.call('jobs/resume',ticket)[0]==409
+                ticket=resume_ticket(manager,slow['id'])
+                assert manager.call('jobs/resume',ticket)==(200,dict(scope_version=ticket['scope_version']+1))
+                assert manager.call('jobs/resume',ticket)[0]==409
+                print('PASS original creator, role, network version and stale replay')
+                # A security reset while the remote response is held must prevent publication.
+                Source.entered.clear()
+                Source.release.clear()
+                Source.hold = True
+                status, pending = save(manager, source_config(target, '口令重置测试'))
+                assert status == 200
+                assert manager.call('online', {'action':'run','id':pending['id'],'retry':False})[0] == 200
+                assert Source.entered.wait(20)
+                account = next(u for u in owner.call('platform/users', scoped=False)[1] if u['login']=='manager')
+                replacement = str(uuid.uuid4())
+                assert owner.call('platform/user/reset-password', dict(user_id=account['id'],
+                    expected_version=account['session_version'], admin_password=password,
+                    new_password=replacement, confirm_password=replacement), False)[0] == 200
+                Source.release.set()
+                Source.hold = False
+                wait_for(lambda: (r if (r := completed(owner, pending['id'])) and r['result']['status'] != 'running' else None))
+                assert manager.call('workspace')[0] == 401
+                assert not any('口令重置测试' in f['name'] for f in owner.call('workspace')[1]['folders'])
+                manager = Session('manager', replacement)
+                manager.select(tenant)
+                assert save(manager, dict(source_config(target,'口令重置测试'),id=pending['id']))[0] == 403
+                assert manager.call('online', {'action':'run','id':pending['id'],'retry':False})[0] != 200
+                ticket=resume_ticket(manager,pending['id'])
+                with sqlite3.connect(data/'control.sqlite') as db:
+                    db.execute("CREATE TRIGGER fail_resume BEFORE INSERT ON audit_logs WHEN NEW.action='job_resumed' BEGIN SELECT RAISE(ABORT,'fail'); END")
+                assert manager.call('jobs/resume',ticket)[0]==503
+                assert resume_ticket(manager,pending['id'])==ticket
+                with sqlite3.connect(data/'control.sqlite') as db:
+                    db.execute('DROP TRIGGER fail_resume')
+                assert manager.call('jobs/resume',ticket)[0]==200
+                assert owner.call('member',dict(member_id=member,action='member'))[0]==200
+                assert owner.call('member',dict(member_id=member,action='remove'))[0]==200
+                with sqlite3.connect(data/'control.sqlite') as db:
+                    assert set(db.execute('SELECT reason FROM enterprise_job_stop_reasons WHERE job_id=?',[pending['id']]))=={('role',),('ended',)}
+                    assert db.execute('SELECT scope_version FROM enterprise_online_jobs WHERE id=?',[pending['id']]).fetchone()==(ticket['scope_version']+3,)
+                print('PASS audit rollback and ended membership')
+                print('PASS reset during remote fetch blocks publication and re-save')
                 print('PASS: API scheduling, Apify connection isolation, overwrite protection, member and network revocation')
             finally:
                 Source.release.set()

@@ -19,11 +19,22 @@ pub(super) async fn handle(http: &Arc<Http>, mut request: Request<Incoming>, loc
         .and_then(|value|value.split_once(' ')).filter(|(scheme,secret)|scheme.eq_ignore_ascii_case("Bearer") && !secret.is_empty())
         .map(|(_,secret)|secret.to_owned());
     let Some(secret) = secret else { return Ok(unauthorized(id,is_mcp)); };
-    let caller = match http.control.api_key_scope(&secret,id,&path) {
-        Ok(caller) => caller,
-        Err(_) => return Ok(unauthorized(id,is_mcp)),
+    let worker = http.clone();
+    let request_id = id.to_owned();
+    let action = control::events::program_action(&path);
+    let scoped = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let caller = match worker.control.api_key_scope(&secret, &request_id, action) {
+            Ok(caller) => caller,
+            Err(error) if matches!(error.downcast_ref::<control::Rejected>(),Some(control::Rejected(401|403|409,_,_))) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let permit = worker.admission.enter(&caller.tenant_id)?;
+        let (service, access) = worker.library.search_access(&worker.control, &caller)?;
+        Ok(Some((caller, service, access, permit)))
+    }).await??;
+    let Some((caller, service, access, permit)) = scoped else {
+        return Ok(unauthorized(id, is_mcp));
     };
-    let (service, access) = http.library.search_access(&http.control,&caller)?;
     if access.folders.is_empty() { return Err(control::denied()); }
     let access = KeyScope::enterprise(http.control.clone(),caller.clone(),access);
     let cancel = CancellationToken::new();
@@ -51,7 +62,7 @@ pub(super) async fn handle(http: &Arc<Http>, mut request: Request<Incoming>, loc
         }).await
     };
     match result {
-        Ok(Ok(response)) => Ok(response),
+        Ok(Ok(response)) => Ok(permit.hold(response)),
         Ok(Err(error)) => Ok(error.response(id)),
         Err(error) => {
             if error.downcast_ref::<control::Rejected>().is_some() { return Ok(unauthorized(id,is_mcp)); }

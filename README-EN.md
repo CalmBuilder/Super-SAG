@@ -55,6 +55,18 @@ Set the first system administrator's password during initialization. Open the HT
 
 [Enterprise deployment, administration and backup](docs-site/content/docs/enterprise-web.en.mdx) · [Release notes](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.3)
 
+### Deploy from enterprise source
+
+Use a clean checkout of `feature/enterprise-tenants`. The default `main` branch builds the personal edition. On the target Linux architecture, install Node.js, Rust, Python 3, OpenSSL and uv. Run these commands in the repository root.
+
+```sh
+npm ci
+./app.sh build
+python3 scripts/build-docling-linux.py --output enterprise-components/docling
+```
+
+If you have a complete matching offline component, replace the last command with `export SAG_ENTERPRISE_DOCLING_BUNDLE=/absolute/path/to/component`. The directory must contain `manifest.json`. For a new instance, continue with the environment variables and initialization above. If initialization was interrupted, use the same data directory, account, password and tenant arguments to resume. For an existing instance, stop the service and verify a backup before any explicit [component update](docs-site/content/docs/enterprise-web.en.mdx). Do not repeat initialization.
+
 ### Personal: desktop and web
 
 1. Download the Windows or macOS installer from the [latest personal release](https://github.com/CalmBuilder/Super-SAG/releases/latest). Windows x64 installers are unsigned; macOS Apple Silicon and Intel packages are test builds without notarization. Read the [installation guide](docs-site/content/docs/installation.en.mdx) first.

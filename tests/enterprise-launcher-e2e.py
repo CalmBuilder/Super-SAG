@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Isolated HTTPS, Docling bootstrap, CLI session, and lifecycle acceptance."""
+from contextlib import ExitStack
+from enterprise_test_component import synthetic_component
 import hashlib
 import http.server
 import json
 import os
 from pathlib import Path
-import platform
 import shutil
 import socket
 import ssl
@@ -19,7 +20,8 @@ import urllib.request
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = ROOT / 'src-tauri/bin/development/sag'
+CLI = Path(os.environ.get('SAG_TEST_CLI', ROOT / 'src-tauri/bin/development/sag')).resolve()
+TLS_CONNECTION_LIMIT = 'SAG_ENTERPRISE_TLS_CONNECTION_LIMIT'
 
 
 class SyntheticAnswer(http.server.BaseHTTPRequestHandler):
@@ -48,6 +50,21 @@ def free_port(address):
         return sock.getsockname()[1]
 
 
+def check_connection_limit(address, port, context, limit):
+    def connect():
+        with socket.create_connection((address, port), timeout=3) as tcp:
+            return context.wrap_socket(tcp, server_hostname=address)
+
+    with ExitStack() as connections:
+        for _ in range(limit):
+            connections.enter_context(connect())
+        try:
+            with connect():
+                raise AssertionError(f'HTTPS accepted a connection beyond the limit of {limit}')
+        except (ConnectionResetError, ssl.SSLEOFError):
+            pass
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='sag-enterprise-https-') as temporary:
         root = Path(temporary)
@@ -58,22 +75,7 @@ def main():
         shutil.copy2(ROOT/'scripts/enterprise-launcher.py', bundle/'scripts/enterprise-launcher.py')
         (bundle/'src-tauri/bin/sag').symlink_to(CLI)
         (bundle/'bundle-info.json').write_text('{}')
-        component = bundle/'enterprise-components/docling'
-        python = component/'python/bin/python3.12'
-        python.parent.mkdir(parents=True)
-        (component/'site-packages').mkdir()
-        (component/'models').mkdir()
-        python.write_text('#!/bin/sh\nwhile [ "$#" -gt 0 ]; do\n'
-            ' if [ "$1" = "--output-file" ]; then shift; printf "synthetic probe\\n" > "$1"; exit 0; fi\n'
-            ' shift\ndone\nexit 1\n')
-        python.chmod(0o755)
-        raw = python.read_bytes()
-        (component/'manifest.json').write_text(json.dumps({
-            'schema': 1, 'component_version': '2.140.0-documents.1', 'profile': 'documents',
-            'platform': f'linux-{platform.machine()}', 'python': 'python/bin/python3.12',
-            'site_packages': 'site-packages', 'models': 'models', 'supported_extensions': ['pdf'],
-            'files': [{'path': 'python/bin/python3.12', 'size': len(raw),
-                       'sha256': hashlib.sha256(raw).hexdigest()}]}))
+        component = synthetic_component(bundle)
         address = os.environ.get('SAG_TEST_LAN_IP', '127.0.0.1')
         port = free_port(address)
         origin = f'https://{address}:{port}'
@@ -82,13 +84,14 @@ def main():
                    SAG_ENTERPRISE_PORT=str(port), XDG_CONFIG_HOME=str(root/'config'), APPDATA=str(root/'config'))
         env.pop('SAG_ENTERPRISE_DOCLING_BUNDLE', None)
         env.pop('SAG_ENTERPRISE_REQUIRE_DOCLING', None)
+        env.pop(TLS_CONNECTION_LIMIT, None)
 
         def command(*args, input=None, ok=True, extra_env=None):
             result = subprocess.run([str(bundle/'app.sh'), *args], input=input, text=True,
                 capture_output=True, env=dict(env, **(extra_env or {})), timeout=150)
             assert (result.returncode == 0) == ok, (args, result.returncode, result.stdout, result.stderr)
             assert password not in result.stdout + result.stderr
-            return result.stdout
+            return result.stdout if ok else result.stderr
 
         init = command('init', '--login', 'owner', '--tenant', '甲', '--password-stdin', input=password+'\n')
         tenant = init.strip().split()[-1]
@@ -120,8 +123,10 @@ def main():
                 assert isinstance(error.reason, ssl.SSLCertVerificationError)
             else:
                 raise AssertionError('Untrusted CA unexpectedly accepted')
+            tls_context = ssl.create_default_context(cafile=str(ca))
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
-                urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(ca))))
+                urllib.request.HTTPSHandler(context=tls_context))
+            check_connection_limit(address, port, tls_context, 64)
 
             def request(path, payload=None, headers=None):
                 headers = dict(headers or {})
@@ -200,15 +205,40 @@ def main():
 
             command('restart', ok=False, extra_env={'SAG_ENTERPRISE_PORT':'0'})
             assert request('/')[0] == 200
+            state_path = data/'.launcher/service.json'
+            old_state = state_path.read_bytes()
+            # Simulate a failed identity check while the original server holds its shared lock.
+            mismatched = json.loads(old_state)
+            mismatched['started'] = '0'
+            state_path.write_text(json.dumps(mismatched))
+            try:
+                for op in ('status', 'stop'):
+                    assert '无法确认停服' in command(op, ok=False)
+                    assert json.loads(state_path.read_bytes()) == mismatched
+                    assert request('/')[0] == 200
+            finally:
+                state_path.write_bytes(old_state)
+            print('PASS: stale identity cannot report stopped or erase the live service record.')
+            for invalid in ('', '0', '-1', '1.5', '65536'):
+                error = command('restart', ok=False, extra_env={TLS_CONNECTION_LIMIT: invalid})
+                assert TLS_CONNECTION_LIMIT in error, error
+                assert state_path.read_bytes() == old_state and request('/')[0] == 200
             with socket.socket() as conflict:
                 conflict.bind((address, 0))
                 conflict.listen()
                 command('restart', ok=False, extra_env={'SAG_ENTERPRISE_PORT':str(conflict.getsockname()[1])})
                 assert request('/')[0] == 200
-            command('restart')
+            command('restart', extra_env={TLS_CONNECTION_LIMIT: '96'})
             assert ca.read_bytes() == fingerprint and request('/')[0] == 200
+            check_connection_limit(address, port, tls_context, 96)
+            assert request('/')[0] == 200
+            print('PASS: direct HTTPS limits 64 and 96, with invalid restart leaving the old service running.')
             command('stop')
             command('status', ok=False)
+            error = command('enterprise', '--data-dir', str(data), 'serve', '--host', address,
+                '--port', str(port), '--origin', origin, '--tls-cert', str(data/'tls/server.crt'),
+                '--tls-key', str(data/'tls/server.key'), ok=False, extra_env={TLS_CONNECTION_LIMIT: '0'})
+            assert TLS_CONNECTION_LIMIT in error, error
 
             # A stale or forged state file must never kill an unrelated PID.
             unrelated = subprocess.Popen(['sleep', '120'])
@@ -225,9 +255,10 @@ def main():
                 unrelated.wait(timeout=5)
 
             with socket.socket() as occupied:
-                occupied.bind((address, port))
+                # Recently closed browser connections can keep the previous port in TIME_WAIT.
+                occupied.bind((address, 0))
                 occupied.listen()
-                command('start', ok=False)
+                command('start', ok=False, extra_env={'SAG_ENTERPRISE_PORT': str(occupied.getsockname()[1])})
                 assert occupied.fileno() >= 0
             command('start')
             shutil.move(component, root/'component-away')

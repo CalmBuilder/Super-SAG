@@ -60,14 +60,18 @@ const model = createServer(async (request,response) => {
     const value=JSON.parse(Buffer.concat(parts));
     const system=value.messages.find(message=>message.role==='system')?.content;
     const toolMessages=value.messages.filter(message=>message.role==='tool');
-    events.push({testCase,system,toolCount:toolMessages.length,tools:toolMessages.map(m=>m.content)});
+    events.push({testCase,system,toolCount:toolMessages.length,tools:toolMessages.map(m=>m.content),
+      grepDescription:value.tools?.find(tool=>tool.function?.name==='sag2_grep')?.function.description});
     response.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});
     const frame=(delta,finish_reason=null)=>response.write('data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n');
     if(testCase.endsWith('-excel')) {
-      if(toolMessages.length===0)frame({role:'assistant',tool_calls:[{index:0,id:'table-grep',type:'function',
-        function:{name:'sag2_grep',arguments:JSON.stringify({query:'CellMarker42',path:excelPaths[testCase],length:20})}}]},'tool_calls');
-      else {assert(toolMessages.some(message=>String(message.content).includes('CellMarker42')),'missing table evidence');
-        frame({role:'assistant',content:'已找到对应记录。[1]'},'stop');}
+      if(toolMessages.length===0)frame({role:'assistant',tool_calls:[{index:0,id:'table-read',type:'function',
+        function:{name:'sag2_read',arguments:JSON.stringify({path:excelPaths[testCase],offset:0,length:500})}}]},'tool_calls');
+      else {
+        const source=JSON.parse(toolMessages.at(-1).content).sources.find(row=>row.content.includes('CellMarker42')&&row.cite_as);
+        assert(source,'missing table evidence');
+        frame({role:'assistant',content:`已找到对应记录。${source.cite_as}`},'stop');
+      }
     } else if(toolMessages.length<2) {
       const search=toolMessages.length===0;
       frame({role:'assistant',tool_calls:[{index:0,id:search?'search-call':'grep-call',type:'function',
@@ -202,26 +206,39 @@ async function jsonRequest(url, headers, body) {
     const tableQuestion='包含 CellMarker42 的记录是什么？';
     const personalTable=await personalAsk('personal-excel',tableQuestion);
     const enterpriseTable=await enterpriseAsk('enterprise-excel',tableQuestion);
-    assert.equal((personalTable.turn??personalTable.conversation?.messages?.at(-1))?.answer,'已找到对应记录。[1]');
-    assert.equal((enterpriseTable.turn??enterpriseTable.conversation?.messages?.at(-1))?.answer,'已找到对应记录。[1]');
+    assert.match((personalTable.turn??personalTable.conversation?.messages?.at(-1))?.answer,/^已找到对应记录。\[\d+\]$/);
+    assert.match((enterpriseTable.turn??enterpriseTable.conversation?.messages?.at(-1))?.answer,/^已找到对应记录。\[\d+\]$/);
     const toolResult=label=>JSON.parse(events.find(event=>event.testCase===label&&event.toolCount===1).tools[0]);
     const personalResult=toolResult('personal-excel'),enterpriseResult=toolResult('enterprise-excel');
     assert(!Object.hasOwn(personalResult,'table_counts')&&!Object.hasOwn(enterpriseResult,'table_counts'));
+    assert.match(first('enterprise-excel').grepDescription,/不能据此推算工作表原件的行号/);
+    assert.match(first('enterprise-excel').grepDescription,/给参与结论的每条表格记录提供可点击引用/);
+    for (const instruction of [first('enterprise-excel').grepDescription, enterpriseResult.table_citation_instruction]) {
+      assert.match(instruction,/只引用直接支撑回答的资料/);
+      assert.match(instruction,/排除表头、分隔线和同一记录的重复片段/);
+      assert.match(instruction,/引用编号、片段数量和索引行号都不能当作记录数/);
+      assert.match(instruction,/不附加与问题无关的统计/);
+    }
+    assert.equal(enterpriseResult.source_positions?.basis,'indexed_text');
+    assert.match(enterpriseResult.source_positions.explanation,/记录标识和原文引用/);
+    assert(enterpriseResult.table_citation_instruction.startsWith(personalResult.table_citation_instruction+' '));
+    assert.match(enterpriseResult.table_citation_instruction,/\[2\]\[3\]\[4\]/);
     const clean=value=>Array.isArray(value)?value.map(clean):value&&typeof value==='object'
-      ?Object.fromEntries(Object.entries(value).filter(([key])=>!['path','name','title','version'].includes(key)).map(([key,item])=>[key,clean(item)])):value;
+      ?Object.fromEntries(Object.entries(value).filter(([key])=>!['path','name','title','version','source_positions','table_citation_instruction'].includes(key)).map(([key,item])=>[key,clean(item)])):value;
     assert.deepEqual(clean(enterpriseResult),clean(personalResult));
     if(process.env.SAG_TEST_REPORT) {
       const hash=value=>createHash('sha256').update(value).digest('hex');
-      const report={baseline:'669b4b29d3806b3087e4a3fa9cc4833e727a8701',
+      const report={baseline:process.env.SAG_BASELINE_BINARY ? 'explicit binary' : '669b4b29d3806b3087e4a3fa9cc4833e727a8701',
         baseline_binary_sha256:hash(fs.readFileSync(baseline)),candidate_binary_sha256:hash(fs.readFileSync(candidate)),
         model:'local fixture',jev:'not configured',source:'synthetic',
         table_tool_result_matches_personal:true,
+        enterprise_table_total_citation_guidance:true,
         cases:Object.fromEntries(['personal-default','enterprise-default','personal-custom','enterprise-custom'].map(label=>
           [label,{system_sha256:hash(first(label).system),model_calls:events.filter(event=>event.testCase===label).length,
             search_error_then_grep_with_citation:true}]))};
       fs.writeFileSync(process.env.SAG_TEST_REPORT,JSON.stringify(report,null,2)+'\n');
     }
-    console.log('PASS: 默认和自定义提示、Excel 表格工具结果与个人基线一致；无 Jev 时可回退并引用合成原文。');
+    console.log('PASS: 默认和自定义提示、Excel 表格数据与个人基线一致。企业版提供逐条汇总引用说明，无 Jev 时可回退并引用合成原文。');
   } finally {
     if(service?.exitCode===null){service.kill('SIGTERM');await once(service,'close').catch(()=>{});}
     try{cli(baseline,personal,['service','stop']);}catch{}

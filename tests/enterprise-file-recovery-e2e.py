@@ -122,7 +122,7 @@ def main():
                 content = ('# Recovery\n\n' + marker + '\n').encode()
                 before = stats()
                 inject()
-                owner.upload(target, content, expected=500)
+                owner.upload(target, content, expected=503)
                 failed = stats()
                 assert failed == (before[0], before[1], 1), (before, failed)
                 owner.call('workspace', expected=503)
@@ -132,7 +132,7 @@ def main():
                 stop(service)
                 service = start()
                 recovered = stats()
-                assert recovered == (before[0] + 1, before[1] + 1, 0), (before, recovered)
+                assert recovered == (before[0] + int(bool(replace)), before[1] + 1, 0), (before, recovered)
                 file = owner.upload(target, content)
                 assert stats() == recovered
                 with sqlite3.connect(tenant_db) as db:
@@ -145,7 +145,7 @@ def main():
                 helpers.wait_for(lambda: any(hit.get('file_id', hit.get('resource_id')) == file['id']
                     for hit in owner.call('search', {'query': marker, 'mode': 'quick'})['hits']), timeout=90)
                 outcomes.append({'operation': 'replace' if replace else 'new', 'revision': revision,
-                                 'commit_failure': 500, 'blocked_while_unrecovered': 503,
+                                 'commit_failure': 503, 'blocked_while_unrecovered': 503,
                                  'audit_added_once': True, 'same_operation_retry': 200, 'indexed': True})
             # Fail before a pending row is created, then after bytes have been
             # installed but before the tenant transaction can mark them active.
@@ -187,7 +187,7 @@ def main():
                     saved = list((data / 'tenants' / tenant / '.staging').glob('*-' + target['operation_id'] + '.unpublished'))
                     assert len(saved) == 1 and saved[0].read_bytes() == content
                 file = owner.upload(target, content)
-                assert stats() == (before[0] + 1, before[1] + 1, 0)
+                assert stats() == (before[0] + int(bool(replace)), before[1] + 1, 0)
                 outcomes.append({'operation': 'replace' if replace else 'new', 'failure_stage': stage,
                                  'old_content_preserved': bool(replace), 'same_operation_retry': 200,
                                  'revision': file['revision']})

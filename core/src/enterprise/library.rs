@@ -371,6 +371,10 @@ fn file(db: &Connection, id: &str) -> Result<ManagedFile> {
 fn validate_file(tree: &Tree, root: &Path, file: &ManagedFile, level: i64) -> Result<()> {
     tree.permit(&file.folder_id, level)?;
     let folder = tree.path(root, &file.folder_id)?;
+    validate_file_location(&folder, file)
+}
+
+fn validate_file_location(folder: &Path, file: &ManagedFile) -> Result<()> {
     if file.path != folder.join(component(&file.name)?)
         || !file
             .path
@@ -470,13 +474,15 @@ pub(crate) fn checksum_prepositioned(path: &Path, disconnected: &tokio_util::syn
 
 fn indexed_document(store: &Store, file: &ManagedFile) -> Result<Option<(String, String)>> {
     let path = store::path_text(&file.path)?;
-    store
-        .connection()
-        .query_row(
-            "SELECT d.path,d.hash FROM enterprise_documents e JOIN documents d ON e.document_id=d.id
+    let connection = store.connection();
+    let mut statement = connection.prepare_cached(
+        "SELECT d.path,d.hash FROM enterprise_documents e JOIN documents d ON e.document_id=d.id
         WHERE e.file_id=?1 AND e.revision=?2 AND ((d.path=?3 AND d.hash=?4) OR EXISTS (
             SELECT 1 FROM conversions c WHERE c.output=d.path AND c.output_hash=d.hash
             AND c.source=?3 AND substr(c.source_hash,-64)=?4 AND c.valid=1)) LIMIT 1",
+    )?;
+    statement
+        .query_row(
             params![file.id, file.revision, path, file.sha256],
             |r| Ok((r.get(0)?,r.get(1)?)),
         )
@@ -505,14 +511,42 @@ fn locked<T>(mutex: &Mutex<T>) -> Result<std::sync::MutexGuard<'_, T>> {
         .map_err(|_| anyhow::anyhow!("企业资料状态暂不可用"))
 }
 
+// Re-evaluate inherited permissions for each creator affected by a folder change.
+fn revoke_job_access(db:&Connection,tenant:&str,changed:&str)->Result<()> {
+    let rows=db.prepare("SELECT j.id,j.member_id,j.folder_id,a.source_folder_id FROM enterprise_online_jobs j
+        LEFT JOIN enterprise_artifact_jobs a ON a.job_id=j.id JOIN tenant_members m ON m.id=j.member_id
+        WHERE j.tenant_id=? AND m.state='active' ORDER BY j.member_id")?
+        .query_map([tenant],|r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut cached:Option<(String,Tree)>=None;
+    for (job,member,dest,source) in rows {
+        if cached.as_ref().is_none_or(|(m,_)|m!=&member) {
+            cached=Some((member.clone(),Tree::for_member(db,tenant,&member)?));
+        }
+        let tree=&cached.as_ref().unwrap().1;
+        let affected=|id:&str|tree.lineage(id).map_or(true,|chain|chain.iter().rev().take_while(|f|!f.custom || f.id==changed).any(|f| f.id==changed));
+        if !affected(&dest) && !source.as_deref().is_some_and(affected){continue}
+        if tree.permit(&dest,2).is_err() || source.is_some_and(|f|tree.permit(&f,1).is_err()){
+            control::jobs::suspend(db,&job,"acl")?;
+        } else {
+            db.execute("UPDATE enterprise_online_jobs SET scope_version=scope_version+1 WHERE id=?",[job])?;
+        }
+    }
+    Ok(())
+}
+
 impl Tree {
     fn load(db: &Connection, scope: &Scope) -> Result<Self> {
+        Self::for_member(db,&scope.tenant_id,&scope.member_id)
+    }
+
+    fn for_member(db:&Connection,tenant:&str,member:&str)->Result<Self> {
         let mut stmt = db.prepare(
             "SELECT id,parent_id,name,storage_name,permission_mode='custom' FROM folders
             WHERE tenant_id=? AND state='active'",
         )?;
         let folders = stmt
-            .query_map([&scope.tenant_id], |r| {
+            .query_map([tenant], |r| {
                 Ok(Folder {
                     id: r.get(0)?,
                     parent_id: r.get(1)?,
@@ -528,7 +562,7 @@ impl Tree {
             WHERE tenant_id=? AND (principal='tenant_all' OR member_id=?) GROUP BY folder_id",
         )?;
         let explicit = grants
-            .query_map(params![scope.tenant_id, scope.member_id], |r| {
+            .query_map(params![tenant, member], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -1177,6 +1211,7 @@ impl Library {
                 assign(db, &scope.tenant_id, &folder.id, grant)?;
             }
             control::require_governance(db, &scope.tenant_id)?;
+            revoke_job_access(db,&scope.tenant_id,&input.folder_id)?;
             control::bump_acl(db, &scope.tenant_id)?;
             control::audit(
                 db,
@@ -1256,6 +1291,7 @@ impl Library {
             }
             db.execute("INSERT INTO enterprise_folder_delete_intents(tenant_id,member_id,operation_id,folder_id,path,identity) VALUES(?,?,?,?,?,?)",
                 params![scope.tenant_id,scope.member_id,operation,folder,store::path_text(&path)?,identity])?;
+            revoke_job_access(db,&scope.tenant_id,folder)?;
             control::bump_acl(db, &scope.tenant_id)?;
             control::audit(db, Some(&scope.tenant_id), Some(&scope.member_id), request, "folder_deleted", folder)?;
             Ok((path, identity))
@@ -2153,9 +2189,8 @@ impl Library {
         caller: &Scope,
     ) -> Result<(Arc<Service>, SearchAccess)> {
         let service = self.service(control, caller)?;
-        let access=control.read_scoped(caller,|db,scope| {
+        let (tree, grants) = control.read_scoped(caller, |db, scope| {
             let tree=Tree::load(db,scope)?;
-            let root=service.data_dir.join("web-library");
             let grants = if let Some(key_id) = &scope.api_key_id {
                 let mut query = db.prepare("SELECT folder_id FROM enterprise_api_key_folders WHERE key_id=? AND tenant_id=?")?;
                 let ids = query.query_map(params![key_id,scope.tenant_id],|row|row.get::<_,String>(0))?
@@ -2163,47 +2198,85 @@ impl Library {
                 if ids.is_empty() { return Err(control::denied()); }
                 Some(ids)
             } else { None };
-            let in_grant = |folder: &str| -> Result<bool> {
-                let Some(grants) = &grants else { return Ok(true) };
-                Ok(tree.lineage(folder)?.iter().any(|ancestor| grants.contains(&ancestor.id)))
-            };
-            let mut access=SearchAccess {names:HashMap::new(),files:HashMap::new(),folders:HashMap::new(),
-                indexed:Vec::new(),documents:HashMap::new(),document_hashes:HashMap::new()};
-            for folder in tree.folders.values() {
-                if tree.level(&folder.id)?<1 || !in_grant(&folder.id)? { continue; }
-                let path=tree.path(&root,&folder.id)?;
-                if path.canonicalize().ok().as_ref()!=Some(&path) || service.store.is_excluded(&path)? { continue; }
-                let path=store::path_text(&path)?;
-                access.names.insert(path.clone(),folder.name.clone());
-                access.folders.insert(path,folder.id.clone());
-            }
-            let candidates={
-                let index=service.store.connection();
-                let mut stmt=index.prepare("SELECT id,folder_id,name,path,sha256,revision FROM managed_files WHERE state='active'")?;
-                let rows=stmt.query_map([],managed_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-                rows
-            };
-            let mut visible = HashMap::new();
-            for file in candidates {
-                if validate_file(&tree,&root,&file,1).is_err() || !in_grant(&file.folder_id)? || service.store.is_excluded(&file.path)? { continue; }
-                visible.insert(file.id.clone(),file);
-            }
-            let dependencies = note_dependencies(&service.store)?;
-            let mut checked = HashMap::new();
-            for file in visible.values() {
-                if !note_visible(&file.id, &visible, &dependencies, &service.store, &mut HashSet::new(), &mut checked)? { continue; }
-                let path=store::path_text(&file.path)?;
-                access.names.insert(path.clone(),file.name.clone());
-                if let Some((document,hash))=indexed_document(&service.store,file)? {
-                    access.indexed.push(document.clone());
-                    access.documents.insert(document,path.clone());
-                    access.document_hashes.insert(file.id.clone(),hash);
-                }
-                access.files.insert(path,file.clone());
-            }
-            access.indexed.sort();
-            Ok(access)
+            Ok((tree, grants))
         })?;
+        let root = service.data_dir.join("web-library");
+        let in_grant = |folder: &str| -> Result<bool> {
+            let Some(grants) = &grants else { return Ok(true) };
+            Ok(tree.lineage(folder)?.iter().any(|ancestor| grants.contains(&ancestor.id)))
+        };
+        let mut access = SearchAccess {names:HashMap::new(),files:HashMap::new(),folders:HashMap::new(),
+            indexed:Vec::new(),documents:HashMap::new(),document_hashes:HashMap::new()};
+        let mut permitted_paths = HashMap::new();
+        for folder in tree.folders.values() {
+            if tree.level(&folder.id)?<1 || !in_grant(&folder.id)? { continue; }
+            let path = tree.path(&root, &folder.id)?;
+            if path.canonicalize().ok().as_ref() == Some(&path) && !service.store.is_excluded(&path)? {
+                let name = store::path_text(&path)?;
+                access.names.insert(name.clone(), folder.name.clone());
+                access.folders.insert(name, folder.id.clone());
+            }
+            permitted_paths.insert(folder.id.as_str(), path);
+        }
+        let permitted_ids = serde_json::to_string(&permitted_paths.keys().collect::<Vec<_>>())?;
+        let indexed_files = {
+            let index = service.store.connection();
+            let mut stmt = index.prepare_cached(
+                "SELECT f.id,f.folder_id,f.name,f.path,f.sha256,f.revision,d.path,d.hash
+                 FROM managed_files f
+                 LEFT JOIN documents d ON d.id=(
+                     SELECT idx.id FROM enterprise_documents e JOIN documents idx ON idx.id=e.document_id
+                     WHERE e.file_id=f.id AND e.revision=f.revision
+                       AND ((idx.path=f.path AND idx.hash=f.sha256) OR EXISTS (
+                           SELECT 1 FROM conversions c WHERE c.output=idx.path AND c.output_hash=idx.hash
+                           AND c.source=f.path AND substr(c.source_hash,-64)=f.sha256 AND c.valid=1))
+                     LIMIT 1)
+                 WHERE f.state='active' AND f.folder_id IN (SELECT value FROM json_each(?1))
+                 AND NOT EXISTS (
+                     SELECT 1 FROM root_exclusions e
+                     WHERE e.path=f.path OR instr(f.path,e.path || ?2)=1 OR EXISTS (
+                         SELECT 1 FROM conversions c WHERE c.output=f.path
+                         AND (e.path=c.source OR instr(c.source,e.path || ?2)=1)))",
+            )?;
+            let rows = stmt.query_map(params![permitted_ids, std::path::MAIN_SEPARATOR.to_string()], |row| {
+                let document = row.get::<_, Option<String>>(6)?
+                    .map(|path| row.get(7).map(|hash| (path, hash)))
+                    .transpose()?;
+                Ok((managed_row(row)?, document))
+            })?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let private_paths = service.store.private_attachment_paths().collect::<Vec<_>>();
+        let mut visible = HashMap::new();
+        let mut indexed = HashMap::new();
+        for (file, document) in indexed_files {
+            let Some(folder) = permitted_paths.get(file.folder_id.as_str()) else { continue };
+            if validate_file_location(folder, &file).is_err() ||
+                private_paths.iter().any(|path| file.path.starts_with(path)) {
+                continue;
+            }
+            if let Some(document) = document {
+                indexed.insert(file.id.clone(), document);
+            }
+            visible.insert(file.id.clone(), file);
+        }
+        let dependencies = note_dependencies(&service.store)?;
+        let mut checked = HashMap::new();
+        for file in visible.values() {
+            if !note_visible(&file.id, &visible, &dependencies, &service.store, &mut HashSet::new(), &mut checked)? { continue; }
+            let path = store::path_text(&file.path)?;
+            access.names.insert(path.clone(), file.name.clone());
+            if let Some((document, hash)) = indexed.remove(&file.id) {
+                access.indexed.push(document.clone());
+                access.documents.insert(document, path.clone());
+                access.document_hashes.insert(file.id.clone(), hash);
+            }
+            access.files.insert(path, file.clone());
+        }
+        access.indexed.sort();
+        // The filesystem and index scan runs without the control lock. Publish only
+        // if the caller's scope and tenant ACL generation still match the snapshot.
+        control.read_scoped(caller, |_, _| Ok(()))?;
         Ok((service, access))
     }
 
@@ -2461,6 +2534,26 @@ impl Library {
         Ok(tempfile::NamedTempFile::new_in(path)?)
     }
 
+    pub(crate) fn resume_job(&self,control:&Control,caller:&Scope,input:control::jobs::Resume,request:&str)->Result<serde_json::Value>{
+        let service=self.service(control,caller)?;
+        control.write_scoped(caller,|db,scope|{
+            control::jobs::resume(db,scope,&input,request,|destination,source,lan|{
+                let tree=Tree::load(db,scope)?;
+                let check=|folder:&str,level|->Result<()> {
+                    tree.permit(folder,level).map_err(|_|control::denied())?;
+                    let path=tree.path(&service.data_dir.join("web-library"),folder)?;
+                    checked_directory(&path).map_err(|_|control::denied())?;
+                    if service.store.is_excluded(&path)?{return Err(control::denied())}
+                    Ok(())
+                };
+                check(destination,2)?;
+                if let Some(folder)=source {check(folder,1)?}
+                else {crate::online_import::validate_resume(&service,&input.job_id,lan).map_err(|_|control::denied())?;}
+                Ok(())
+            })
+        })
+    }
+
     pub(crate) fn writable_folder(&self, control: &Control, caller: &Scope, folder: &str) -> Result<PathBuf> {
         let service = self.service(control, caller)?;
         control.read_scoped(caller, |db, scope| {
@@ -2524,10 +2617,16 @@ impl Library {
             }
         }
         let root = service.data_dir.join("web-library");
+        let backup = service
+            .data_dir
+            .join(".staging")
+            .join(format!("{}-{operation}.backup", caller.member_id));
+        let mut intent_added = false;
+        let mut published_path = None;
         // Persist the control-side intent before changing the tenant database or
         // publishing bytes. A restart can then distinguish a committed file
         // from an interrupted publication without guessing from filenames.
-        let (id,revision,path,already_done)=control.write_scoped(caller,|db,scope| {
+        let result = control.write_upload(caller, &operation, |db, scope| {
             let tree=Tree::load(db,scope)?;
             tree.permit(&input.folder_id,2)?;
             let directory=tree.path(&root,&input.folder_id)?;
@@ -2543,7 +2642,7 @@ impl Library {
             let (id,revision)=if let Some((id,stored,revision,stored_path,state,current_revision,current_sha))=previous {
                 if signature!=stored || Path::new(&stored_path)!=path { return Err(control::conflict()); }
                 if state=="active" && current_revision==revision && current_sha==sha {
-                    return Ok((id,revision,path,true));
+                    return Ok(((id, revision, path), false));
                 }
                 (id,revision)
             } else if let Some(replace)=&input.replace {
@@ -2561,18 +2660,11 @@ impl Library {
             drop(connection);
             db.execute("INSERT INTO enterprise_file_intents(tenant_id,member_id,operation_id,file_id,revision,sha256,request_id)
                 VALUES(?,?,?,?,?,?,?)",params![scope.tenant_id,scope.member_id,operation,id,revision,sha,request])?;
-            Ok((id,revision,path,false))
-        })?;
-        if already_done {
-            return Ok(FileView { id, folder_id: input.folder_id, name: name.to_owned(), revision, indexed: false });
-        }
-        test_file_publish_crash("after_intent");
-        let backup = service
-            .data_dir
-            .join(".staging")
-            .join(format!("{}-{operation}.backup", caller.member_id));
-        let mut published = false;
-        let result = control.write_scoped_file_operation(caller, &operation, |db, scope| {
+            intent_added = true;
+            Ok(((id, revision, path), true))
+        }, |db, scope, (id, revision, path)| {
+            let revision = *revision;
+            test_file_publish_crash("after_intent");
             if dependencies.as_ref().is_some_and(|sources| sources.iter().any(|source| !access.has_source(source))) {
                 return Err(control::stale());
             }
@@ -2581,7 +2673,7 @@ impl Library {
             let directory = tree.path(&root, &input.folder_id)?;
             checked_directory(&directory)?;
             if service.store.is_excluded(&directory)? { return Err(control::missing()); }
-            ensure!(directory.join(name) == path, "资料目录已更改");
+            ensure!(directory.join(name) == *path, "资料目录已更改");
             {
                 let mut connection = service.store.connection();
                 let tx = connection.transaction()?;
@@ -2599,7 +2691,7 @@ impl Library {
             }
             let record = service.store.connection().query_row(
                 "SELECT revision,sha256,state FROM managed_files WHERE id=?",
-                [&id],
+                [id],
                 |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
@@ -2625,7 +2717,7 @@ impl Library {
                     return Err(control::conflict());
                 }
                 if !path.symlink_metadata().is_ok_and(|meta| meta.is_file())
-                    || path.canonicalize()? != path
+                    || path.canonicalize()? != *path
                 {
                     return Err(control::missing());
                 }
@@ -2655,14 +2747,18 @@ impl Library {
                 }
             }
             test_file_publish_crash("after_file");
-            control::bump_acl(db, &scope.tenant_id)?;
+            // A new file cannot invalidate access to an existing source.
+            // A replacement must still invalidate snapshots of its old revision.
+            if input.replace.is_some() {
+                control::bump_acl(db, &scope.tenant_id)?;
+            }
             control::audit(
                 db,
                 Some(&scope.tenant_id),
                 Some(&scope.member_id),
                 request,
                 "file_published",
-                &id,
+                id,
             )?;
             let mut connection = service.store.connection();
             let tx = connection.transaction()?;
@@ -2675,25 +2771,31 @@ impl Library {
             }
             tx.execute("UPDATE managed_files SET state='active',sha256=?,revision=? WHERE id=?", params![sha, revision, id])?;
             tx.commit()?;
-            published = true;
+            published_path = Some(path.clone());
             test_file_publish_crash("after_tenant_commit");
             if db.execute("DELETE FROM enterprise_file_intents WHERE tenant_id=? AND member_id=? AND operation_id=?",
                 params![scope.tenant_id,scope.member_id,operation])? != 1 { return Err(control::conflict()); }
             Ok(())
         });
-        if let Err(error) = result {
-            match recover_file_intents(control, Some(&caller.tenant_id)) {
-                Ok(()) if published => { queue_file(&service, &path)?; }
-                Ok(()) => {}
-                Err(recovery) => eprintln!("文件操作待恢复：{recovery:#}"),
+        let ((id, revision, path), did_publish) = match result {
+            Ok(record) => record,
+            Err(error) => {
+                if intent_added {
+                    match recover_intents(control, Some(&caller.tenant_id), Some((&caller.member_id, &operation))) {
+                        Ok(()) => {
+                            if let Some(path) = published_path { queue_file(&service, &path)?; }
+                        }
+                        Err(recovery) => eprintln!("文件操作待恢复：{recovery:#}"),
+                    }
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
-        test_file_publish_crash("after_control_commit");
-        if backup.exists() {
-            fs::remove_file(&backup)?;
-        }
-        if published {
+        };
+        if did_publish {
+            test_file_publish_crash("after_control_commit");
+            if backup.exists() {
+                fs::remove_file(&backup)?;
+            }
             queue_file(&service, &path)?;
         }
         Ok(FileView {
@@ -3109,12 +3211,18 @@ pub(crate) fn recover_all_file_intents(control: &Control) -> Result<()> {
 }
 
 pub(crate) fn recover_file_intents(control: &Control, tenant_filter: Option<&str>) -> Result<()> {
+    recover_intents(control, tenant_filter, None)
+}
+
+fn recover_intents(control: &Control, tenant_filter: Option<&str>, upload: Option<(&str, &str)>) -> Result<()> {
     let cleanup = control.write(|db| {
         let mut folder_cleanup = Vec::new();
+        let (member_filter, operation_filter) = upload.unzip();
         let intents = {
             let mut query = db.prepare("SELECT tenant_id,member_id,operation_id,file_id,revision,sha256,request_id
-                FROM enterprise_file_intents WHERE (? IS NULL OR tenant_id=?) ORDER BY tenant_id,operation_id")?;
-            let rows = query.query_map(params![tenant_filter,tenant_filter], |r| Ok((
+                FROM enterprise_file_intents WHERE (?1 IS NULL OR tenant_id=?1)
+                AND (?2 IS NULL OR (member_id=?2 AND operation_id=?3)) ORDER BY tenant_id,operation_id")?;
+            let rows = query.query_map(params![tenant_filter,member_filter,operation_filter], |r| Ok((
                 r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
                 r.get::<_,String>(3)?,r.get::<_,i64>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,
             )))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -3159,7 +3267,9 @@ pub(crate) fn recover_file_intents(control: &Control, tenant_filter: Option<&str
                 if state == "active" && revision == target_revision && sha == target_sha {
                     check_file(&path)?;
                     ensure!(checksum(&path)? == target_sha, "已提交文件与登记内容不符");
-                    control::bump_acl(db, &tenant)?;
+                    if target_revision != 1 {
+                        control::bump_acl(db, &tenant)?;
+                    }
                     control::audit(db, Some(&tenant), Some(&member), &request, "file_published", &id)?;
                 } else if state == "pending" && revision == 1 && target_revision == 1 && sha == target_sha {
                     if path.symlink_metadata().is_ok() { archive_target()?; }
@@ -3187,6 +3297,7 @@ pub(crate) fn recover_file_intents(control: &Control, tenant_filter: Option<&str
             db.execute("DELETE FROM enterprise_file_intents WHERE tenant_id=? AND member_id=? AND operation_id=?",
                 params![tenant,member,operation])?;
         }
+        if upload.is_some() { return Ok(folder_cleanup); }
         let conversions = {
             let mut query = db.prepare("SELECT tenant_id,member_id,operation_id,file_id,revision,source_sha256,output,output_sha256,new_sha256,request_id
                 FROM enterprise_conversion_intents WHERE (? IS NULL OR tenant_id=?) ORDER BY tenant_id,operation_id")?;

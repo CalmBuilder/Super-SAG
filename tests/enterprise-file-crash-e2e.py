@@ -115,7 +115,8 @@ def main():
                     service = start()
                     recovered = stats()
                     committed = point in ('after_tenant_commit', 'after_control_commit')
-                    assert recovered == (before[0] + int(committed), before[1] + int(committed), 0), (point, before, recovered)
+                    assert recovered == (before[0] + int(committed and replacing),
+                                         before[1] + int(committed), 0), (point, before, recovered)
                     with sqlite3.connect(tenant_db) as db:
                         row = db.execute('SELECT id,revision,state,sha256,path FROM managed_files WHERE name=?',
                                          (name,)).fetchone()
@@ -129,7 +130,7 @@ def main():
                         assert row is None
                     status, result, _ = upload(target, content)
                     assert status == 200, (point, status, result)
-                    assert stats() == (before[0] + 1, before[1] + 1, 0)
+                    assert stats() == (before[0] + int(replacing), before[1] + 1, 0)
                     assert result['revision'] == (2 if replacing else 1)
                     outcomes.append({'point': point, 'replace': replacing, 'signal': 'SIGKILL',
                                      'committed_before_recovery': committed, 'retry_status': status})

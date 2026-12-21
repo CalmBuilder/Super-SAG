@@ -2,6 +2,7 @@ use sag_protocol as cli_protocol;
 mod install;
 mod api;
 mod enterprise;
+mod enterprise_prompt;
 mod enterprise_session;
 use anyhow::{bail, Context, Result};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};

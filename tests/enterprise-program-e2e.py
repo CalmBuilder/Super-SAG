@@ -588,7 +588,7 @@ def main():
 
                 assert mcp('initialize', {'protocolVersion': '2025-03-26', 'capabilities': {},
                                          'clientInfo': {'name': 'test', 'version': '1'}})['protocolVersion']
-                assert {t['name'] for t in mcp('tools/list', {})['tools']} == {'folders', 'search', 'match'}
+                assert {t['name'] for t in mcp('tools/list', {})['tools']} == {'folders', 'search', 'match', 'read'}
                 for mode, pattern in [('fixed', 'MarkerZX23'), ('regex', 'PublicMarker[A-Z]+[0-9]+')]:
                     match = json.dumps(mcp('tools/call', {'name': 'match',
                         'arguments': {'pattern': pattern, 'mode': mode}}), ensure_ascii=False)

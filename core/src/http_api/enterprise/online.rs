@@ -131,9 +131,9 @@ fn commit_source(http: &Http, caller: &Scope, service: &Service, folder: &str, r
         let changed = db.execute("INSERT INTO enterprise_online_jobs(id,tenant_id,member_id,user_id,folder_id,requires_lan,state)
             VALUES(?,?,?,?,?,?,'active') ON CONFLICT(id) DO UPDATE SET member_id=excluded.member_id,
             user_id=excluded.user_id,requires_lan=excluded.requires_lan,scope_version=enterprise_online_jobs.scope_version+1,state='active'
-            WHERE enterprise_online_jobs.tenant_id=excluded.tenant_id AND enterprise_online_jobs.folder_id=excluded.folder_id",
+            WHERE enterprise_online_jobs.tenant_id=excluded.tenant_id AND enterprise_online_jobs.folder_id=excluded.folder_id AND enterprise_online_jobs.state='active' AND enterprise_online_jobs.member_id=excluded.member_id",
             params![source.id,scope.tenant_id,scope.member_id,scope.session.user_id,folder,requires_lan])?;
-        ensure!(changed == 1, "数据源授权不匹配");
+        if changed != 1 { return Err(control::denied()); }
         crate::models::save_online_secret(&service.data_dir, &source.id, token)?;
         service.store.connection().execute("INSERT INTO online_sources(id,config,next_at) VALUES(?1,?2,?3)
             ON CONFLICT(id) DO UPDATE SET config=excluded.config,next_at=excluded.next_at",
@@ -288,6 +288,7 @@ fn publish_once(http: &Http, id: &str, version: i64, cancel: &CancellationToken)
             match http.library.upload(&http.control, &scope, input, staged.take().unwrap(), &format!("online:{id}")) {
                 Ok(file) => {uploaded=Some(file);break;}
                 Err(error) if scope_changed(&error) => {
+                    http.metrics.retry(&scope.tenant_id);
                     let (next,actual) = stage_file(http,id,version,&parent,entry.path(),cancel)?;
                     ensure!(actual == sha, "数据源文件在同步时发生变化");
                     staged=Some(next);
@@ -317,6 +318,7 @@ fn start(http: &Arc<Http>, id: &str, retry: bool, pending: bool) -> Result<bool>
         })
     });
     let started = online_import::start_enterprise(&service, id, retry, pending, publisher)?;
+    if started && retry { http.metrics.retry(&scope.tenant_id); }
     if started {
         let http = http.clone();
         let id = id.to_owned();
@@ -380,6 +382,9 @@ pub(super) async fn operation(http: &Arc<Http>, caller: &Scope, action: Action, 
                         authorize_job(http, &id, scope.session.scope_version).map(|_| ())
                     }).is_ok();
                     row["_enterprise_disabled"] = json!(!active || !usable);
+                    if !active {
+                        row["_resume"]=http.control.read_scoped(caller,|db,s|Ok(json!(control::jobs::ticket(db,s,&id)?)))?;
+                    }
                     allowed.push(row);
                 }
             }

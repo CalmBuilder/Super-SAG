@@ -199,11 +199,8 @@ impl Store {
         // conversions table decides; a path shape alone would hide those modes.
         Ok(self
             .connection()
-            .query_row(
-                "SELECT source FROM conversions WHERE output=? AND valid=1",
-                [path_text(output)?],
-                |row| row.get::<_, String>(0),
-            )
+            .prepare_cached("SELECT source FROM conversions WHERE output=? AND valid=1")?
+            .query_row([path_text(output)?], |row| row.get::<_, String>(0))
             .optional()?
             .map(PathBuf::from))
     }

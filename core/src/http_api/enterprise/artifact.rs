@@ -87,6 +87,11 @@ fn job(http: &Http, caller: &Scope, agent: Agent) -> Result<Option<StoredJob>> {
 fn status(http: &Http, caller: &Scope, service: &Service, agent: Agent) -> Result<Value> {
     let (_, access) = http.library.search_access(&http.control, caller)?;
     let saved = job(http,caller,agent)?;
+    let resume=match &saved {
+        Some(row) if !row.6 => http.control.read_scoped(caller,|db,s|control::jobs::ticket(db,s,&row.0))?,
+        _=>None
+    };
+    let suspended = saved.as_ref().is_some_and(|job| !job.6);
     let auto_requested = saved.as_ref().is_some_and(|job|job.4);
     let (source,destination,formats,running,report) = if let Some((id,source,destination,formats,auto,report,active)) = saved {
         let source_visible = folder_path(&access,&source).is_ok();
@@ -99,7 +104,7 @@ fn status(http: &Http, caller: &Scope, service: &Service, agent: Agent) -> Resul
     };
     http.control.read_scoped(caller, |_,_|Ok(()))?;
     let _ = service;
-    Ok(json!({"running":running,"_enterprise_disabled":auto_requested && !running,"options":{"sources":[{"agent":agent,"enabled":true,"directory":source}],
+    Ok(json!({"running":running,"_resume":resume,"_enterprise_disabled":suspended || (auto_requested && !running),"options":{"sources":[{"agent":agent,"enabled":true,"directory":source}],
         "formats":formats,"destination":destination},"detected":[{"agent":agent,"directories":[]}],
         "default_destination":"","report":report}))
 }
@@ -144,6 +149,7 @@ fn save_job(http: &Http, caller: &Scope, snapshot: &Ticket, auto: bool, request:
             params![scope.tenant_id,scope.member_id,snapshot.agent.folder()],
             |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
         let id = if let Some((id,source,destination)) = existing {
+            if !db.query_row("SELECT state='active' FROM enterprise_online_jobs WHERE id=?", [&id], |r|r.get::<_,bool>(0))? {return Err(control::denied());}
             if source == snapshot.source && destination == snapshot.destination {
                 db.execute("UPDATE enterprise_online_jobs SET state='active',scope_version=scope_version+1 WHERE id=?", [&id])?;
                 id
@@ -386,7 +392,7 @@ fn publish_file(http: &Http, job: &str, version: i64, relative: &str, mapping: &
             ensure!(!cancel.is_cancelled(), "产物导入已停止");
             let (scope,_,_) = authorized(http,job,version,Some(expected),folders)?;
             let staged = match http.library.staging(&http.control,&scope,target) {
-                Err(error) if super::online::scope_changed(&error) && retry < 8 => {retry+=1;continue;}
+                Err(error) if super::online::scope_changed(&error) && retry < 8 => {http.metrics.retry(&scope.tenant_id);retry+=1;continue;}
                 result => result?,
             };
             let (staged,sha) = super::online::copy_staged(staged,path,cancel)?;
@@ -401,7 +407,7 @@ fn publish_file(http: &Http, job: &str, version: i64, relative: &str, mapping: &
                         revision=excluded.revision,sha256=excluded.sha256",params![job,mapping,file.id,file.revision,sha])?;
                     return Ok(true);
                 }
-                Err(error) if super::online::scope_changed(&error) && retry < 8 => {retry+=1;continue;}
+                Err(error) if super::online::scope_changed(&error) && retry < 8 => {http.metrics.retry(&scope.tenant_id);retry+=1;continue;}
                 Err(error) if error.downcast_ref::<control::Rejected>().is_some_and(|e| e.1 == "conflict" || e.1 == "not_found") => {
                     if !allow_alternative { return Err(error); }
                     replace=None;
