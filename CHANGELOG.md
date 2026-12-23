@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+## 0.1.7
+
+- **文件浏览** 在网格和列表间切换，按名称查找文件，在预览窗口阅读文档。长篇 Markdown 可以分段加载和定位。
+- **按权限下载** 修复预览窗口错误调用桌面操作的问题。允许下载的成员可直接取得原件，撤权后文档关闭。
+- **目录和引用** 在网页改名后仍可按索引查找原件。可重新打开问答记录，对照不同文件的引用核查统计结果。
+
+### English
+
+- **Browsing** Switch between grid and list views, filter by name and read files in a preview. Long Markdown documents load progressively.
+- **Downloads** Authorized readers can download originals from the preview. Revoking access closes the document.
+- **Folders and citations** Indexed files remain searchable after a folder rename. Reopen a conversation to check totals against citations from different files.
+
 ## 0.1.6
 
 - **组织与交接** 在侧栏打开「企业管理」，办理成员调岗、离职交接和紧急接管。可查看目录权限来自哪里，并单独限制原件下载。

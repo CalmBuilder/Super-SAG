@@ -18,6 +18,7 @@
  import guideZh from '../../docs-site/content/docs/data-source-apify.mdx?raw';
  import guideEn from '../../docs-site/content/docs/data-source-apify.en.mdx?raw';
 
+ export let initialDirectory='';
  export let onClose:()=>void;
  export let onImported:(()=>Promise<void>)|undefined=undefined;
 
@@ -87,7 +88,7 @@
  }
  function newConnection() {
   resetRun();
-  reference='';token='';destination='';website='';pageLimit=20;includePages=false;
+  reference='';token='';destination=initialDirectory;website='';pageLimit=20;includePages=false;
   schedule='manual';dailyTime='09:00';paused=false;hasMapping=false;
   actor=null;connectionId='';connectionName='';savedDirectory='';editing=true;removeId='';
  }
@@ -108,7 +109,7 @@
  }
  async function editConnection(saved:Connection,runNow=false) {
   newConnection();
-  connectionId=saved.id;connectionName=saved.name;savedDirectory=saved.directory;reference=saved.connection.address;
+  connectionId=saved.id;connectionName=saved.name;savedDirectory=saved.directory;destination='';reference=saved.connection.address;
   schedule=saved.schedule;dailyTime=saved.daily_time||'09:00';paused=saved.paused;
   busy=true;
   try{

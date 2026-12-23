@@ -6,7 +6,7 @@ const {origin,password,finance,tech,folder,mid,version}=JSON.parse(fs.readFileSy
 const button=(scope,name)=>scope.getByRole('button',{name,exact:true});
 const nav=page=>page.locator('nav.settings-nav');
 const row=page=>page.locator('.folder-row').filter({hasText:'部门资料'});
-const library=page=>page.getByRole('region',{name:'File list'});
+const library=page=>page.getByRole('region',{name:/^(File list|Grid view)$/});
 const empty='No accessible folders in this department.';
 const errors=[];
 

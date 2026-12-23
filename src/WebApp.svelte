@@ -175,11 +175,11 @@
  {#key generation}
   <App onWebSignOut={()=>void signOutEnterprise()} managementOpen={!!management}
    onManageEnterprise={()=>openManagement('organizations')}>
-   <svelte:fragment slot="workspace-controls" let:canLeave>
+   {#snippet workspaceControls(canLeave:()=>Promise<boolean>)}
     <Button.Root type="button" class="outline tenant-switch" aria-label={$t('切换租户')} title={selected?.name} onclick={async()=>{if(await canLeave())openAccount()}}>
      {@html icon('globe')}<span>{selected?.name}</span>{@html icon('down')}
     </Button.Root>
-   </svelte:fragment>
+   {/snippet}
   </App>
  {/key}
 {:else if checking}

@@ -65,7 +65,7 @@ const handlers:Record<string,(a:any)=>any>={
  get_chat_import_schedule:({source}:{source:ChatSource})=>({schedule:schedules[source]??{enabled:false,time:'09:00',source_root:null,include_tools:false},last_run_at:null,last_run:null}),
  save_chat_import_schedule:({source,schedule}:{source:ChatSource;schedule:ChatImportSchedule})=>{schedules[source]=schedule;},
  choose_chat_import_folder:()=>chatImportFolder='/Documents/'+text('自选聊天目录','Custom Chats'),
- import_chat_sessions:(a)=>a.sessions.map((s:any)=>({path:chatImportFolder+'/'+(a.source==='claude'?'claude code':'codex')+'/'+s.title+'.md',status:'imported',error:null})),
+ import_chat_sessions:(a)=>a.sessions.map((s:any)=>({path:(a.destination||chatImportFolder)+'/'+(a.source==='claude'?'claude code':'codex')+'/'+s.title+'.md',status:'imported',error:null})),
  list_answer_models:()=>['demo-model','demo-model-fast','demo-model-reasoning'],
  runtime_schema:()=>JSON.stringify({defaults:{},fields:[]}),
  manage_api:({action})=>action.action==='list_keys'?[apiDemoKey]:action.action==='copy_key'?{key:'sag_demo_not_a_real_key'}:action.action==='web_code'?{code:'demo-web-access-code'}:{enabled:true,running:true,web_enabled:params.has('web-service'),web_running:params.has('web-service'),host:'0.0.0.0',port:24681,local_url:'http://127.0.0.1:24681',lan_urls:['http://192.168.1.10:24681'],key_count:1,autostart:false,last_error:null},

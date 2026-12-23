@@ -90,18 +90,19 @@ impl Service {
 
 #[cfg(test)]
 #[path = "service_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 fn list_roots(state: &Arc<Service>) -> CommandResult<Vec<Root>> {
     state.store.roots().map_err(error)
 }
-async fn list_entries(path: String, state: &Arc<Service>) -> CommandResult<Vec<Entry>> {
+async fn list_entries(path: String, folder_times: bool, include_removed: bool, state: &Arc<Service>) -> CommandResult<Vec<Entry>> {
     let state = state.clone();
     tokio::task::spawn_blocking(move || {
         let settings = state.store.settings().map_err(error)?;
-        state
-            .store
-            .entries(Path::new(&path), settings.show_hidden)
-            .map_err(error)
+        let mut entries = state.store.directory_entries(Path::new(&path), settings.show_hidden, include_removed).map_err(error)?;
+        if folder_times {
+            state.store.fill_folder_times(&mut entries, settings.show_hidden).map_err(error)?;
+        }
+        Ok::<_, String>(entries)
     })
     .await
     .map_err(error)?
@@ -206,6 +207,34 @@ fn remove_root(path: String, state: &Arc<Service>) -> CommandResult<()> {
     state.scan.send(IndexRequest::SyncWatches).map_err(error)?;
     Ok(())
 }
+fn trash_original(path: &Path, state: &Arc<Service>, file: bool, clear: bool) -> anyhow::Result<()> {
+    let canonical = state.store.authorize_path(path, !clear)?;
+    let data_dir = state.data_dir.canonicalize()?;
+    anyhow::ensure!(
+        path == canonical && (if file { canonical.is_file() } else { canonical.is_dir() })
+            && !crate::docling::in_output(&canonical)
+            && canonical.parent().is_some()
+            && !data_dir.starts_with(&canonical)
+            && !dirs::home_dir().is_some_and(|home| home.starts_with(&canonical)),
+        "无法删除此文件或文件夹"
+    );
+    let mode = if clear { store::Removal::Clear } else { store::Removal::Delete };
+    let result = state.store.remove_path_with(&canonical, mode, || {
+        if clear {
+            let children = std::fs::read_dir(&canonical)?
+                .map(|entry| entry.map(|item| item.path())).collect::<std::io::Result<Vec<_>>>()?;
+            trash::delete_all(&children)
+        } else {
+            trash::delete(&canonical)
+        }.map_err(|e| anyhow::anyhow!("无法移入系统废纸篓或回收站：{e}"))
+    });
+    if clear && result.is_err() {
+        refresh_root(store::path_text(path)?, state).map_err(anyhow::Error::msg)?;
+    }
+    result?;
+    state.scan.send(IndexRequest::SyncWatches)?;
+    Ok(())
+}
 fn remove_indexed_file(path: &Path, state: &Arc<Service>) -> CommandResult<()> {
     let path = state.store.indexed_path(path).map_err(error)?;
     let path = match state.store.conversion_source(&path).map_err(error)? {
@@ -259,12 +288,38 @@ pub(crate) fn reindex_file(path: String, state: &Arc<Service>) -> CommandResult<
     }
     Ok(())
 }
-/// Copies existing files into a library folder and queues the copies for indexing.
+fn copy_import(source: &Path, target: &Path) -> anyhow::Result<()> {
+    let parent = target.parent().context("文件名无效")?;
+    if source.is_file() {
+        let staged = tempfile::NamedTempFile::new_in(parent)?;
+        std::fs::copy(source, staged.path())?;
+        staged.persist_noclobber(target)?;
+        return Ok(());
+    }
+    let staged = tempfile::tempdir_in(parent)?;
+    let entries = walkdir::WalkDir::new(source).min_depth(1).into_iter()
+        .filter_entry(|entry| !crate::docling::in_output(entry.path()));
+    for entry in entries {
+        let entry = entry?;
+        let output = staged.path().join(entry.path().strip_prefix(source)?);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir(output)?;
+        } else if entry.file_type().is_file() {
+            std::fs::copy(entry.path(), output)?;
+        } else {
+            anyhow::bail!("不支持拖入符号链接或特殊文件")
+        }
+    }
+    store::move_exclusive(staged.path(), target)?;
+    Ok(())
+}
+
+/// Copies files or directories into a library folder and queues the copies for indexing.
 ///
 /// The originals stay where they are; a name clash never overwrites an indexed
 /// file, the copy gets a numbered suffix instead. Only folders inside a
 /// registered root accept imports, and conversion output folders are refused.
-fn import_files(root: String, paths: Vec<String>, state: &Arc<Service>) -> CommandResult<Vec<String>> {
+fn import_files(root: String, paths: Vec<String>, duplicate: bool, state: &Arc<Service>) -> CommandResult<Vec<String>> {
     if paths.is_empty() {
         return Err("请选择要添加的文件".into());
     }
@@ -286,39 +341,52 @@ fn import_files(root: String, paths: Vec<String>, state: &Arc<Service>) -> Comma
     let mut validated = Vec::with_capacity(paths.len());
     for source in &paths {
         let source = Path::new(source);
-        let metadata = std::fs::metadata(source).map_err(|failure| error(format!("无法读取文件：{failure}")))?;
-        if !metadata.is_file() {
-            return Err(format!("只能添加文件：{}", source.display()).into());
+        let metadata = std::fs::symlink_metadata(source).map_err(|failure| error(format!("无法读取文件：{failure}")))?;
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err("不支持拖入符号链接或特殊文件".into());
         }
         let canonical = source.canonicalize().map_err(error)?;
+        if duplicate {
+            state.store.authorize(&canonical).map_err(error)?;
+        }
+        if destination.starts_with(&canonical) || state.data_dir.starts_with(&canonical) || canonical.starts_with(&state.data_dir) {
+            return Err("无法复制到此文件夹".into());
+        }
         if crate::docling::in_output(&canonical) {
             return Err("不能添加转换结果目录中的文件".into());
         }
         let name = source.file_name().ok_or_else(|| error("文件名无效"))?.to_owned();
         validated.push((canonical, name));
     }
+    let mut sources = Vec::with_capacity(validated.len());
     let mut created = Vec::with_capacity(validated.len());
     let mut copy_error: Option<String> = None;
     for (canonical, name) in validated {
-        if canonical.parent() == Some(destination.as_path()) {
+        if !duplicate && canonical.parent() == Some(destination.as_path()) {
             // Already inside the folder: index it in place instead of copying.
             created.push(canonical);
             continue;
         }
-        match copy_import_file(&canonical, &destination, &name) {
-            Ok(target) => created.push(target),
+        let target = match unique_target(&destination, &name, canonical.is_dir()) {
+            Ok(target) => target,
             Err(failure) => {
                 copy_error = Some(error(format!("复制失败：{failure}")));
                 break;
             }
+        };
+        if let Err(failure) = copy_import(&canonical, &target) {
+            copy_error = Some(error(format!("复制失败：{failure}")));
+            break;
         }
+        sources.push(canonical);
+        created.push(target);
     }
     if !created.is_empty() {
-        let paths: Vec<PathBuf> = created.iter().cloned().collect();
-        if let Err(failure) = state.scan.send(IndexRequest::Paths { root: owning_root, paths }) {
-            if copy_error.is_none() {
-                return Err(error(failure));
-            }
+        let pending = if duplicate {
+            transfer_index(state, &owning_root, &sources, &created, false)
+        } else { created.clone() };
+        if !pending.is_empty() {
+            state.scan.send(IndexRequest::Paths { root: owning_root, paths: pending }).map_err(error)?;
         }
     }
     if let Some(failure) = copy_error {
@@ -330,34 +398,36 @@ fn import_files(root: String, paths: Vec<String>, state: &Arc<Service>) -> Comma
         .collect()
 }
 
+// The filesystem operation is already committed. A cache failure must not cause
+// the UI to repeat a successful copy or move.
+fn transfer_index(state: &Service, root: &str, sources: &[PathBuf], targets: &[PathBuf], moving: bool) -> Vec<PathBuf> {
+    match state.store.reuse_transfers(root, sources, targets, moving) {
+        Ok(pending) => pending,
+        Err(error) => {
+            eprintln!("索引复用失败，按目标目录规则重新索引：{error:#}");
+            targets.to_vec()
+        }
+    }
+}
+
 /// The first free name in `directory`: `report.pdf`, then `report (2).pdf`, …
-fn copy_import_file(
-    source: &Path,
-    directory: &Path,
-    name: &std::ffi::OsStr,
-) -> anyhow::Result<PathBuf> {
-    let mut staged = tempfile::NamedTempFile::new_in(directory)?;
-    std::io::copy(&mut std::fs::File::open(source)?, staged.as_file_mut())?;
-    let name = Path::new(name);
-    let stem = name.file_stem().unwrap_or(name.as_os_str());
-    for index in 1..=9999 {
-        let candidate = if index == 1 {
-            directory.join(name)
-        } else {
-            let mut numbered = std::ffi::OsString::from(stem);
-            numbered.push(format!(" ({index})"));
-            if let Some(extension) = name.extension() {
-                numbered.push(".");
-                numbered.push(extension);
-            }
-            directory.join(numbered)
-        };
-        match staged.persist_noclobber(&candidate) {
-            Ok(_) => return Ok(candidate),
-            Err(failure) if failure.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                staged = failure.file;
-            }
-            Err(failure) => return Err(failure.error.into()),
+fn unique_target(directory: &Path, name: &std::ffi::OsStr, folder: bool) -> anyhow::Result<PathBuf> {
+    let candidate = directory.join(name);
+    if std::fs::symlink_metadata(&candidate).is_err() {
+        return Ok(candidate);
+    }
+    let stem = if folder { name } else { Path::new(name).file_stem().unwrap_or(name) };
+    let extension = if folder { None } else { Path::new(name).extension() };
+    for index in 2..10_000u32 {
+        let mut numbered = std::ffi::OsString::from(stem);
+        numbered.push(format!(" ({index})"));
+        if let Some(extension) = &extension {
+            numbered.push(".");
+            numbered.push(extension);
+        }
+        let candidate = directory.join(numbered);
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            return Ok(candidate);
         }
     }
     anyhow::bail!("目标文件夹中同名文件过多，请重命名后再添加")
@@ -405,11 +475,32 @@ fn save_document(
         .map_err(error)?;
     Ok(document)
 }
-/// Default notes folder: `<documents>/super-sag/notes`, created and registered on demand.
-fn default_notes_folder(state: &Arc<Service>) -> anyhow::Result<PathBuf> {
+fn excerpt_target(state: &Arc<Service>, path: &str, create: bool) -> anyhow::Result<sag_protocol::Output> {
+    use sag_protocol::Output;
+    let source = state.store.authorize(Path::new(path))?;
+    let settings = state.store.settings()?;
+    let folder = match settings.notes.excerpt_folder.as_deref().filter(|s| !s.is_empty()) {
+        Some(custom) => PathBuf::from(custom),
+        None if create => default_library_folder(state, "clippings")?,
+        None => {
+            let Some(documents) = dirs::document_dir() else { return Ok(Output::Unit) };
+            let folder = documents.join("super-sag/clippings");
+            if !folder.is_dir() || !state.store.roots()?.iter().any(|r| folder.starts_with(&r.path)) {
+                return Ok(Output::Unit);
+            }
+            folder
+        }
+    };
+    let folder = state.store.authorize(&folder)?;
+    let target = state.store.excerpt_target(&source, &folder, settings.language.starts_with("zh"), create)?;
+    Ok(target.map(Output::Document).unwrap_or(Output::Unit))
+}
+
+/// Default subfolder of the documents library, registered on demand.
+fn default_library_folder(state: &Arc<Service>, name: &str) -> anyhow::Result<PathBuf> {
     let documents = dirs::document_dir().context("无法获取文稿目录")?;
     let library = documents.join("super-sag");
-    let folder = library.join(crate::notes::DEFAULT_FOLDER);
+    let folder = library.join(name);
     std::fs::create_dir_all(&folder)?;
     let library = library.canonicalize()?;
     if !state.store.roots()?.iter().any(|root| library.starts_with(&root.path)) {
@@ -427,7 +518,7 @@ fn resolve_note_target(state: &Arc<Service>, target: Option<&str>, file_name: Op
         Some(target) => (PathBuf::from(target), None),
         None => match settings.notes.folder.as_deref().filter(|folder| Path::new(folder).is_dir()) {
             Some(folder) => (PathBuf::from(folder), None),
-            None => (default_notes_folder(state)?, None),
+            None => (default_library_folder(state, crate::notes::DEFAULT_FOLDER)?, None),
         },
     };
     let directory = state.store.authorize(&directory)?;
@@ -578,10 +669,18 @@ pub(crate) fn save_settings(
         }
         settings.mineru.local_command = old.mineru.local_command.clone();
         settings.start_page = old.start_page.clone();
+        settings.hidden_tabs = old.hidden_tabs.clone();
+        settings.tab_order = old.tab_order.clone();
         settings.updates = old.updates.clone();
         settings.chat_import_folder = old.chat_import_folder.clone();
         settings.mcp_servers = old.mcp_servers.clone();
         mcp_credentials = None;
+        // A browser may omit a model profile, but cannot remove its host tool bindings.
+        for (model, profile) in &old.model_profiles {
+            if !profile.mcp_servers.is_empty() || profile.mcp_tools.keys().any(|id| id != crate::sag_mcp::ID) {
+                settings.model_profiles.entry(model.clone()).or_insert_with(|| profile.clone());
+            }
+        }
         for (model, profile) in &mut settings.model_profiles {
             let sag_tools = profile.mcp_tools.remove(crate::sag_mcp::ID);
             if let Some(previous) = old.model_profiles.get(model) {
@@ -1151,7 +1250,6 @@ async fn execute_query(
             let servers = profile
                 .mcp_servers
                 .iter()
-                .filter(|_| !app.owner.starts_with("web:"))
                 .map(|id| {
                     let server = settings
                         .mcp_servers
@@ -1532,7 +1630,9 @@ impl Service {
         let watcher_tx = tx.clone();
         let watcher_app = event_sink.clone();
         let watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
+            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+                watcher_store.invalidate_folder_times(&event);
+                match event {
                 Ok(e) => {
                     if matches!(e.kind, notify::EventKind::Access(_)) {
                         return;
@@ -1569,6 +1669,7 @@ impl Service {
                     if let Err(error) = recorded { emit(&watcher_app, "app-error", error.to_string()); }
                 }
                 Err(err) => emit(&watcher_app, "app-error", format!("文件监听失败：{err}")),
+                }
             })?;
         for root in store.roots()? {
             indexer::queue_scan(&store, &tx, root.path)?;
@@ -1829,11 +1930,20 @@ impl Service {
         if app.cancel.is_cancelled() {
             return Err("已停止".into());
         }
+        if app.owner.starts_with("web:") && matches!(&operation,
+            Op::ImportFiles { .. } | Op::CopyEntries { .. } | Op::MoveEntries { .. }
+            | Op::TrashFolder { .. } | Op::TrashFile { .. } | Op::ClearFolder { .. }
+            | Op::RenameFile { .. } | Op::RenameFolder { .. }) {
+            return Err("请在主机上管理原件".into());
+        }
         let modified = matches!(
             &operation,
             Op::AddRoot { .. }
                 | Op::AddRootWithOptions { .. }
                 | Op::SaveFolderIndexOptions { .. }
+                | Op::RenameFile { .. }
+                | Op::RenameFolder { .. }
+                | Op::TrashFolder { .. } | Op::TrashFile { .. } | Op::ClearFolder { .. }
                 | Op::RemoveRoot { .. }
                 | Op::RemoveIndexedFile { .. }
                 | Op::RestoreRemovedFile { .. }
@@ -1841,6 +1951,8 @@ impl Service {
                 | Op::ImportChatSessions { .. }
                 | Op::ReindexAll
                 | Op::ReindexFile { .. }
+                | Op::MoveEntries { .. }
+                | Op::CopyEntries { .. }
                 | Op::ImportFiles { .. }
                 | Op::RetryFailedIndexes
                 | Op::SetIndexPaused { .. }
@@ -1890,7 +2002,9 @@ impl Service {
                 Out::Unit
             }
             Op::ListRoots => Out::Roots(list_roots(self)?),
-            Op::ListEntries { path } => Out::Entries(list_entries(path, self).await?),
+            Op::ListEntries { path, folder_times, include_removed } => Out::Entries(
+                list_entries(path, folder_times.unwrap_or(false), include_removed.unwrap_or(false), self).await?
+            ),
             Op::SearchQuick { id, query, scope, page } => {
                 let cancel = app.cancel.child_token();
                 self.tasks.lock().unwrap().insert((app.owner.clone(), id.clone()), cancel.clone());
@@ -1909,6 +2023,29 @@ impl Service {
             }
             Op::ListFiles => Out::Files(list_files(self)?),
             Op::ReadDocument { path } => Out::Document(read_document(path, self).await?),
+            Op::PreviewPdfPage { path, index } => {
+                let store = self.store.clone();
+                Out::Api(tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+                    use base64::{engine::general_purpose::STANDARD, Engine};
+                    let path = store.authorize(Path::new(&path))?;
+                    anyhow::ensure!(
+                        path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")),
+                        "请选择 PDF 文件"
+                    );
+                    let (png, pages) = crate::conversion::render_page_png(&path, index)?;
+                    Ok(serde_json::json!({
+                        "pages": pages,
+                        "src": format!("data:image/png;base64,{}", STANDARD.encode(png))
+                    }))
+                }).await.map_err(error)?.map_err(error)?)
+            }
+            Op::PreviewDocument { path } => {
+                let store = self.store.clone();
+                let cancel = app.cancel.clone();
+                Out::Text(tokio::task::spawn_blocking(move || {
+                    store.preview_document(Path::new(&path), || cancel.is_cancelled())
+                }).await.map_err(error)?.map_err(error)?)
+            }
             Op::ReadHelpDocument { path } => Out::Document(crate::help::document(&path).map_err(error)?),
             Op::GetChatImportFolder => {
                 let documents = dirs::document_dir().context("无法获取文稿目录").map_err(error)?;
@@ -1948,14 +2085,20 @@ impl Service {
             }
             Op::ListChatSessions { source, source_root, query } => Out::ChatCatalog(tokio::task::spawn_blocking(move || crate::chat_import::list_page(source, source_root.as_deref(), &query)).await.map_err(error)?.map_err(error)?),
             Op::PreviewChatImport { source, source_root, paths, include_tools } => Out::ChatPreview(tokio::task::spawn_blocking(move || crate::chat_import::preview(source, &source_root, &paths, include_tools)).await.map_err(error)?.map_err(error)?),
-            Op::ImportChatSessions { source, source_root, sessions, include_tools } => {
+            Op::ImportChatSessions { source, source_root, sessions, include_tools, destination } => {
                 let store = self.store.clone();
                 let scan = self.scan.clone();
                 let access = self.chat_import_access.clone();
                 Out::ChatImports(tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<sag_protocol::ChatImportItem>> {
                     let _access = access.lock().unwrap();
                     let documents = dirs::document_dir().context("无法获取文稿目录")?;
-                    let folder = crate::chat_import::destination(&store, &scan, &documents, &store.settings()?)?;
+                    let mut settings = store.settings()?;
+                    if let Some(path) = destination {
+                        let folder = Path::new(&path);
+                        anyhow::ensure!(folder.is_absolute() && folder.is_dir(), "请选择已存在的保存目录");
+                        settings.chat_import_folder = Some(path);
+                    }
+                    let folder = crate::chat_import::destination(&store, &scan, &documents, &settings)?;
                     Ok(sessions.iter().map(|session| {
                         crate::chat_import::import(&store, &scan, source, &source_root, session, &folder.to_string_lossy(), include_tools)
                             .unwrap_or_else(|error| sag_protocol::ChatImportItem { path: session.title.clone(), status: "failed".into(), error: Some(error.to_string()) })
@@ -1992,8 +2135,37 @@ impl Service {
                 self.scan.send(IndexRequest::Paths { root, paths: vec![path.join(".sagignore")] }).map_err(error)?;
                 Out::Unit
             }
+            Op::RenameFolder { ref path, ref name } | Op::RenameFile { ref path, ref name } => {
+                let file = matches!(operation, Op::RenameFile { .. });
+                let (path, name) = (path.clone(), name.clone());
+                let state = self.clone();
+                let (target, root) = tokio::task::spawn_blocking(move || {
+                    let _writing = state.writing_access.try_write()
+                        .map_err(|_| anyhow::anyhow!("请等待写作任务完成后再重命名"))?;
+                    let _conversation = state.conversation_access.try_write()
+                        .map_err(|_| anyhow::anyhow!("请等待问答完成后再重命名"))?;
+                    let _online = state.online_import.exclusive()?;
+                    let _import = state.chat_import_access.lock().unwrap();
+                    state.store.rename_entry(Path::new(&path), &name, &state.data_dir, file)
+                }).await.map_err(error)?.map_err(error)?;
+                self.scan.send(if target == root {
+                    IndexRequest::SyncWatches
+                } else {
+                    IndexRequest::Paths { root, paths: vec![PathBuf::from(&target)] }
+                }).map_err(error)?;
+                Out::Text(target)
+            }
             Op::RemoveRoot { path } => {
                 remove_root(path, self)?;
+                Out::Unit
+            }
+            Op::TrashFolder { ref path } | Op::TrashFile { ref path } | Op::ClearFolder { ref path } => {
+                let state = self.clone();
+                let file = matches!(operation, Op::TrashFile { .. });
+                let clear = matches!(operation, Op::ClearFolder { .. });
+                let path = PathBuf::from(path);
+                tokio::task::spawn_blocking(move || trash_original(&path, &state, file, clear))
+                    .await.map_err(error)?.map_err(error)?;
                 Out::Unit
             }
             Op::RemovedDirectories => Out::Strings(list_removed_directories(self)?),
@@ -2021,11 +2193,31 @@ impl Service {
                 reindex_file(path, self)?;
                 Out::Unit
             }
-            Op::ImportFiles { root, paths } => {
-                if app.owner.starts_with("web:") {
-                    return Err("请在主机上添加文件".into());
+            Op::ImportFiles { ref root, ref paths } | Op::CopyEntries { ref root, ref paths } => {
+                let duplicate = matches!(operation, Op::CopyEntries { .. });
+                let (root, paths) = (root.clone(), paths.clone());
+                let state = self.clone();
+                Out::Strings(tokio::task::spawn_blocking(move || import_files(root, paths, duplicate, &state)).await.map_err(error)??)
+            }
+            Op::MoveEntries { folder, paths } => {
+                let state = self.clone();
+                let (root, targets, pending) = tokio::task::spawn_blocking(move || {
+                    let _writing = state.writing_access.try_write()
+                        .map_err(|_| anyhow::anyhow!("请等待写作任务完成后再移动"))?;
+                    let _conversation = state.conversation_access.try_write()
+                        .map_err(|_| anyhow::anyhow!("请等待问答完成后再移动"))?;
+                    let _online = state.online_import.exclusive()?;
+                    let _import = state.chat_import_access.lock().unwrap();
+                    let sources: Vec<_> = paths.into_iter().map(PathBuf::from).collect();
+                    let (root, targets) = state.store.move_entries(&sources, Path::new(&folder), &state.data_dir)?;
+                    let pending = transfer_index(&state, &root, &sources, &targets, true);
+                    Ok::<_, anyhow::Error>((root, targets, pending))
+                }).await.map_err(error)?.map_err(error)?;
+                let result = targets.iter().map(|path| store::path_text(path)).collect::<anyhow::Result<Vec<_>>>().map_err(error)?;
+                if !pending.is_empty() {
+                    self.scan.send(IndexRequest::Paths { root, paths: pending }).map_err(error)?;
                 }
-                Out::Strings(import_files(root, paths, self)?)
+                Out::Strings(result)
             }
             Op::RetryFailedIndexes => Out::Roots(retry_failed_indexes(self)?),
             Op::GetIndexStatus => Out::IndexStatus(self.store.index_status().map_err(error)?),
@@ -2255,9 +2447,9 @@ impl Service {
                 source,
                 target,
             } => Out::Evidence(explore_evidence(scope, snapshot, source, target, self).await?),
-            Op::AuthorizePath { path } => Out::Text(
+            Op::AuthorizePath { path, reveal } => Out::Text(
                 self.store
-                    .authorize(Path::new(&path))
+                    .authorize_path(Path::new(&path), reveal)
                     .map_err(error)?
                     .display()
                     .to_string(),
@@ -2269,6 +2461,10 @@ impl Service {
             }
             Op::SaveNote { conversation_id, message_index, target, file_name, expected_hash, remember } => {
                 Out::Note(save_note(conversation_id, message_index, target, file_name, expected_hash, remember, self, app).await?)
+            }
+            Op::ExcerptTarget { path, create } => {
+                let state = self.clone();
+                tokio::task::spawn_blocking(move || excerpt_target(&state, &path, create)).await.map_err(error)?.map_err(error)?
             }
             Op::ListNotes { scope } => Out::Notes(self.store.notes(scope.as_deref()).map_err(error)?),
             Op::GetNote { path } => {

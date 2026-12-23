@@ -1,6 +1,7 @@
 mod cli_commands;
 mod data_directory;
 mod share;
+mod media_preview;
 mod note_import;
 mod folder_picker;
 mod updates;
@@ -408,7 +409,7 @@ async fn stop_background<R: tauri::Runtime>(state: &AppState<R>) -> CommandResul
 }
 
 remote!(list_roots() => ListRoots);
-remote!(list_entries(path:String) => ListEntries);
+remote!(list_entries(path:String,folder_times:Option<bool>,include_removed:Option<bool>) => ListEntries);
 remote!(search_quick(id:String,query:String,scope:Vec<String>,page:usize) => SearchQuick);
 remote!(search_entries(id:String,query:String,scope:Vec<String>,page:usize) => SearchEntries);
 remote!(list_files() => ListFiles);
@@ -422,11 +423,20 @@ remote!(add_root(path:String) => AddRoot);
 remote!(add_root_with_options(path:String,options:sag_protocol::types::FolderIndexOptions) => AddRootWithOptions);
 remote!(get_folder_index_options(path:String) => GetFolderIndexOptions);
 remote!(save_folder_index_options(path:String,options:sag_protocol::types::FolderIndexOptions,rebuild:bool) => SaveFolderIndexOptions);
+remote!(rename_file(path:String,name:String) => RenameFile);
+remote!(trash_folder(path:String) => TrashFolder);
+remote!(trash_file(path:String) => TrashFile);
+remote!(clear_folder(path:String) => ClearFolder);
+remote!(preview_pdf_page(path:String,index:usize) => PreviewPdfPage);
+remote!(preview_document(path:String) => PreviewDocument);
+remote!(rename_folder(path:String,name:String) => RenameFolder);
 remote!(remove_root(path:String) => RemoveRoot);
 remote!(list_removed_directories() => RemovedDirectories);
 remote!(refresh_root(path:String) => RefreshRoot);
 remote!(reindex_all() => ReindexAll);
 remote!(reindex_file(path:String) => ReindexFile);
+remote!(move_entries(folder:String,paths:Vec<String>) => MoveEntries);
+remote!(copy_entries(root:String,paths:Vec<String>) => CopyEntries);
 remote!(import_files(root:String,paths:Vec<String>) => ImportFiles);
 remote!(retry_failed_indexes() => RetryFailedIndexes);
 remote!(get_index_status() => GetIndexStatus);
@@ -490,8 +500,9 @@ async fn choose_chat_import_folder(state: State<'_, Arc<AppState>>) -> CommandRe
 }
 remote!(list_chat_sessions(source:sag_protocol::ChatSource,source_root:Option<String>,query:sag_protocol::ChatListQuery) => ListChatSessions);
 remote!(preview_chat_import(source:sag_protocol::ChatSource,source_root:String,paths:Vec<String>,include_tools:bool) => PreviewChatImport);
-remote!(import_chat_sessions(source:sag_protocol::ChatSource,source_root:String,sessions:Vec<sag_protocol::ChatSession>,include_tools:bool) => ImportChatSessions);
+remote!(import_chat_sessions(source:sag_protocol::ChatSource,source_root:String,sessions:Vec<sag_protocol::ChatSession>,include_tools:bool,destination:Option<String>) => ImportChatSessions);
 remote!(save_note(conversation_id:String,message_index:usize,target:Option<String>,file_name:Option<String>,expected_hash:Option<String>,remember:bool) => SaveNote);
+remote!(excerpt_target(path:String,create:bool) => ExcerptTarget);
 remote!(list_notes(scope:Option<String>) => ListNotes);
 remote!(get_note(path:String) => GetNote);
 remote!(verify_notes(paths:Vec<String>) => VerifyNotes);
@@ -712,13 +723,13 @@ async fn save_settings(
 }
 #[tauri::command]
 async fn reveal_path(path: String, state: State<'_, Arc<AppState>>) -> CommandResult<()> {
-    let value = rpc(&state, Operation::AuthorizePath { path }).await?;
-    reveal(Path::new(value.as_str().unwrap())).map_err(error)
+    let value = rpc(&state, Operation::AuthorizePath { path, reveal: true }).await?;
+    show_in_file_manager(Path::new(value.as_str().unwrap()), true).map_err(error)
 }
 
 #[tauri::command]
 async fn open_source_file(path: String, state: State<'_, Arc<AppState>>) -> CommandResult<()> {
-    let value = rpc(&state, Operation::AuthorizePath { path }).await?;
+    let value = rpc(&state, Operation::AuthorizePath { path, reveal: false }).await?;
     let path = Path::new(value.as_str().unwrap());
     if !path.is_file() { return Err("原文件不可用".into()); }
     tauri::async_runtime::spawn_blocking(move || open_local_file(Path::new(value.as_str().unwrap())))
@@ -730,7 +741,7 @@ async fn reveal_docling_log(state: State<'_, Arc<AppState>>) -> CommandResult<()
     if !log.is_file() {
         return Err("尚未生成安装日志".into());
     }
-    reveal(&log).map_err(error)
+    show_in_file_manager(&log, true).map_err(error)
 }
 #[tauri::command]
 async fn open_index_history_file(id: i64, path: String, state: State<'_, Arc<AppState>>) -> CommandResult<()> {
@@ -755,7 +766,7 @@ fn open_local_file(path: &Path) -> CommandResult<()> {
 }
 #[tauri::command]
 fn open_data_directory(state: State<Arc<AppState>>) -> CommandResult<()> {
-    reveal(&state.data_dir).map_err(error)
+    show_in_file_manager(&state.data_dir, false).map_err(error)
 }
 #[tauri::command]
 fn open_about_link(target: &str) -> CommandResult<()> {
@@ -810,11 +821,12 @@ mod navigation_tests {
         assert!(open_external_link("file:///tmp/index.html").is_err());
     }
 }
-fn reveal(path: &Path) -> anyhow::Result<()> {
+fn show_in_file_manager(path: &Path, select: bool) -> anyhow::Result<()> {
+    let select = select && path.parent().is_some();
     #[cfg(target_os = "macos")]
     {
         let mut c = std::process::Command::new("open");
-        if path.is_file() {
+        if select {
             c.arg("-R");
         }
         if !c.arg(path).status()?.success() {
@@ -824,7 +836,7 @@ fn reveal(path: &Path) -> anyhow::Result<()> {
     #[cfg(target_os = "windows")]
     {
         let mut c = std::process::Command::new("explorer.exe");
-        if path.is_file() {
+        if select {
             c.arg(format!("/select,{}", path.display()));
         } else {
             c.arg(path);
@@ -859,6 +871,13 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().with_handler(quick_search::handle).build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::UpdateSession::default())
+        .manage(media_preview::Previews::default())
+        .register_asynchronous_uri_scheme_protocol("sag-media", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(media_preview::serve(&app.state::<media_preview::Previews>(), request));
+            });
+        })
         .manage(note_import::Imports::default())
         .manage(share::Shares::default())
         .setup(|app| {
@@ -1028,12 +1047,19 @@ pub fn run() {
             add_root_with_options,
             get_folder_index_options,
             save_folder_index_options,
+            trash_folder, trash_file, clear_folder,
+            preview_pdf_page, preview_document,
+            media_preview::open_media_preview, media_preview::close_media_preview,
+            rename_folder,
+            rename_file,
             remove_root,
             list_removed_directories,
             refresh_root,
             reindex_all,
             reindex_file,
+            move_entries,
             import_files,
+            copy_entries,
             retry_failed_indexes,
             get_index_status,
             get_index_history,
@@ -1057,6 +1083,7 @@ pub fn run() {
             import_chat_sessions,
             online_import,
             save_note,
+            excerpt_target,
             list_notes,
             get_note,
             verify_notes,
@@ -1096,6 +1123,7 @@ pub fn run() {
             open_data_directory,
             data_directory::get_data_directory,
             data_directory::migrate_data_directory,
+            data_directory::library_backup,
             open_about_link,
             open_external_link,
             updates::check_app_update,

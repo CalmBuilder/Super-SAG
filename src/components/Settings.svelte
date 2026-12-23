@@ -1,8 +1,11 @@
 <script lang="ts">
  import {enterprise} from '../lib/enterprise-connection';
+ import type {FigureDisplayMode} from '../lib/markdown';
+ import ConfigTransfer from './ConfigTransfer.svelte';
+
  import {version as appVersion} from '../../src-tauri/tauri.conf.json';
  import {t,setLanguage,languageOptions,resolveLanguage} from '../lib/i18n';
- import {onDestroy} from 'svelte';
+ import {onDestroy,tick} from 'svelte';
  import Input from "./ui/Input.svelte";
  import Textarea from "./ui/Textarea.svelte";
  import Select from "./ui/Select.svelte";
@@ -42,7 +45,53 @@
  export let onShowGuide:(()=>void)|undefined=undefined;
  export let onIndexHistory:(()=>void)|undefined=undefined;
  export let onBeforeUpdate:(()=>Promise<boolean>)|undefined=undefined;
- export let onSaved:(()=>void)|undefined=undefined;
+ export let figureDisplay:FigureDisplayMode='inline';
+ export let discoverAvailable=false;
+ import {workspaceTabs,readTabs,orderedTabs,type TabPreferences} from '../lib/workspace-tabs';
+ const availableTabs=workspaceTabs.filter(tab=>tab.id!=='discover'||discoverAvailable);
+ export let value:Settings;
+ export let tabPreferences:TabPreferences=readTabs(value,availableTabs);
+ let {hidden,start}=tabPreferences;
+ let tabs=orderedTabs(availableTabs,tabPreferences.order);
+ let drag:{from:number;to:number;x:number;y:number;dx:number;dy:number;boxes:DOMRect[]}|null=null;
+ function moveTab(from:number,to:number){
+  if(from===to||to<0||to>=tabs.length)return;
+  const next=[...tabs];
+  next.splice(to,0,...next.splice(from,1));
+  tabs=next;
+ }
+ function startTabDrag(event:PointerEvent,index:number){
+  if(event.button!==0||!event.isPrimary)return;
+  const handle=event.currentTarget as HTMLButtonElement;
+  handle.setPointerCapture(event.pointerId);
+  const boxes=[...handle.closest('.tab-options')!.children].map(item=>item.getBoundingClientRect());
+  drag={from:index,to:index,x:event.clientX,y:event.clientY,dx:0,dy:0,boxes};
+ }
+ function dragTab(event:PointerEvent){
+  if(!drag||!event.isPrimary)return;
+  drag.dx=event.clientX-drag.x;
+  drag.dy=event.clientY-drag.y;
+  let nearest=Infinity;
+  for(const [i,box] of drag.boxes.entries()){
+   const distance=Math.hypot(event.clientX-box.left-box.width/2,event.clientY-box.top-box.height/2);
+   if(distance<nearest){nearest=distance;drag.to=i}
+  }
+ }
+ async function tabKey(event:KeyboardEvent,index:number){
+  if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;
+  event.preventDefault();
+  const handle=event.currentTarget as HTMLButtonElement;
+  moveTab(index,index+(event.key==='ArrowLeft'?-1:1));
+  await tick();
+  handle.focus();
+ }
+ $:shownTabs=tabs.filter(tab=>!hidden.includes(tab.id));
+ function toggleTab(id:string,visible:boolean){
+  hidden=visible?hidden.filter(item=>item!==id):[...hidden,id];
+  if(start===id&&!visible)start=tabs.find(tab=>!hidden.includes(tab.id))!.id;
+ }
+ export let onSaved:((mode:FigureDisplayMode,tabs:TabPreferences)=>void)|undefined=undefined;
+ let draftFigureDisplay=figureDisplay;
  export let onConversationsCleared:(()=>void)|undefined=undefined;
  export let onFoldersRemoved:(()=>void)|undefined=undefined;
  export let onDataCleared:(()=>Promise<void>)|undefined=undefined;
@@ -52,8 +101,8 @@
  let confirmRemoveRoots=false,removingRoots=false,removeRootsError='';
  async function removeRoots(){removingRoots=true;removeRootsError='';try{await api('remove_all_roots');onFoldersRemoved?.();confirmRemoveRoots=false;status=$t(enterprise?'已移除文件夹，原文件保留':'所有文件夹及索引已移除，本地文件已保留。')}catch(e){removeRootsError=$t(String(e))}finally{removingRoots=false}}
  async function clearConversations(){clearing=true;clearError='';try{await api('clear_conversations');onConversationsCleared?.();confirmClear=false;status=$t(enterprise?'当前账号在此知识库的对话和日志已清空':'所有对话和日志已永久清空')}catch(e){clearError=$t(String(e))}finally{clearing=false}}
- export let value:Settings;export let initial='general';export let onClose:()=>void;export let onSave:(settings:Settings,answer:string,jev:string,credentials?:Record<string,McpCredentials>,mineruKey?:string,sections?:string[])=>Promise<void>;
- let settings={...structuredClone(value),model_proxy:normalizeModelProxy(value.model_proxy),photo_vision:value.photo_vision??false,show_index_details:value.show_index_details??false,show_answer_sources:value.show_answer_sources??true,runtime:{office_text_only:false,...structuredClone(value.runtime??{})},notes:{folder:(value.notes?.folder??'') as string|null,ask_location:value.notes?.ask_location??false},updates:structuredClone(value.updates??defaultUpdateSettings),convert_other_formats:value.convert_other_formats??false,search_summary_enabled:value.search_summary_enabled??true,search_summary_model:value.search_summary_model??'',search_summary_sources:value.search_summary_sources??10,language:resolveLanguage(value.language),max_tool_calls:value.max_tool_calls??20,index_workers:value.index_workers??8,conversion_workers:value.conversion_workers??defaultConversionWorkers,file_types:{markdown:true,text:true,code:false,config:false,...value.file_types},model_profiles:structuredClone(value.model_profiles??{}),mcp_servers:structuredClone(value.mcp_servers??[])},profileModel=value.answer.model,mcpDrafts:Record<string,string>={},page=initial==='jev'?'models':initial,answerKey='',jevKey='',mineruKey='',models=settings.answer.models.join('\n'),error='',status='',busy=false,showAnswer=false,showJev=false,mcpTesting='',mcpErrors:Record<string,string>={};
+ export let initial='general';export let onClose:()=>void;export let onSave:(settings:Settings,answer:string,jev:string,credentials?:Record<string,McpCredentials>,mineruKey?:string,sections?:string[])=>Promise<void>;
+ let settings={...structuredClone(value),model_proxy:normalizeModelProxy(value.model_proxy),photo_vision:value.photo_vision??false,show_index_details:value.show_index_details??false,show_answer_sources:value.show_answer_sources??true,runtime:{office_text_only:false,...structuredClone(value.runtime??{})},notes:{excerpt_folder:value.notes?.excerpt_folder??'',folder:(value.notes?.folder??'') as string|null,ask_location:value.notes?.ask_location??false},updates:structuredClone(value.updates??defaultUpdateSettings),convert_other_formats:value.convert_other_formats??false,search_summary_enabled:value.search_summary_enabled??true,search_summary_model:value.search_summary_model??'',search_summary_sources:value.search_summary_sources??10,language:resolveLanguage(value.language),max_tool_calls:value.max_tool_calls??20,index_workers:value.index_workers??8,conversion_workers:value.conversion_workers??defaultConversionWorkers,file_types:{markdown:true,text:true,code:false,config:false,...value.file_types},model_profiles:structuredClone(value.model_profiles??{}),mcp_servers:structuredClone(value.mcp_servers??[])},profileModel=value.answer.model,mcpDrafts:Record<string,string>={},page=initial==='jev'?'models':initial,answerKey='',jevKey='',mineruKey='',models=settings.answer.models.join('\n'),error='',status='',busy=false,showAnswer=false,showJev=false,mcpTesting='',mcpErrors:Record<string,string>={};
  let cliAccess:CliAccess|undefined=undefined,cliBusy=false,apiBusy=false;
  let indexHiddenExcelRows=value.index_hidden_excel_rows??false;
  $:excelIndexChanged=indexHiddenExcelRows!==(value.index_hidden_excel_rows??false);
@@ -78,7 +127,7 @@
   if(changed(['model_proxy']))sections.push('network');
   return sections;
  }
- let dataDirectoryBusy=false;
+ let dataDirectoryBusy=false,backupBusy=false;
  let serviceInfo:{data_directory:string;version:string|null}|null=null;
  $:if(web&&(page==='privacy'||page==='about')&&!serviceInfo)void api<{data_directory:string;version:string|null}>('get_service_info').then(info=>serviceInfo=info).catch(e=>error=String(e));
  let documentFormats:OtherFormats;
@@ -142,7 +191,7 @@
  let cliConnection='',cliConnectionOpen=false,cliConnectionSuccessUntil=0;
  async function openAboutLink(event:MouseEvent,target:'project'|'302-api-keys'){event.preventDefault();error='';try{await api('open_about_link',{target})}catch(e){error=String(e)}}
  let languageSaved=false;
- let providerChoice={answer:providerFor('answer',value.answer.url),jev:providerFor('jev',value.jev.url)};
+ let providerChoice={answer:providerFor('answer',value.answer.url),jev:value.jev.use_full_url?'custom':providerFor('jev',value.jev.url)};
  let autoFilledKey:ModelKind|null=null;
  $: savedKeys={answer:settings.answer.has_key&&sameProviderOrigin(value.answer.url,settings.answer.url),jev:settings.jev.auth_mode!=='none'&&value.jev.auth_mode!=='none'&&settings.jev.has_key&&sameProviderOrigin(value.jev.url,settings.jev.url)};
  function checkProviderKey(kind:ModelKind){if(kind==='jev'&&settings.jev.auth_mode==='none')return;if(settings[kind].has_key&&!savedKeys[kind]&&!(kind==='answer'?answerKey:jevKey).trim())throw new Error($t('切换供应商后，请填写对应的 API 密钥。'))}
@@ -157,7 +206,18 @@
   }
  }
  function changeAddress(kind:ModelKind,address:string){if(!sameProviderOrigin(settings[kind].url,address)){if(kind==='answer')answerKey='';else jevKey='';autoFilledKey=null;}settings[kind].url=address;if(providerChoice[kind]!=='custom')providerChoice[kind]=providerFor(kind,address);status='';error='';}
- function changeProvider(kind:ModelKind,id:string){const current=providerChoice[kind];providerChoice[kind]=id;if(id===current)return;if(kind==='jev'){settings.jev.model=id==='openai'?'gpt-6-luna':id==='302'||id==='official'?'jev-latest':'';if(id==='openai'&&settings.jev.auth_mode==='none')changeJevAuth('bearer');}if(id==='custom')return;changeAddress(kind,providerFor(kind,value[kind].url)===id?value[kind].url:providers[kind].find(provider=>provider.value===id)!.url);}
+ function changeProvider(kind:ModelKind,id:string){
+  if(id===providerChoice[kind])return;
+  providerChoice[kind]=id;
+  if(kind==='jev'){
+   settings.jev.use_full_url=false;
+   settings.jev.model=id==='openai'?'gpt-6-luna':id==='302'||id==='official'?'jev-latest':'';
+   if(id==='openai'&&settings.jev.auth_mode==='none')changeJevAuth('bearer');
+  }
+  if(id==='custom')return;
+  const saved=!(kind==='jev'&&value.jev.use_full_url)&&providerFor(kind,value[kind].url)===id;
+  changeAddress(kind,saved?value[kind].url:providers[kind].find(provider=>provider.value===id)!.url);
+ }
  $:applyTheme(settings.theme);
  onDestroy(()=>{if(!languageSaved)setLanguage(value.language);applyTheme(value.theme)});
  type SettingsPage=[id:string,label:string,glyph:string];
@@ -226,48 +286,56 @@
    try{
     settings.notes={...settings.notes,folder:settings.notes.folder?.trim()||null};
     await onSave({...settings,index_hidden_excel_rows:undefined},'','',{},'',[]);
-    languageSaved=true;onSaved?.();onClose();
+    languageSaved=true;onSaved?.(draftFigureDisplay,{start,hidden,order:tabs.map(tab=>tab.id)});onClose();
    }catch(e){error=$t(String(e))}finally{busy=false}
    return;
   }
   settings.document_parser_pdf_prompt=visionPrompts.pdf===visionPromptFields[0].defaultPrompt?'':visionPrompts.pdf;
   settings.document_parser_image_prompt=visionPrompts.image===visionPromptFields[1].defaultPrompt?'':visionPrompts.image;
   if(settings.photo_vision&&!settings.document_parser_model){error=$t('请选择照片解析模型');return;}
-  busy=true;error='';status=storageChanged?$t('正在迁移转换结果…'):'';try{if(storage.mode==='custom'&&!storage.directory&&(!enterprise||storageChanged))throw new Error($t('请先选择转换结果目录'));settings.conversion_storage=storage;if(page==='files'||mineruKey.trim())settings.document_parser=documentParser;checkProviderKey('answer');checkProviderKey('jev');if(settings.model_proxy.mode==='custom'&&!settings.model_proxy.url.trim())throw new Error($t('请填写代理地址，例如 http://127.0.0.1:7890'));if(settings.model_proxy.mode==='custom'&&settings.model_proxy.password&&!settings.model_proxy.username.trim())throw new Error($t('请填写代理用户名'));settings.model_proxy={...settings.model_proxy,url:settings.model_proxy.url.trim(),username:settings.model_proxy.username.trim(),bypass:settings.model_proxy.bypass.trim()};settings.notes={...settings.notes,folder:settings.notes.folder?.trim()||null};settings.answer.models=answerModels;if(!answerModels.includes(settings.search_summary_model))settings.search_summary_model='';if(!settings.answer.models.includes(settings.answer.model))settings.answer.model=settings.answer.models[0]||'';const credentials:Record<string,McpCredentials>={};for(const server of settings.mcp_servers){const parsed=parseMcpCredentials(server,mcpDrafts[server.id]);if(parsed)credentials[server.id]=parsed;}await onSave({...settings,index_hidden_excel_rows:excelIndexChanged?indexHiddenExcelRows:undefined},answerKey,settings.jev.auth_mode==='none'?'':jevKey,credentials,mineruKey,enterprise?changedSections():undefined);languageSaved=true;answerKey='';jevKey='';if(cliAccess&&(!enterprise||value.tenant_configurable)){try{await api('save_cli_settings',{access:cliAccess})}catch(e){throw new Error($t('其他设置已保存，但 CLI 权限未保存：{value0}',{value0:String(e)}))}}onSaved?.();onClose()}catch(e){error=$t(String(e))}finally{busy=false;status=''}
+  busy=true;error='';status=storageChanged?$t('正在迁移转换结果…'):'';try{if(storage.mode==='custom'&&!storage.directory&&(!enterprise||storageChanged))throw new Error($t('请先选择转换结果目录'));if(!enterprise){settings.tab_order=tabs.map(tab=>tab.id);settings.hidden_tabs=hidden;settings.start_page=start;}settings.conversion_storage=storage;if(page==='files'||mineruKey.trim())settings.document_parser=documentParser;checkProviderKey('answer');checkProviderKey('jev');if(settings.model_proxy.mode==='custom'&&!settings.model_proxy.url.trim())throw new Error($t('请填写代理地址，例如 http://127.0.0.1:7890'));if(settings.model_proxy.mode==='custom'&&settings.model_proxy.password&&!settings.model_proxy.username.trim())throw new Error($t('请填写代理用户名'));settings.model_proxy={...settings.model_proxy,url:settings.model_proxy.url.trim(),username:settings.model_proxy.username.trim(),bypass:settings.model_proxy.bypass.trim()};settings.notes={...settings.notes,folder:settings.notes.folder?.trim()||null};settings.answer.models=answerModels;if(!answerModels.includes(settings.search_summary_model))settings.search_summary_model='';if(!settings.answer.models.includes(settings.answer.model))settings.answer.model=settings.answer.models[0]||'';const credentials:Record<string,McpCredentials>={};for(const server of settings.mcp_servers){const parsed=parseMcpCredentials(server,mcpDrafts[server.id]);if(parsed)credentials[server.id]=parsed;}await onSave({...settings,index_hidden_excel_rows:excelIndexChanged?indexHiddenExcelRows:undefined},answerKey,settings.jev.auth_mode==='none'?'':jevKey,credentials,mineruKey,enterprise?changedSections():undefined);languageSaved=true;answerKey='';jevKey='';if(cliAccess&&(!enterprise||value.tenant_configurable)){try{await api('save_cli_settings',{access:cliAccess})}catch(e){throw new Error($t('其他设置已保存，但 CLI 权限未保存：{value0}',{value0:String(e)}))}}onSaved?.(draftFigureDisplay,{start,hidden,order:tabs.map(tab=>tab.id)});onClose()}catch(e){error=$t(String(e))}finally{busy=false;status=''}
  }
  async function clearKey(kind:'answer'|'jev'){try{await api('clear_model_key',{kind});settings[kind].has_key=false;status=$t("已移除保存的密钥")}catch(e){error=$t(String(e))}}
  async function test(kind:'answer'|'jev'){busy=true;error='';status=$t("正在测试连接…");try{checkProviderKey(kind);const config:ModelConfig=structuredClone(settings[kind]);if(kind==='answer')config.model=models.split('\n')[0].trim();status=await api<string>('test_model',{kind,config,key:kind==='answer'?answerKey:settings.jev.auth_mode==='none'?'':jevKey,modelProxy:structuredClone(settings.model_proxy)})}catch(e){error=$t(String(e));status=''}finally{busy=false}}
 </script>
 
-{#snippet modelEndpoint(kind:ModelKind)}
+{#snippet modelEndpoint(kind:ModelKind,fieldId:string)}
  <label class="field-label provider-field">{$t('供应商')}<Select label={kind==='answer'?$t('LLM 供应商'):$t('Jev 供应商')} value={providerChoice[kind]} placeholder={kind==='jev'?$t('已保存的接口'):''} items={providers[kind].map(provider=>({value:provider.value,label:$t(provider.label)}))} onValueChange={id=>changeProvider(kind,id)}/></label>
- <label class="field-label">{$t('接口地址')}<Input type="url" required value={settings[kind].url} oninput={event=>changeAddress(kind,event.currentTarget.value)} spellcheck="false"/></label>
+ <div class="field-label">
+  <div class="key-field-label">
+   <label for={fieldId}>{$t('接口地址')}</label>
+   {#if kind==='jev'&&providerChoice.jev==='custom'}
+    <label class="jev-full-url"><input type="checkbox" bind:checked={settings.jev.use_full_url} on:change={()=>{status='';error=''}}/>{$t('直接使用填写的地址')}</label>
+   {/if}
+  </div>
+  <Input id={fieldId} type="url" required value={settings[kind].url} oninput={event=>changeAddress(kind,event.currentTarget.value)} spellcheck="false"/>
+ </div>
 {/snippet}
 
 {#snippet answerCredential()}
  <label class="field-label"><span class="key-field-label">{$t('API 密钥')}{#if providerChoice.answer==='302'}<a class="settings-key-link" href="https://302.ai/api-keys/list" target="_blank" rel="noreferrer" on:click={event=>openAboutLink(event,'302-api-keys')}>{$t('获取 API Key')}</a>{/if}</span><div class="key-field"><Input type={showAnswer?'text':'password'} value={answerKey} oninput={event=>changeKey('answer',event.currentTarget.value)} placeholder={savedKeys.answer?$t('已保存在本机；留空保持原密钥'):$t('填写 API 密钥')} autocomplete="off" spellcheck="false"/><Button.Root type="button" onclick={()=>showAnswer=!showAnswer}>{showAnswer?$t('隐藏'):$t('显示')}</Button.Root></div></label>
 {/snippet}
 
-<Modal label={$t("设置")} class="settings-dialog settings-window" overlayClass="settings-backdrop" onClose={()=>{if(!apiBusy&&!busy&&!dataDirectoryBusy)onClose();}}>
+<Modal label={$t("设置")} class="settings-dialog settings-window" overlayClass="settings-backdrop" onClose={()=>{if(!apiBusy&&!busy&&!dataDirectoryBusy&&!backupBusy)onClose();}}>
   <div class="dialog-head">
    <h2>{$t("设置")}</h2>
-   <Button.Root class="icon-button settings-close" aria-label={$t("关闭设置")} disabled={apiBusy||busy||dataDirectoryBusy} onclick={onClose}>{@html icon('close')}</Button.Root>
-   <Button.Root class="icon-button settings-back" aria-label={$t("返回上一层")} disabled={apiBusy||busy||dataDirectoryBusy} onclick={onClose}>{@html icon('back')}</Button.Root>
+   <Button.Root class="icon-button settings-close" aria-label={$t("关闭设置")} disabled={apiBusy||busy||dataDirectoryBusy||backupBusy} onclick={onClose}>{@html icon('close')}</Button.Root>
+   <Button.Root class="icon-button settings-back" aria-label={$t("返回上一层")} disabled={apiBusy||busy||dataDirectoryBusy||backupBusy} onclick={onClose}>{@html icon('back')}</Button.Root>
   </div>
-  <form on:submit|preventDefault={()=>{if(page!=='api'&&!dataDirectoryBusy)void save();}} class="settings-form">
+  <form on:submit|preventDefault={()=>{if(page!=='api'&&!dataDirectoryBusy&&!backupBusy)void save();}} class="settings-form">
    <nav class="settings-nav" aria-label={$t("设置分类")}>
     {#each pageGroups as group}
      <div class="settings-nav-group" role="group" aria-label={group.label}>
       <p class="settings-nav-heading" aria-hidden="true">{group.label}</p>
       {#each group.pages as [id,label,glyph] (id)}
-       <Button.Root type="button" disabled={cliBusy||apiBusy||dataDirectoryBusy} aria-current={page===id?'page':undefined} class={page===id?'active':''} onclick={()=>{page=id;status='';error=''}}>{@html icon(glyph)}<span>{label}</span></Button.Root>
+       <Button.Root type="button" disabled={cliBusy||apiBusy||dataDirectoryBusy||backupBusy} aria-current={page===id?'page':undefined} class={page===id?'active':''} onclick={()=>{page=id;status='';error=''}}>{@html icon(glyph)}<span>{label}</span></Button.Root>
       {/each}
      </div>
     {/each}
    </nav>
    {#if narrowLayout}
     <div class="settings-category-picker">
-     <Select label={$t("设置分类")} value={page} items={pages.map(([value,label])=>({value,label}))} disabled={cliBusy||apiBusy||dataDirectoryBusy} onValueChange={next=>{page=next;status='';error=''}}/>
+     <Select label={$t("设置分类")} value={page} items={pages.map(([value,label])=>({value,label}))} disabled={cliBusy||apiBusy||dataDirectoryBusy||backupBusy} onValueChange={next=>{page=next;status='';error=''}}/>
     </div>
    {/if}
    <div class="settings-content">
@@ -276,6 +344,37 @@
      <p class="settings-help">{$t('此页面由拥有全部相关目录管理权限的租户管理员配置。')}</p>
      {#if page==='files'}<RemovedDirectories/>{/if}
     {:else if page==='general'}
+     <section class="settings-group home-tabs">
+      <div class="setting-row tab-row">
+       <strong id="home-tabs-label">{$t('首页标签栏')}</strong>
+       <div class="tab-options" role="group" aria-labelledby="home-tabs-label">
+        {#each tabs as tab,i (tab.id)}
+         {@const visible=!hidden.includes(tab.id)}
+         {@const last=visible&&shownTabs.length===1}
+         {@const hint=$t('拖动或按左右方向键调整「{value0}」的位置',{value0:$t(tab.label)})}
+         <div class="tab-option" class:dragging={drag?.from===i}
+          class:insert-before={drag?.to===i&&i<drag.from} class:insert-after={drag?.to===i&&i>drag.from}
+          style:transform={drag?.from===i?`translate(${drag.dx}px,${drag.dy}px)`:undefined}>
+          <button type="button" class="tab-grip" aria-label={hint} title={hint}
+           on:pointerdown={event=>startTabDrag(event,i)} on:pointermove={dragTab}
+           on:pointerup={()=>{if(drag)moveTab(drag.from,drag.to);drag=null}}
+           on:lostpointercapture={()=>drag=null} on:keydown={event=>tabKey(event,i)}></button>
+          <label for={`home-tab-${tab.id}`} title={last?$t('至少保留一个标签'):undefined}>
+           <Checkbox.Root id={`home-tab-${tab.id}`} class="ui-checkbox" aria-label={$t(tab.label)} checked={visible} disabled={last} onCheckedChange={checked=>toggleTab(tab.id,checked)}>
+            {#snippet children({checked})}{#if checked}{@html icon('check')}{/if}{/snippet}
+           </Checkbox.Root>
+           {$t(tab.label)}
+          </label>
+         </div>
+        {/each}
+       </div>
+      </div>
+      <div class="setting-row"><strong>{$t('启动页面')}</strong>
+       <Select label={$t('启动页面')} class="start-page-select" value={start} disabled={shownTabs.length===1}
+        items={shownTabs.map(tab=>({value:tab.id,label:$t(tab.label)}))}
+        onValueChange={page=>{if(page)start=page}}/>
+      </div>
+     </section>
      <section class="settings-group">
       {#if !web}<div class="setting-row"><div><strong>{$t("启动页面")}</strong><p>{$t("打开应用时首先显示的页面")}</p></div><Select label={$t("启动页面")} class="start-page-select" bind:value={settings.start_page} items={[{value:"ask",label:$t("问答")},{value:"search",label:$t("搜索")}]}/></div>{/if}
       <div class="setting-row">
@@ -358,6 +457,9 @@
       {#if onIndexHistory}<div class="setting-row index-history-settings"><div><strong>{$t('索引历史')}</strong></div><Button.Root type="button" class="outline settings-index-history" onclick={onIndexHistory}>{$t('查看')}</Button.Root></div>{/if}
       <div class="setting-row"><div><strong>{$t('显示索引详情')}</strong></div><Switch bind:checked={settings.show_index_details} label={$t('显示索引详情')}/></div>
      </section>
+     <section class="settings-group note-settings">
+      <div class="setting-row"><label for="excerpt-folder"><strong>{$t("摘录保存位置")}</strong><p>{$t("留空保存到文稿/super-sag/clippings，或填写知识库内已有的文件夹路径。")}</p></label><Input id="excerpt-folder" placeholder="super-sag/clippings" bind:value={settings.notes.excerpt_folder}/></div>
+     </section>
      <RemovedDirectories/>
 
     {:else if page==='models'}
@@ -366,7 +468,7 @@
      {#each ['answer','jev'] as kind}
       <header class="settings-group-heading"><h3>{kind==='answer'?$t("问答模型（LLM）"):$t("Jev 模型")}</h3><span>{kind==='answer'?$t("生成回答"):$t("判断相关性")}</span></header>
       <section class="settings-group settings-fields model-settings-card" data-model={kind}>
-       {@render modelEndpoint(kind as ModelKind)}
+       {@render modelEndpoint(kind as ModelKind,kind+'-endpoint')}
        {#if kind==='answer'}
         <div class="field-label">
          <div class="key-field-label"><label for="answer-models">{$t("可选模型 · 每行一个")}</label><Button.Root type="button" class="settings-key-link" disabled={busy} onclick={fetchModels}>{$t('获取模型列表')}</Button.Root></div>
@@ -446,6 +548,7 @@
     {:else if page==='cli'}
      <CliSettings bind:access={cliAccess} bind:pending={cliBusy} bind:connection={cliConnection} bind:connectionOpen={cliConnectionOpen} bind:connectionSuccessUntil={cliConnectionSuccessUntil} saving={busy} readonly={enterprise&&!value.tenant_configurable}/>
     {:else if page==='privacy'}
+     {#if !web}<ConfigTransfer bind:busy={backupBusy} disabled={busy||dataDirectoryBusy} onBeforeImport={onBeforeUpdate}/>{/if}
      {#if web}<section class="settings-group"><div class="setting-row"><div><strong>{$t("应用数据位置")}</strong><p>{$t("SQLite 索引、配置与问答历史")}</p>{#if serviceInfo}<p class="conversion-directory">{serviceInfo.data_directory}</p>{/if}</div><Button.Root type="button" class="outline" disabled={!serviceInfo} onclick={()=>copyText(serviceInfo!.data_directory).catch(e=>error=$t(String(e)))}>{$t("复制")}</Button.Root></div></section>{:else}<DataDirectory bind:pending={dataDirectoryBusy} disabled={busy} onBeforeRestart={onBeforeUpdate}/>{/if}
      <section class="settings-group data-cleanup-settings">
       <div class="setting-row clear-conversations-settings"><div><strong>{$t(enterprise?'清空当前账号的对话':'清空所有对话')}</strong><p>{$t(enterprise?'永久删除当前知识库中此账号的对话、思考过程和工具调用日志。文件与索引保留。':'永久删除全部对话、思考过程和工具调用日志，包括此前删除的对话。文件与索引保留。')}</p></div><Button.Root type="button" class="clear-conversations-button" onclick={()=>{clearError='';confirmClear=true}}>{$t(enterprise?'清空当前账号的对话':'清空所有对话')}</Button.Root></div>
@@ -482,7 +585,7 @@
   <div class="dialog-head"><h2>{settings.document_parser_model}</h2></div>
   <form on:submit|preventDefault={closeVisionConfig}>
    <div class="dialog-body">
-    {@render modelEndpoint('answer')}
+    {@render modelEndpoint('answer','vision-endpoint')}
     {@render answerCredential()}
     {#each visionPromptFields as {kind,label,defaultPrompt}}
      <div class="field-label">

@@ -29,6 +29,18 @@ export const escaped=(text:string)=>text.replace(/[&<>"']/g,c=>({'&':'&amp;','<'
 export function sourceHtml(text:string,evidence:Candidate[]):string{return escaped(text).replace(/\[(\d+)\]/g,(raw,n)=>evidence[Number(n)-1]?`<button class="citation" data-citation="${Number(n)-1}">${n}</button>`:raw).replace(/\n/g,'<br>');}
 export function fileName(value:string):string{let n=value.trim();if(!n.toLowerCase().endsWith('.md'))n+='.md';if(!n||/[\\/:\0]/.test(n)||/[ .]$/.test(n)||/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(n))throw Error('请输入有效的 Markdown 文件名');return n;}
 
+export const isImage=(path:string)=>/\.(png|jpe?g|gif|webp|avif|svg|bmp|tiff?|hei[cf])$/i.test(path);
+export const isPdf=(path:string)=>/\.pdf$/i.test(path);
+export const isBuiltinDocument=(path:string)=>/\.(docx?|docm|pptx?|pptm|ppsx?|ppsm|pot|xlsx?|xlsm|xlsb|csv|rtf|od[pts]|epub|chm)$/i.test(path);
+export const mediaKind=(path:string):'audio'|'video'|null=>/\.(mp3|wav|m4a)$/i.test(path)?'audio':/\.(mov|mp4)$/i.test(path)?'video':null;
+const textPreviewExtensions=new Set((
+ 'md markdown txt rst log html htm json jsonc json5 hjson yaml yml toml ini cfg conf xml properties plist kdl ron cue dhall '+
+ 'rs py js jsx ts tsx mjs cjs go java c h cpp hpp cc cxx hxx hh inl cs rb php swift kt kts scala sh bash zsh fish ps1 bat cmd sql css scss vue svelte r '+
+ 'lua dart m mm zig nim ex exs erl hrl clj cljs hs ml mli fs fsx groovy gradle pl pm awk sed glsl hlsl wgsl cu cuh cl sol sv svh v vh vhd vhdl rdl xdc sdc tcl core tpl f flist '+
+ 's asm dts dtsi ld lds mk mak cmake proto thrift graphql gql tf tfvars hcl nix bzl star'
+).split(' '));
+export const isTextPreview=(name:string)=>textPreviewExtensions.has(/\.([^.]+)$/.exec(name)?.[1].toLowerCase()??'')||
+ /^(Dockerfile|Makefile|GNUmakefile|Kconfig|BUILD|WORKSPACE|Justfile|Rakefile|Gemfile|Vagrantfile|Procfile)$/i.test(name);
 export const isMarkdown=(path:string)=>/\.(md|markdown)$/i.test(path);
 export const isRtf=(path:string)=>/\.rtf$/i.test(path);
 export const isHtml=(path:string)=>/\.html?$/i.test(path);

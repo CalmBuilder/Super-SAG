@@ -436,6 +436,9 @@ enum WebOperation {
 }
 
 fn allowed(op: &Op) -> bool {
+    if matches!(op, Op::ListEntries { include_removed: Some(true), .. }) {
+        return false;
+    }
     use sag_protocol::online_import::Action;
     if matches!(op, Op::ScheduledTasks { .. }) {
         return false;
@@ -496,12 +499,14 @@ fn allowed(op: &Op) -> bool {
             | Op::EditConversation { .. }
             | Op::ReplaceMessages { .. }
             | Op::RunQuery { .. }
+            | Op::ResolveToolApproval { .. }
             | Op::SummarizeSearch { .. }
             | Op::CancelQuery { .. }
             | Op::FoldDocument { .. }
             | Op::PutDraft { .. }
             | Op::ListDrafts
             | Op::DeleteDraft { .. }
+            | Op::ExcerptTarget { .. }
             | Op::ListNotes { .. }
             | Op::GetNote { .. }
             | Op::VerifyNotes { .. }

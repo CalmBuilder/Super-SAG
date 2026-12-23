@@ -395,6 +395,7 @@ fn member_settings(service: &crate::service::Service) -> Result<Settings> {
     let actual = service.store.settings()?;
     let model = |name, value: ModelConfig| -> Result<ModelConfig> {
         Ok(ModelConfig {
+            use_full_url: false,
             url: String::new(),
             model: value.model,
             models: value.models,

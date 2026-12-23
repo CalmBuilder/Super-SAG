@@ -41,7 +41,6 @@ fn main() {
         "core/vendor/libchm",
         "core/build.rs",
         "core/build_help.rs",
-        "core/assistant-pages.txt",
         "docs-site/content/docs",
         "cli/src",
         "cli/skills",
