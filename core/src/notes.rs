@@ -73,6 +73,18 @@ pub fn cited_evidence(answer: &str, evidence_len: usize) -> Vec<usize> {
 /// Keeps only the evidence that the prose cites and renumbers it by first use.
 /// Returns the rewritten answer and the kept evidence in label order.
 pub fn renumber_citations<'a>(answer: &str, evidence: &'a [Candidate]) -> (String, Vec<&'a Candidate>) {
+    renumber_labels(answer, evidence, &LABELS, false)
+}
+
+/// Task IDs refer to passages across all batches. Discard unknown model IDs
+/// rather than linking them to an unrelated source after renumbering.
+pub(crate) fn renumber_report<'a, T>(answer: &str, passages: &'a [T]) -> (String, Vec<&'a T>) {
+    static REPORT_LABELS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\[S(\d+(?:[ ,，]+S?\d+)*)\]").unwrap());
+    renumber_labels(answer, passages, &REPORT_LABELS, true)
+}
+
+fn renumber_labels<'a, T>(answer: &str, evidence: &'a [T], pattern: &Regex, drop_unknown: bool) -> (String, Vec<&'a T>) {
     // Code spans never carry citations; mask them so labels inside stay untouched.
     let mut protected = vec![];
     for m in CODE.find_iter(answer) {
@@ -82,7 +94,7 @@ pub fn renumber_citations<'a>(answer: &str, evidence: &'a [Candidate]) -> (Strin
     let mut order: Vec<usize> = vec![];
     let mut out = String::with_capacity(answer.len());
     let mut last = 0;
-    for m in LABELS.captures_iter(answer) {
+    for m in pattern.captures_iter(answer) {
         let whole = m.get(0).unwrap();
         let tail = &answer[whole.end()..];
         if in_code(whole.start()) || tail.starts_with(['(', ':']) {
@@ -106,7 +118,7 @@ pub fn renumber_citations<'a>(answer: &str, evidence: &'a [Candidate]) -> (Strin
                 labels.push(position + 1);
             }
         }
-        if labels.is_empty() {
+        if labels.is_empty() && !drop_unknown {
             continue;
         }
         out.push_str(&answer[last..whole.start()]);
@@ -355,6 +367,20 @@ fn parse_pair(value: &str) -> Result<(usize, usize)> {
     Ok((a, b))
 }
 
+// A single YAML flow value keeps user-defined Markdown metadata byte-for-byte intact.
+#[derive(serde::Deserialize)]
+struct ManualSources {
+    standalone: bool,
+    excerpt_of: Option<String>,
+    sources: Vec<NoteSource>,
+}
+pub(crate) fn excerpt_of(body: &str, dir: &Path) -> Result<Option<String>> {
+    if !is_note(body) { return Ok(None); }
+    let Some(value) = body.lines().nth(2).and_then(|s| s.strip_prefix("sag_manual: ")) else { return Ok(None) };
+    let refs: ManualSources = serde_json::from_str(value)?;
+    Ok(refs.excerpt_of.map(|p| resolve(dir, &p)))
+}
+
 /// Parses a note. Relative paths resolve against `note_dir`.
 pub fn parse(body: &str, note_dir: &Path) -> Result<NoteHeader> {
     let (front, _) = split_frontmatter(body).context("缺少 frontmatter")?;
@@ -375,6 +401,16 @@ pub fn parse(body: &str, note_dir: &Path) -> Result<NoteHeader> {
         let value = value.trim();
         match key.trim() {
             "sag_note" => version = Some(value.parse::<u32>().context("sag_note 版本无效")?),
+            "sag_manual" => {
+                let manual: ManualSources = serde_json::from_str(value)?;
+                for mut source in manual.sources {
+                    anyhow::ensure!(source.start_byte <= source.end_byte && source.start_line <= source.end_line, "来源范围无效");
+                    source.path = resolve(note_dir, &source.path);
+                    source.display_path = source.display_path.map(|p| resolve(note_dir, &p));
+                    header.sources.push(source);
+                }
+                if manual.standalone { break; }
+            }
             "question" => header.question = unquote(value)?,
             "asked_at" => header.asked_at = parse_timestamp(value),
             "model" => header.model = unquote(value)?,
@@ -452,6 +488,8 @@ pub fn parse(body: &str, note_dir: &Path) -> Result<NoteHeader> {
         Some(v) => bail!("笔记格式版本 {v} 高于当前支持的 {FORMAT_VERSION}"),
         None => bail!("不是 SAG 笔记：缺少 sag_note"),
     }
+    let mut ids = std::collections::HashSet::new();
+    anyhow::ensure!(header.sources.iter().all(|s| ids.insert(s.id)), "重复的引用编号");
     Ok(header)
 }
 
@@ -683,6 +721,13 @@ mod tests {
             figures: vec![],
             bm25: 0., score: 0., previous_score: None, table_row: false, order: 0, hash: hash.into(),
         }
+    }
+
+    #[test]
+    fn report_labels_keep_passage_identity_and_ignore_code_and_links() {
+        let (text, kept) = renumber_report("甲[S3][S1]乙[S3，S1]丙[S0][S48] `[S2]` [S2](url)", &[1, 2, 3]);
+        assert_eq!(text, "甲[1][2]乙[1][2]丙 `[S2]` [S2](url)");
+        assert_eq!(kept, vec![&3, &1]);
     }
 
     #[test]

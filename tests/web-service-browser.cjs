@@ -6,7 +6,7 @@ async function testIntake(browser){
  await page.goto(process.env.SAG_WEB_URL);
  await page.locator('#web-code').fill(process.env.SAG_WEB_CODE);
  await page.getByRole('button',{name:'进入知识库'}).click();
- const contents=page.getByRole('region',{name:'文件列表'});
+ const contents=page.getByRole('region',{name:'网格视图',exact:true});
  await contents.getByText('先创建文件夹，再上传文件或文件夹。',{exact:true}).waitFor();
  assert.equal(await contents.getByRole('button',{name:'上传文件',exact:true}).count(),0);
  const sidebar=page.locator('#workspace-sidebar');
@@ -53,6 +53,16 @@ async function testIntake(browser){
 (async()=>{
  const browser=await chromium.launch({channel:process.env.PLAYWRIGHT_BROWSER_CHANNEL||'chrome',headless:true,args:['--no-proxy-server']});
  try {
+  if(process.env.SAG_WEB_TEST_ANONYMOUS){
+   const direct=await browser.newPage({locale:'zh-CN'});
+   await direct.goto(process.env.SAG_WEB_URL);
+   await direct.locator('.library-files h1').filter({hasText:'项目资料'}).waitFor();
+   assert.equal(await direct.locator('#web-code, .sidebar-settings').count(),0);
+   await direct.getByRole('region',{name:'网格视图',exact:true}).getByRole('button',{name:'项目笔记.md',exact:true}).click({button:'right'});
+   await direct.getByRole('menu').waitFor();
+   assert.equal(await direct.getByRole('menuitem',{name:'删除原文件'}).count(),0);
+   return;
+  }
   if(process.env.SAG_WEB_TEST_INTAKE){await testIntake(browser);return;}
   const context=await browser.newContext({locale:'zh-CN',viewport:{width:1280,height:900}}),page=await context.newPage();
   page.setDefaultTimeout(10000);
@@ -68,7 +78,7 @@ async function testIntake(browser){
   await page.getByRole('menu').waitFor();
   assert.equal(await page.getByRole('menuitem',{name:/^(移除|从知识库移除)$/}).count(),0,'web menus must not remove folders');
   await page.keyboard.press('Escape');
-  const fileList=page.getByRole('region',{name:'文件列表'});
+  const fileList=page.getByRole('region',{name:'网格视图',exact:true});
   const removable=fileList.getByRole('button',{name:'项目笔记.md',exact:true});
   await removable.click({button:'right'});
   await page.getByRole('menuitem',{name:'从知识库移除'}).click();
@@ -93,7 +103,10 @@ async function testIntake(browser){
   await page.getByRole('button',{name:'保存',exact:true}).click();
   await page.getByRole('button',{name:'编辑',exact:true}).waitFor();
   assert.equal(await editor.count(),0,'saving returns the document to view mode');
-  await page.locator('#rich-editor').getByText('Browser edit marker',{exact:false}).waitFor();
+  const preview=page.getByRole('dialog',{name:'发布流程.md',exact:true});
+  await preview.locator('#rich-editor').getByText('Browser edit marker',{exact:false}).waitFor();
+  await preview.getByRole('button',{name:'关闭',exact:true}).click();
+  await preview.waitFor({state:'hidden'});
   await page.locator('.workspace-switch').getByText('搜索',{exact:true}).click();
   await page.locator('.search-entry input').fill('release');
   await page.locator('.search-entry input').press('Enter');

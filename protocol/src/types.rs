@@ -99,6 +99,10 @@ pub struct Entry {
     pub name: String,
     pub directory: bool,
     pub symlink: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct EntrySearch {
@@ -213,6 +217,8 @@ pub enum ModelAuthMode {
 #[serde(default)]
 pub struct ModelConfig {
     pub url: String,
+    /// Send Jev requests to the supplied URL without adding an endpoint suffix.
+    pub use_full_url: bool,
     pub model: String,
     pub models: Vec<String>,
     pub has_key: bool,
@@ -224,6 +230,7 @@ impl Default for ModelConfig {
     fn default() -> Self {
         Self {
             url: "https://api.302ai.cn/v1".into(),
+            use_full_url: false,
             model: "qwen3.8-flash".into(),
             models: vec!["qwen3.8-flash".into()],
             has_key: false,
@@ -487,6 +494,8 @@ pub struct Settings {
     pub theme: String,
     pub language: String,
     pub start_page: String,
+    pub hidden_tabs: Option<Vec<String>>,
+    pub tab_order: Vec<String>,
     pub editor_open_mode: EditorOpenMode,
     pub show_answer_sources: bool,
     pub editor_size: usize,
@@ -533,6 +542,7 @@ impl Default for Settings {
             credential_error: None,
             answer: ModelConfig::default(),
             jev: ModelConfig {
+                use_full_url: false,
                 url: "https://api.302ai.cn/typesafeai/v1".into(),
                 model: "jev-latest".into(),
                 models: vec![],
@@ -544,6 +554,8 @@ impl Default for Settings {
             theme: "light".into(),
             language: crate::locales::default_interface_language().into(),
             start_page: "ask".into(),
+            hidden_tabs: None,
+            tab_order: Vec::new(),
             editor_open_mode: EditorOpenMode::default(),
             show_answer_sources: true,
             editor_size: 15,
@@ -857,6 +869,7 @@ mod default_tests {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NoteSettings {
+    pub excerpt_folder: Option<String>,
     /// Folder that receives saved notes; `None` uses the default library folder.
     pub folder: Option<String>,
     /// Ask for a location on every save instead of reusing the remembered folder.

@@ -84,7 +84,7 @@ impl PageSource for PdfPageSource {
         {
             return render(page);
         }
-        super::pdf_render::render_page_png(&self.path, page.saturating_sub(1) as usize)
+        super::pdf_render::render_page_png(&self.path, page.saturating_sub(1) as usize).map(|(png, _)| png)
     }
 }
 

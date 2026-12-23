@@ -45,7 +45,18 @@
  const yieldTask=()=>new Promise<void>(resolve=>setTimeout(resolve,0));
  const storageKey=JSON.stringify([memoryKey,doc.source_path??doc.path,doc.hash]);
  const images=new Map<HTMLElement,number>();
- let imageRequests=0,imageRevision=0;
+ let imageRequests=0,imageRevision=0,hydratedPath=path;
+ // A relocated conversion keeps the same text but moves its figures: request
+ // them again from the new folder and drop answers for the old one.
+ $:if(ready&&path!==hydratedPath){hydratedPath=path;rehydrateImages();}
+ function rehydrateImages(){
+  for(const section of sections.values()){
+   if(section.dataset.state!=='rendered')continue;
+   section.dataset.imageRevision=String(++imageRevision);
+   if(section.querySelector('img[data-source]'))images.set(section,imageRevision);
+  }
+  drainImages();
+ }
  function drainImages(){
   while(!disposed&&imageRequests<3&&images.size){
    const [el,revision]=images.entries().next().value!;
@@ -83,6 +94,7 @@
   for(let i=end;i>=start;i--)if(!sections.has(i)){
    const section=document.createElement('section');
    section.className='reader-piece';section.dataset.piece=String(i);
+   section.dataset.from=String(model.offset+model.pieces[i].from);section.dataset.to=String(model.offset+model.pieces[i].to);
    section.style.minHeight=(layout.top(i+1)-layout.top(i))+'px';
    body.insertBefore(section,sections.get(i+1)??null);sections.set(i,section);
   }

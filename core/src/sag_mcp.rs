@@ -22,7 +22,12 @@ use tokio_util::sync::CancellationToken;
 use walkdir::WalkDir;
 
 pub const ID: &str = "builtin:sag";
-const TABLE_CITATIONS: &str = "表格行有各自的 source_id。核对工作表或表名、行名和列名，引用直接包含所用数值的行。";
+const TABLE_CITATIONS: &str = concat!(
+    "核对表名、行名和列名。查单个数值时，引用直接包含该数值的行。",
+    "从明细汇总时，按问题条件筛选并核对各页记录。只问汇总时直接给出结果和引用，不抄录明细。",
+    "在正文中紧跟每个统计结果，逐一复制参与该结果的所有明细行的 cite_as，每行一个标记。",
+    "不得用示例、首尾或编号范围代替，也不要引用无关行。若明细不全，说明统计范围和缺口。"
+);
 pub const NAMES: [&str; 6] = ["search", "list", "read", "grep", "getTime", "calculate"];
 const TEXT_LIMIT: usize = 2_000;
 const GREP_PREFILTER_BYTES: u64 = 1024 * 1024;
@@ -62,7 +67,11 @@ fn tool_result(output: Output) -> Value {
     value
 }
 impl Output {
-    fn new(data: Value, sources: Vec<Candidate>) -> Self {
+    fn new(mut data: Value, sources: Vec<Candidate>) -> Self {
+        // The same row can come from a read, a paginated grep or a ranked search.
+        if sources.iter().any(|source| source.table_row) {
+            data["table_citation_instruction"] = json!(TABLE_CITATIONS);
+        }
         Self {
             data,
             sources,
@@ -391,7 +400,7 @@ impl SagTools {
                     .map(|&(from,to)| document.body[from..to.min(cursor)].chars().count()).sum();
                 return Ok(Output::new(json!({"path":document.path,"offset":args.offset,"length":read_length,
                     "total_characters":total,"has_more":more,"next_offset":more.then(|| document.body[..cursor].chars().count()),
-                    "version":document.hash,"table_citation_instruction":TABLE_CITATIONS}),sources));
+                    "version":document.hash}),sources));
             }
         }
         let more = allowed.iter().any(|&(_, end)| end > cursor);
@@ -724,11 +733,8 @@ impl SagTools {
                     sources.push(source);
                 }
             }
-            let mut data = json!({"query":args.query,"locations":locations});
-            if sources.iter().any(|source| source.table_row) {
-                data["table_citation_instruction"] = json!(TABLE_CITATIONS);
-            }
-            return Ok(Output { data, sources, trace: output.trace });
+            let data = json!({"query":args.query,"locations":locations});
+            return Ok(Output { trace: output.trace, ..Output::new(data, sources) });
         }
         let this = self.clone();
         let name = name.to_owned();
@@ -1034,6 +1040,27 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn table_citation_guidance_follows_rows_on_every_page() {
+        let (_dir, tools, root) = fixture();
+        let path = root.join("ledger.md");
+        fs::write(&path, "Memo only\n\n| Unit | Amount |\n| --- | --- |\n| item-a | 2 |\n| item-b | 3 |\n").unwrap();
+        let read = tools.execute_with_scope("read", json!({"path":path}), false, true).await.unwrap();
+        assert_eq!(read.data["table_citation_instruction"], TABLE_CITATIONS);
+        for offset in 0..2 {
+            let page = tools.execute_with_scope("grep", json!({
+                "path":path, "query":"item-", "length":1, "offset":offset,
+            }), false, true).await.unwrap();
+            assert_eq!(page.sources.len(), 1);
+            assert!(page.sources[0].table_row);
+            assert_eq!(page.data["table_citation_instruction"], read.data["table_citation_instruction"]);
+        }
+        for query in ["Memo", "absent"] {
+            let page = tools.execute_with_scope("grep", json!({"path":path, "query":query}), false, true).await.unwrap();
+            assert!(page.data.get("table_citation_instruction").is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn excel_grep_cites_the_current_converted_row() {
         let (_dir, tools, root) = fixture();
         let workbook = root.join("report.xlsx");
@@ -1048,6 +1075,7 @@ pub(crate) mod tests {
         assert_eq!(result.sources.len(), 1);
         let row = &result.sources[0];
         assert!(row.table_row && row.content.contains("Currency") && row.content.contains("dollars"));
+        assert_eq!(result.data["table_citation_instruction"], TABLE_CITATIONS);
         assert_eq!(row.source_path.as_deref(), Some(workbook.to_str().unwrap()));
 
         let read = tools.execute_with_scope("read", json!({"path":workbook}), false, true).await.unwrap();

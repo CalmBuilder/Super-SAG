@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+## 0.1.9
+
+- **文件整理** 切换网格和列表，按名称查找，多选后拖动或复制、剪切和粘贴。移除索引时可以选择同时把原件移入回收站。
+- **阅读和问答** 用导图定位 Markdown 章节，在长文档中查找，选中文字发起提问。改进表格统计和任务报告的引用显示。
+- **备份与恢复** 导出本地备份时可选择附带原件和转换缓存。包含模型密钥的备份需要设置密码。
+
+### English
+
+- **File management** Switch between grid and list views, filter by name, select multiple items and move or copy them. Removing an index entry can optionally move the original to the system trash.
+- **Reading and chat** Navigate Markdown using a document map, search long documents and ask about selected text. Check citations in spreadsheet answers and scheduled reports.
+- **Backup and restore** Include originals and conversion caches in a local backup. A password is required when including model keys.
+
 ## 0.1.8
 
 - **桌面文件夹重命名**。在侧栏或「文件」页右键点击已加入知识库的文件夹或子文件夹，选择「重命名」。磁盘上的文件夹会同时改名，索引、会话引用和定时写作路径会随之更新。遇到同名文件夹或相关任务正在运行时，可以根据提示改用其他名称或等待任务结束。
