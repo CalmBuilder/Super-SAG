@@ -225,7 +225,7 @@ pub(crate) async fn rejection(
     }
 }
 
-fn bounded_write(
+pub(super) fn bounded_write(
     control: &Control,
     event: &Event<'_>,
     source: &str,

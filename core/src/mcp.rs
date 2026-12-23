@@ -173,17 +173,13 @@ impl McpSession {
         let definitions = crate::sag_mcp::definitions().into_iter()
             .filter(|tool| tools.tools.enabled.iter().any(|name| name == tool.name.as_ref()))
             .map(|mut tool| {
-                if matches!(tool.name.as_ref(), "search" | "read" | "grep") {
-                    let description = tool.description.as_deref().unwrap_or_default();
-                    tool.description = Some(format!(
-                        "{description}\n{}\n{}",
-                        crate::enterprise::tools::INDEXED_POSITION_GUIDANCE,
-                        crate::enterprise::tools::TABLE_TOTAL_GUIDANCE,
-                    ).into());
-                }
                 let schema = std::sync::Arc::make_mut(&mut tool.input_schema);
                 if let Some(path) = schema.get_mut("properties").and_then(|properties| properties.get_mut("path")) {
-                    path["description"] = json!("直接使用 list、grep 或 search 返回的 path 值。该值为文件 ID，原样传入。有需要时省略以搜索当前可用资料。");
+                    path["description"] = if tool.name.as_ref() == "read" {
+                        json!("文件 ID，优先使用 list、grep 或 search 返回的 path 值。")
+                    } else {
+                        json!("可选的文件 ID，只能缩小当前授权范围。省略使用当前范围。")
+                    };
                 }
                 tool
             });
@@ -219,9 +215,9 @@ impl McpSession {
                 Ok(value) => CallToolResult::structured(crate::sag_mcp::tool_result(value)),
                 Err(error) => {
                     let message = if error.is::<crate::models::DecisionRequestError>() {
-                        "检索评分服务不可用。可继续尝试 list、read 或 grep。"
+                        "检索评分服务不可用。"
                     } else {
-                        "当前范围内无法完成本次工具调用。请检查工具参数或尝试其他工具。"
+                        "当前范围内无法完成本次工具调用。"
                     };
                     CallToolResult::error(vec![ContentBlock::text(message)])
                 }

@@ -11,7 +11,8 @@ CREATE TABLE IF NOT EXISTS tenants (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     state TEXT NOT NULL CHECK(state IN ('provisioning','active','paused')),
-    acl_version INTEGER NOT NULL DEFAULT 1
+    acl_version INTEGER NOT NULL DEFAULT 1,
+    restrict_original_downloads INTEGER NOT NULL DEFAULT 0 CHECK(restrict_original_downloads IN (0,1))
 );
 CREATE TABLE IF NOT EXISTS tenant_members (
     id TEXT PRIMARY KEY,
@@ -278,4 +279,85 @@ CREATE TABLE IF NOT EXISTS enterprise_cli_registration_intents (
     old_rules_sha256 TEXT,
     new_rules_sha256 TEXT,
     PRIMARY KEY(tenant_id,member_id,operation_id)
+);
+
+CREATE TABLE IF NOT EXISTS organizations (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 255),
+    owner_tenant_id TEXT NOT NULL REFERENCES tenants(id),
+    owner_id TEXT NOT NULL REFERENCES users(id),
+    require_approval INTEGER NOT NULL DEFAULT 0 CHECK(require_approval IN (0,1)),
+    invite_code_digest TEXT UNIQUE,
+    invite_code_expires_at INTEGER,
+    version INTEGER NOT NULL DEFAULT 1 CHECK(version >= 1),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    CHECK ((invite_code_digest IS NULL) = (invite_code_expires_at IS NULL))
+);
+CREATE TABLE IF NOT EXISTS organization_tenant_members (
+    id TEXT PRIMARY KEY NOT NULL,
+    organization_id TEXT NOT NULL REFERENCES organizations(id),
+    tenant_id TEXT NOT NULL REFERENCES tenants(id),
+    role TEXT NOT NULL CHECK(role IN ('viewer','editor','admin')),
+    representative_user_id TEXT NOT NULL REFERENCES users(id),
+    joined_at INTEGER NOT NULL,
+    UNIQUE(organization_id,tenant_id)
+);
+CREATE INDEX IF NOT EXISTS organization_members_by_tenant ON organization_tenant_members(tenant_id,organization_id);
+CREATE TABLE IF NOT EXISTS organization_join_requests (
+    id TEXT PRIMARY KEY NOT NULL,
+    organization_id TEXT NOT NULL REFERENCES organizations(id),
+    tenant_id TEXT NOT NULL REFERENCES tenants(id),
+    user_id TEXT NOT NULL REFERENCES users(id),
+    requested_role TEXT NOT NULL CHECK(requested_role IN ('viewer','editor','admin')),
+    status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected')),
+    reviewed_by TEXT REFERENCES users(id),
+    reviewed_at INTEGER,
+    created_at INTEGER NOT NULL,
+    CHECK ((status='pending') = (reviewed_at IS NULL)),
+    CHECK (status!='pending' OR reviewed_by IS NULL),
+    CHECK (status!='approved' OR reviewed_by IS NOT NULL)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS organization_pending ON organization_join_requests(organization_id,tenant_id)
+    WHERE status='pending';
+CREATE TABLE IF NOT EXISTS folder_shares (
+    id TEXT PRIMARY KEY NOT NULL,
+    organization_id TEXT NOT NULL REFERENCES organizations(id),
+    source_tenant_id TEXT NOT NULL,
+    source_membership_id TEXT NOT NULL,
+    folder_id TEXT NOT NULL,
+    requested_by TEXT NOT NULL,
+    confirmed_by TEXT,
+    state TEXT NOT NULL CHECK(state IN ('pending','active','revoked')),
+    version INTEGER NOT NULL CHECK(version>=1),
+    permission TEXT NOT NULL DEFAULT 'viewer' CHECK(permission='viewer'),
+    model_policy TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(id,source_tenant_id),
+    FOREIGN KEY(source_tenant_id,folder_id) REFERENCES folders(tenant_id,id),
+    FOREIGN KEY(source_tenant_id,requested_by) REFERENCES tenant_members(tenant_id,id),
+    FOREIGN KEY(source_tenant_id,confirmed_by) REFERENCES tenant_members(tenant_id,id),
+    CHECK(state!='pending' OR confirmed_by IS NULL),
+    CHECK(state!='active' OR confirmed_by IS NOT NULL)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS folder_share_current ON folder_shares(organization_id,source_tenant_id,folder_id)
+    WHERE state!='revoked';
+CREATE TABLE IF NOT EXISTS folder_share_scope (
+    share_id TEXT NOT NULL,
+    source_tenant_id TEXT NOT NULL,
+    folder_id TEXT NOT NULL,
+    PRIMARY KEY(share_id,folder_id),
+    FOREIGN KEY(share_id,source_tenant_id) REFERENCES folder_shares(id,source_tenant_id),
+    FOREIGN KEY(source_tenant_id,folder_id) REFERENCES folders(tenant_id,id)
+);
+CREATE INDEX IF NOT EXISTS folder_share_by_folder ON folder_share_scope(source_tenant_id,folder_id);
+CREATE TABLE IF NOT EXISTS folder_share_operations (
+    operation_id TEXT PRIMARY KEY NOT NULL,
+    tenant_id TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    signature TEXT NOT NULL,
+    share_id TEXT NOT NULL REFERENCES folder_shares(id),
+    result_version INTEGER NOT NULL CHECK(result_version>=1),
+    FOREIGN KEY(tenant_id,member_id) REFERENCES tenant_members(tenant_id,id)
 );

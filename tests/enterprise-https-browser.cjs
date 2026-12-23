@@ -73,17 +73,22 @@ async function main() {
     const hasAdmin = await evaluate("[...document.querySelectorAll('button')].some(x=>x.innerText.trim()==='系统管理')");
     assert(hasAdmin, 'system admin entry missing');
     await evaluate("[...document.querySelectorAll('button')].find(x=>x.innerText.trim()==='系统管理').click()");
-    await wait(() => evaluate("document.querySelector('[role=dialog]')?.innerText.includes('租户管理')"));
-    assert(await evaluate("document.querySelector('[role=dialog]').innerText.includes('用户管理')"));
-    await evaluate("document.querySelector('[aria-label=关闭设置]').click()");
+    await wait(() => evaluate("document.querySelector('main.management')?.innerText.includes('租户管理')"));
+    assert(await evaluate("document.querySelector('main.management').innerText.includes('用户管理')"));
+    await evaluate("document.querySelector('[aria-label=返回上一层]').click()");
     await evaluate(`(() => {let e=document.querySelector('#enterprise-tenant');e.value=${JSON.stringify(tenant)};
       e.dispatchEvent(new Event('change',{bubbles:true}));return true})()`);
     await wait(() => evaluate("!!document.querySelector('button[aria-label=设置]')"));
+    await evaluate("document.querySelector('button[aria-label=企业管理]').click()");
+    await wait(() => evaluate("!!document.querySelector('main.management')"));
+    const management = await evaluate("document.querySelector('main.management').innerText");
+    for (const name of ['用户管理','租户管理','成员管理','目录授权','组织']) assert(management.includes(name), name);
+    await evaluate("document.querySelector('main.management [aria-label=返回上一层]').click()");
     await evaluate("document.querySelector('button[aria-label=设置]').click()");
     await wait(() => evaluate("document.querySelector('[role=dialog]')?.innerText.includes('模型设置')"));
     const content = await evaluate("document.querySelector('[role=dialog]').innerText");
     for (const name of ['文件设置','模型设置','问答设置','搜索设置','数据源','CLI设置',
-      '远程服务','用户管理','租户管理','成员管理','目录授权']) {
+      '远程服务']) {
       assert(content.includes(name), 'missing original or enterprise settings entry: ' + name);
     }
     console.log('PASS: Chromium HTTPS login, system administration and original workspace settings.');

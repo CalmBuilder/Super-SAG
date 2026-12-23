@@ -206,6 +206,7 @@ def exercise(root, binary, old, browser):
                 "/enterprise/folder/permissions",
                 dict(
                     folder_id=folder,
+                    acl_version=call("/enterprise/folder/permissions?folder_id=" + folder, headers=scoped)[3]["acl_version"],
                     custom=True,
                     grants=[dict(member_id=scope["member_id"], level=3)],
                 ),

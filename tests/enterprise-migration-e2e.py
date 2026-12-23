@@ -1,4 +1,4 @@
-"""Linux C3, disposable v1 and v2 databases and an opt-in fault build."""
+"""Linux C3, disposable v1 through v6 databases and an opt-in fault build."""
 
 import argparse
 from contextlib import closing
@@ -48,9 +48,9 @@ def schema(db):
 
 
 def exercise(root, args):
-    v1, v2 = root / 'v1', root / 'v2'
+    v1, v6 = root / 'v1', root / 'v6'
     fixture.deployment(v1, args.stable, 'v1')
-    fixture.deployment(v2, args.binary, 'v2')
+    fixture.deployment(v6, args.binary, 'v6')
     password = secrets.token_urlsafe(24)
     env = dict(
         os.environ,
@@ -59,7 +59,7 @@ def exercise(root, args):
         SAG_ENTERPRISE_LAN_IP='127.0.0.1',
     )
 
-    def run(*cmd, package=v2, fail=False, fault=False):
+    def run(*cmd, package=v6, fail=False, fault=False):
         command = [package / 'app.sh', *cmd]
         if fault:
             command = [args.fault, 'enterprise', '--data-dir', data, 'migrate']
@@ -79,16 +79,211 @@ def exercise(root, args):
         ), (cmd[0], result.returncode, result.stderr)
         return result.stderr if fail else result.stdout
 
+    def init_old():
+        tenant = run(*init, '--system-admin', package=v1).split()[-1]
+        # The published 0.1.3 executable predates maintenance records.
+        if not (root / ('.' + data.name + '.maintenance')).exists():
+            run('maintenance-adopt', '--tenant-id', tenant)
+        return tenant
+
     init = ['init', '--login', 'owner', '--tenant', 'alpha', '--password-stdin']
     data = root / 'fresh'
     run(*init)
     with closing(sqlite3.connect(data / 'control.sqlite')) as db:
-        assert db.execute('PRAGMA user_version').fetchone() == (2,)
+        assert db.execute('PRAGMA user_version').fetchone() == (6,)
         reference = schema(db)
+        assert db.execute('SELECT restrict_original_downloads FROM tenants').fetchall() == [(0,)]
+        for invalid in (None, -1, 2, 'invalid'):
+            try:
+                db.execute('UPDATE tenants SET restrict_original_downloads=?', (invalid,))
+            except sqlite3.IntegrityError:
+                db.rollback()
+            else:
+                raise AssertionError('invalid policy accepted')
+        db.execute('ALTER TABLE tenants DROP COLUMN restrict_original_downloads')
+        db.execute('ALTER TABLE tenants ADD COLUMN restrict_original_downloads INTEGER NOT NULL DEFAULT 0')
+        db.commit()
+    run('migrate', fail=True)
+    run('enterprise', '--data-dir', data, 'add-user', '--login', 'invalid', '--password-stdin', fail=True)
+    run('backup', '--output', root / 'bad-policy.tar', fail=True)
+    print('PASS default off, invalid policy values and v6 missing constraint rejected')
+
+    if args.v5:
+        v5 = root / 'v5'
+        fixture.deployment(v5,args.v5,'v5')
+        data = root / 'pre-consent'
+        tenant = run(*init,'--system-admin',package=v5).split()[-1]
+        control = data/'control.sqlite'
+        ids = [str(uuid4()) for _ in range(7)]
+        org, relation, folder, sub, active, waiting, op = ids
+        with closing(sqlite3.connect(control)) as db:
+            assert db.execute('PRAGMA user_version').fetchone()==(5,)
+            member,owner=db.execute('SELECT id,user_id FROM tenant_members WHERE tenant_id=?',(tenant,)).fetchone()
+            db.execute("INSERT INTO organizations VALUES(?,?,?, ?,1,?,9999999999,7,1,1)",
+                       (org,'team',tenant,owner,'fixture-digest'))
+            db.execute("INSERT INTO organization_tenant_members VALUES(?,?,?,?,?,1)",
+                       (relation,org,tenant,'admin',owner))
+            db.executemany("INSERT INTO folders VALUES(?,?,?,?,?,'active',?,?)",
+                          [(folder,tenant,None,'base','base',owner,'custom'),(sub,tenant,folder,'sub','sub',owner,'inherit')])
+            db.execute("INSERT INTO folder_permissions VALUES(?,?,'user',?,3)",(tenant,folder,member))
+            db.executemany("""INSERT INTO folder_shares(id,organization_id,source_tenant_id,
+                source_membership_id,folder_id,requested_by,confirmed_by,state,version,created_at,updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,1,1)""",[(active,org,tenant,relation,folder,member,member,'active',2),
+                                                  (waiting,org,tenant,relation,sub,member,None,'pending',1)])
+            db.execute("INSERT INTO folder_share_scope VALUES(?,?,?)",(active,tenant,folder))
+            db.execute("INSERT INTO folder_share_operations VALUES(?,?,?,?,?,?)",(op,tenant,member,'receipt',active,2))
+            db.commit()
+            before=list(db.iterdump())
+        run('migrate',fault=True)
+        with closing(sqlite3.connect(control)) as db:
+            assert list(db.iterdump())==before and db.execute('PRAGMA user_version').fetchone()==(5,)
+        run('migrate')
+        with closing(sqlite3.connect(control)) as db:
+            assert schema(db)==reference
+            assert sorted(db.execute('SELECT id,state,model_policy FROM folder_shares'))==sorted(
+                [(active,'active','[]'),(waiting,'pending','[]')])
+            assert db.execute('SELECT * FROM folder_share_scope').fetchall()==[(active,tenant,folder)]
+            assert db.execute('SELECT * FROM folder_share_operations').fetchall()==[(op,tenant,member,'receipt',active,2)]
+            assert not db.execute('PRAGMA foreign_key_check').fetchall()
+        print('PASS v5 approval, pending share, scoped directory and receipt retained, model policy empty, interrupted retry')
+        if args.shares_only:
+            return
+
+    if args.v3 or args.v4:
+        v3 = root / 'v3'
+        fixture.deployment(v3, args.v3 or args.v4, 'v3' if args.v3 else 'v4')
+        data = root / 'pre-policy'
+        tenant = run(*init, '--system-admin', package=v3).split()[-1]
+        second, third, company = (str(uuid4()) for _ in range(3))
+        for tid, name in ((second, 'second'), (third, 'third')):
+            run('enterprise', '--data-dir', data, 'add-tenant', '--tenant-id', tid,
+                '--tenant', name, '--owner', 'owner', package=v3)
+        control = data / 'control.sqlite'
+
+        def organizations(db):
+            return {table: db.execute('SELECT * FROM ' + table + ' ORDER BY id').fetchall()
+                    for table in ('organizations', 'organization_tenant_members', 'organization_join_requests')}
+
+        with closing(sqlite3.connect(control)) as db:
+            if not args.v3:
+                # v4 adds just the tenant policy to v3. Reconstruct a stopped v3
+                # fixture when only the more recent development CLI is available.
+                assert db.execute('PRAGMA user_version').fetchone() == (4,)
+                db.execute('ALTER TABLE tenants DROP COLUMN restrict_original_downloads')
+                db.execute('PRAGMA user_version=3')
+                print('Using v3 schema reconstructed from v4. Old CLI refusal uses v4.')
+            assert db.execute('PRAGMA user_version').fetchone() == (3,)
+            owner, = db.execute("SELECT id FROM users WHERE login='owner'").fetchone()
+            db.execute("INSERT INTO organizations VALUES(?,?,?, ?,1,?,9999999999,7,1,1)",
+                       (company, 'company', tenant, owner, 'fixture-digest'))
+            for tid, role in ((tenant, 'admin'), (second, 'editor')):
+                db.execute("INSERT INTO organization_tenant_members VALUES(?,?,?,?,?,1)",
+                           (str(uuid4()), company, tid, role, owner))
+            db.execute("INSERT INTO organization_join_requests VALUES(?,?,?,?, 'viewer','pending',NULL,NULL,1)",
+                       (str(uuid4()), company, third, owner))
+            db.execute('UPDATE tenants SET acl_version=7 WHERE id=?', (second,))
+            db.execute("INSERT INTO enterprise_folder_rename_intents VALUES(?,?,?,?,?,?,?,?)",
+                       (tenant, 'm', 'op', 'f', 'old', 'new', 'identity', 'request'))
+            db.commit()
+        assert '未完成' in run('migrate', fail=True)
+        with closing(sqlite3.connect(control)) as db:
+            assert db.execute('PRAGMA user_version').fetchone() == (3,)
+            db.execute('DELETE FROM enterprise_folder_rename_intents')
+            db.commit()
+            original = organizations(db)
+            existing = list(db.iterdump())
+        add = ('enterprise', '--data-dir', data, 'add-user', '--login', 'blocked', '--password-stdin')
+        assert 'migrate' in run(*add, fail=True)
+        run('migrate', fault=True)
+        with closing(sqlite3.connect(control)) as db:
+            assert db.execute('PRAGMA user_version').fetchone() == (3,)
+            assert list(db.iterdump()) == existing
+        assert '迁移至版本 6' in run('migrate')
+        assert '版本不兼容' in run(*add, package=v3, fail=True)
+        with closing(sqlite3.connect(control)) as db:
+            assert db.execute('PRAGMA user_version').fetchone() == (6,)
+            assert schema(db) == reference and organizations(db) == original
+            assert dict(db.execute('SELECT id,restrict_original_downloads FROM tenants')) == {
+                tenant: 0, second: 0, third: 0}
+            assert db.execute('SELECT acl_version FROM tenants WHERE id=?', (second,)).fetchone() == (7,)
+            db.execute('UPDATE tenants SET restrict_original_downloads=1 WHERE id=?', (second,))
+            db.commit()
+            after = list(db.iterdump())
+        assert '无需迁移' in run('migrate')
+        with closing(sqlite3.connect(control)) as db:
+            assert list(db.iterdump()) == after
+        print('PASS v3 organizations, pending request, ACL, interrupted migration, old CLI refusal, retry preserves policy')
+    if args.previous:
+        # Simulate the earlier v2 audit schema on a disposable v2 installation.
+        v2 = root / 'v2'
+        fixture.deployment(v2, args.previous, 'v2')
+        data = root / 'old-audit'
+        tenant = run(*init, '--system-admin', package=v2).split()[-1]
+        control = data / 'control.sqlite'
+        with closing(sqlite3.connect(control)) as db:
+            assert db.execute('PRAGMA user_version').fetchone() == (2,)
+            db.execute("CREATE TABLE organizations(id TEXT)")
+            db.commit()
+            unknown = list(db.iterdump())
+        run('migrate', fail=True)
+        with closing(sqlite3.connect(control)) as db:
+            assert list(db.iterdump()) == unknown
+            db.execute("DROP TABLE organizations")
+            db.execute("CREATE TABLE folder_shares(id TEXT)")
+            db.commit()
+            unknown = list(db.iterdump())
+        assert '未知共享记录' in run('migrate', fail=True)
+        run('backup', '--output', root / 'unknown-share.tar', fail=True)
+        with closing(sqlite3.connect(control)) as db:
+            assert list(db.iterdump()) == unknown
+            db.execute("DROP TABLE folder_shares")
+            db.execute("INSERT INTO enterprise_folder_rename_intents VALUES(?,?,?,?,?,?,?,?)",
+                       (tenant, 'm', 'op', 'f', 'old', 'new', 'identity', 'request'))
+            db.commit()
+        assert '未完成' in run('migrate', fail=True)
+        with closing(sqlite3.connect(control)) as db:
+            assert db.execute('PRAGMA user_version').fetchone() == (2,)
+            db.execute('DROP TABLE enterprise_folder_rename_intents')
+            table = db.execute("SELECT sql FROM sqlite_schema WHERE name='audit_logs'").fetchone()[0]
+            indexes = db.execute("SELECT name,sql FROM sqlite_schema WHERE tbl_name='audit_logs' AND type='index'").fetchall()
+            logs = db.execute('SELECT * FROM audit_logs ORDER BY id').fetchall()
+            assert logs and ",'aborted'" in table
+            for name, _ in indexes:
+                db.execute('DROP INDEX ' + name)
+            db.execute('ALTER TABLE audit_logs RENAME TO newer_audit')
+            db.execute(table.replace(",'aborted'", ''))
+            db.execute('INSERT INTO audit_logs SELECT * FROM newer_audit')
+            db.execute('DROP TABLE newer_audit')
+            for _, index in indexes:
+                db.execute(index)
+            db.execute("UPDATE sqlite_sequence SET seq=seq+300 WHERE name='audit_logs'")
+            high = db.execute("SELECT seq FROM sqlite_sequence WHERE name='audit_logs'").fetchone()
+            db.commit()
+            before = list(db.iterdump())
+        run('migrate', fault=True)
+        with closing(sqlite3.connect(control)) as db:
+            assert db.execute('PRAGMA user_version').fetchone() == (2,) and list(db.iterdump()) == before
+        run('migrate')
+        with closing(sqlite3.connect(control)) as db:
+            assert schema(db) == reference
+            assert db.execute('SELECT * FROM audit_logs ORDER BY id').fetchall() == logs
+            assert db.execute("SELECT seq FROM sqlite_sequence WHERE name='audit_logs'").fetchone() == high
+            index = db.execute("SELECT sql FROM sqlite_schema WHERE name='folder_share_current'").fetchone()[0]
+            db.execute('DROP INDEX folder_share_current')
+            db.commit()
+        run('migrate', fail=True)
+        run('backup', '--output', root / 'bad-share-index.tar', fail=True)
+        with closing(sqlite3.connect(control)) as db:
+            db.execute(index)
+            db.execute('DROP INDEX organization_pending')
+            db.commit()
+        run('migrate', fail=True)
+        print('PASS unknown organization and share tables, missing share index and unfinished rename blocked, earlier audit repair, sequence, crash retry and broken v6 blocked')
+
     for missing in (False, True):
         data = root / ('old-minimal' if missing else 'old')
         maintenance = root / ('.' + data.name + '.maintenance')
-        tenant = run(*init, package=v1).split()[-1]
+        tenant = init_old()
         control = data / 'control.sqlite'
         add = ['enterprise', '--data-dir', data, 'add-user', '--login', 'guest', '--password-stdin']
         run(*add, package=v1)
@@ -133,7 +328,7 @@ def exercise(root, args):
             assert db.execute('PRAGMA user_version').fetchone() == (1,) and list(db.iterdump()) == before
         assert '迁移至' in run('migrate')
         with closing(sqlite3.connect(control)) as db:
-            assert db.execute('PRAGMA user_version').fetchone() == (2,)
+            assert db.execute('PRAGMA user_version').fetchone() == (6,)
             actual = schema(db)
             assert actual == reference, [k for k in reference if actual.get(k) != reference[k]]
             assert (
@@ -172,7 +367,7 @@ def exercise(root, args):
             + ', lock, precommit exit, retry, schema, users, audit, disabled jobs, old binary refusal'
         )
     data = root / 'corrupt'
-    run(*init, package=v1)
+    init_old()
     control = data / 'control.sqlite'
     with closing(sqlite3.connect(control)) as db:
         db.execute('PRAGMA user_version=2')
@@ -197,7 +392,7 @@ def exercise(root, args):
         assert db.execute('PRAGMA user_version').fetchone() == (1,) and list(db.iterdump()) == pending
     print('PASS fake v2, unknown version and pending conversion rejected without partial upgrade')
     data = root / 'restored'
-    tenant = run(*init, package=v1).split()[-1]
+    tenant = init_old()
     fixture_api = importlib.util.spec_from_file_location('launcher', ROOT / 'scripts/enterprise-launcher.py')
     api = importlib.util.module_from_spec(fixture_api)
     fixture_api.loader.exec_module(api)
@@ -263,7 +458,18 @@ def exercise(root, args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--v5',type=lambda s:Path(s).resolve(strict=True))
+    parser.add_argument('--shares-only',action='store_true')
+    parser.add_argument('--v3', type=lambda s: Path(s).resolve(strict=True),
+                        help='Pre-policy v3 development CLI for organization preservation')
+    parser.add_argument('--v4', type=lambda s: Path(s).resolve(strict=True),
+                        help='Alternative fixture for v3 migration using a v4 development CLI')
+    parser.add_argument('--previous', type=lambda s: Path(s).resolve(strict=True),
+                        help='0.1.5 CLI for older v2 variants')
     for name in ('binary', 'stable', 'fault'):
         parser.add_argument('--' + name, type=lambda s: Path(s).resolve(strict=True), required=True)
     with tempfile.TemporaryDirectory(prefix='sag-c3-') as tmp:
-        exercise(Path(tmp), parser.parse_args())
+        args=parser.parse_args()
+        if args.shares_only and not args.v5:
+            parser.error('--shares-only requires --v5')
+        exercise(Path(tmp),args)

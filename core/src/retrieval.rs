@@ -297,9 +297,26 @@ where
     F: FnMut(Vec<Candidate>, Vec<Candidate>) -> Fut,
     Fut: Future<Output = Result<Vec<Candidate>>>,
 {
+    search_in_scope_with_details(store, query, SearchScope::Paths(scope), options, cancel, score, progress).await
+}
+
+// File browsing uses the same ranking and limits for a path selection and an exact ACL file list.
+pub(crate) async fn search_in_scope_with_details<F, Fut>(
+    store: &Store,
+    query: &str,
+    scope: SearchScope<'_>,
+    options: &Retrieval,
+    cancel: &CancellationToken,
+    score: F,
+    progress: impl Fn(RetrievalProgress),
+) -> Result<SearchOutput>
+where
+    F: FnMut(Vec<Candidate>, Vec<Candidate>) -> Fut,
+    Fut: Future<Output = Result<Vec<Candidate>>>,
+{
     let mut options = options.clone();
     options.candidate_k = 100;
-    retrieve_inner(store, query, SearchScope::Paths(scope), &[], &options, cancel, Some(100), score, progress).await
+    retrieve_inner(store, query, scope, &[], &options, cancel, Some(100), score, progress).await
 }
 pub async fn retrieve<F, Fut>(
     store: &Store,
@@ -798,6 +815,18 @@ mod tests {
         assert_eq!(output.results.iter().map(|c| c.path.as_str()).collect::<HashSet<_>>().len(), 100);
         assert_eq!(output.results.iter().map(|c| c.id).collect::<HashSet<_>>().len(), 100);
         assert_eq!(output.results.first().unwrap().title, "file-000.txt");
+        let granted: Vec<_> = (0..120).map(|id| files.join(format!("file-{id:03}.txt")).to_str().unwrap().to_owned()).collect();
+        let same = search_in_scope_with_details(&store, "nebula", SearchScope::Files(&granted), &options,
+            &CancellationToken::new(), score, |_| {}).await.unwrap();
+        let ids = |out: &SearchOutput| out.results.iter().map(|c| (c.id, c.score.to_bits())).collect::<Vec<_>>();
+        assert_eq!(ids(&same), ids(&output));
+        let partial = search_in_scope_with_details(&store, "nebula", SearchScope::Files(&granted[2..16]), &options,
+            &CancellationToken::new(), score, |_| {}).await.unwrap();
+        assert_eq!(partial.results.len(), 14);
+        assert!(partial.results.iter().all(|c| granted[2..16].contains(&c.path)));
+        let empty = search_in_scope_with_details(&store, "nebula", SearchScope::Files(&[]), &options,
+            &CancellationToken::new(), |_, _| async { panic!("empty grant must not reach scoring") }, |_| {}).await.unwrap();
+        assert!(empty.results.is_empty());
         assert!(output.trace.len() <= 3);
         let answer = retrieve(&store, "nebula", &[], &[], &options, &CancellationToken::new(), score, |_, _| {}).await.unwrap();
         assert_eq!(answer.results.len(), 10);

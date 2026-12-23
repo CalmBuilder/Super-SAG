@@ -30,6 +30,7 @@ def free_port():
 def docx(text):
     output = io.BytesIO()
     with zipfile.ZipFile(output, 'w') as archive:
+        archive.comment = b'SyntheticContainerOnly'
         archive.writestr('[Content_Types].xml', '''<?xml version="1.0" encoding="UTF-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>''')
         archive.writestr('_rels/.rels', '''<?xml version="1.0" encoding="UTF-8"?>
@@ -81,7 +82,12 @@ class DecisionFixture(http.server.BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--binary', required=True)
-    binary = str(Path(parser.parse_args().binary).resolve())
+    parser.add_argument('--with-organization', action='store_true',
+                        help='Check the same isolation rules after department admission')
+    parser.add_argument('--restrict-originals', action='store_true',
+                        help='Keep original downloads restricted while testing the same program operations')
+    options = parser.parse_args()
+    binary = str(Path(options.binary).resolve())
     with tempfile.TemporaryDirectory(prefix='sag-enterprise-program-') as temporary:
         root = Path(temporary)
         data = root / 'data'
@@ -209,7 +215,7 @@ def main():
                     grants = [{'member_id': owner.state['member_id'], 'level': 3}]
                     if level:
                         grants.append({'member_id': reader.state['member_id'], 'level': level})
-                    status, value = owner.call('folder/permissions', {'folder_id': folder_id,
+                    status, value = owner.call('folder/permissions', {'folder_id': folder_id, 'acl_version': owner.call('folder/permissions?folder_id='+folder_id)[1]['acl_version'],
                         'custom': True, 'grants': grants})
                     assert status == 200, value
 
@@ -229,6 +235,18 @@ def main():
                 wait_for(lambda: sum(bool(f['indexed']) for f in owner.call('workspace')[1]['files']) == 3)
                 wait_for(lambda: sum(bool(f['indexed']) for f in beta.call('workspace')[1]['files']) == 1)
 
+                if options.restrict_originals:
+                    status, policy = owner.call('download-policy')
+                    assert status == 200 and not policy['restrict_original_downloads']
+                    status, saved = owner.call('download-policy', {**policy, 'restrict_original_downloads': True})
+                    assert status == 200 and saved['restrict_original_downloads']
+                    document = next(f for f in reader.call('workspace')[1]['files'] if f['name'] == '机具清单.docx')
+                    params = urllib.parse.urlencode({'file_id': document['id'], 'revision': document['revision']})
+                    assert reader.call('file/download?' + params)[0] == 403
+                    status, preview = reader.call('file/preview?' + params)
+                    assert status == 200 and 'DocxUnique819' in preview['body']
+                    assert 'SyntheticContainerOnly' not in json.dumps(preview)
+                    print('PASS restricted DOCX preview shows indexed text only, original denied')
                 assert reader.call('api/keys/create', {'name': 'denied', 'folders': [project]})[0] != 200
                 assert owner.call('api/keys/create', {'name': 'empty', 'folders': []})[0] != 200
                 permission(project, 3)
@@ -250,6 +268,28 @@ def main():
                     return request(path, payload, headers, method)[:2]
 
                 assert program('/v1/folders', key='')[0] == 401
+                for route in ('member/handover?member_id=', 'platform/user/handover?user_id='):
+                    status, result = program('/enterprise/' + route + invited['member_id'])
+                    assert status in (401, 403) and 'managed_count' not in json.dumps(result)
+                if options.with_organization:
+                    from enterprise_organization_fixture import connect_departments
+                    query = {'query': '桥梁巡检', 'mode': 'fast'}
+                    before_status, before = program('/v1/search', query)
+                    assert before_status == 200 and 'PublicMarkerZX23' in json.dumps(before)
+                    org_id = connect_departments(owner, beta)
+                    after_status, after = program('/v1/search', query)
+                    for result in (before, after):
+                        visible_text = json.dumps(result)
+                        assert 'PublicMarkerZX23' in visible_text
+                        assert all(marker not in visible_text for marker in ('PrivateMarkerZX23', 'ForeignMarkerZX23'))
+                    assert after_status == 200
+                    for route, payload in [('organizations', None), ('organizations/' + org_id + '/members', None),
+                                           ('organizations', {'operation_id': str(uuid.uuid4()), 'name': '不得创建'})]:
+                        status, denied = program('/enterprise/' + route, payload)
+                        assert status in (401, 403) and org_id not in json.dumps(denied)
+                    assert len(owner.call('organizations')[1]) == 1
+                    print('PASS pre-existing key remains scoped and cannot act for organization')
+
                 status, roots = program('/v1/folders')
                 assert status == 200 and '受限' not in json.dumps(roots, ensure_ascii=False)
                 project_path = Path(roots['folders'][0]['path'])
@@ -450,7 +490,7 @@ def main():
                 assert owner.call('settings/operation', {'operation': 'set_index_paused', 'args': {'paused': False}})[0] == 200
                 permission(nested, 3)
                 wait_for(lambda: 'PublicMarkerZX23' in json.dumps(program('/v1/search', {'query': '桥梁巡检', 'mode': 'fast'})[1]))
-                assert owner.call('folder/permissions', {'folder_id': nested, 'custom': False, 'grants': []})[0] == 200
+                assert owner.call('folder/permissions', {'folder_id': nested, 'acl_version': owner.call('folder/permissions?folder_id='+nested)[1]['acl_version'], 'custom': False, 'grants': []})[0] == 200
                 scoped_cli('remove', str(project_path / '受限' / '私密巡检.md'), expected=1)
                 permission(project, 1)
                 scoped_cli('remove', str(public_path / '公开巡检.md'), expected=1)
@@ -600,6 +640,7 @@ def main():
                 search = json.dumps(mcp('tools/call', {'name': 'search',
                     'arguments': {'query': '桥梁巡检', 'mode': 'fast'}}), ensure_ascii=False)
                 assert '公开巡检' in search and 'PrivateMarkerZX23' not in search
+                assert 'ForeignMarkerZX23' not in search
 
                 wait_for(lambda: all(item['status'] not in ('pending', 'indexing') for item in owner.call('workspace')[1]['roots'])
                          and not owner.call('workspace')[1]['status']['tasks'])
@@ -661,8 +702,12 @@ def main():
                     # Use a different query so the successful request above cannot hit the Jev cache.
                     running = pool.submit(program, '/v1/search', {'query': '桥梁巡检 安全', 'mode': 'deep'})
                     assert DecisionFixture.started.wait(20), 'Decision request did not start'
+                    revoke_start_ns = time.time_ns()
                     permission(project, 0)
+                    revoke_ack_ns = time.time_ns()
                     status, result = running.result(timeout=10)
+                    print('API ACL revoke, acknowledgement, observed stop (ns), status:',
+                          revoke_start_ns, revoke_ack_ns, time.time_ns(), status)
                     assert status != 200 and 'PublicMarkerZX23' not in json.dumps(result)
                 DecisionFixture.release.set()
                 assert DecisionFixture.finished.wait(5)
@@ -676,8 +721,38 @@ def main():
                 assert status == 200 and used_keys[0]['last_used_at'] is not None
                 assert reader.call('api/keys/create', {'name': 'expired', 'folders': [project],
                                                        'expires_at': int(time.time()) - 1})[0] != 200
-                assert reader.call('api/keys/revoke', {'id': key_id})[0] == 200
+                # Hold a real MCP tools/call at the local decision service. Checking
+                # only tools/list after revocation would miss a stale in-flight result.
+                DecisionFixture.started.clear()
+                DecisionFixture.release.clear()
+                DecisionFixture.finished.clear()
+                mcp_call = {'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {
+                    'name': 'search', 'arguments': {'query': '桥梁巡检 桥面复核', 'mode': 'deep'}}}
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(program, '/mcp', mcp_call)
+                    try:
+                        assert DecisionFixture.started.wait(20), 'MCP decision request did not start'
+                        assert not pending.done()
+                        revoke_start_ns = time.time_ns()
+                        assert reader.call('api/keys/revoke', {'id': key_id})[0] == 200
+                        revoke_ack_ns = time.time_ns()
+                        status, result = pending.result(timeout=10)
+                        stopped_ns = time.time_ns()
+                        assert status == 401, (status, result)
+                        assert 'MarkerZX23' not in json.dumps(result)
+                        assert not DecisionFixture.finished.is_set()
+                        peer_status, peer = beta.call('workspace')
+                        assert peer_status == 200
+                        assert any(f['name'] == '异租户巡检.md' and f['indexed'] for f in peer['files'])
+                        print('MCP key revoke, acknowledgement, observed stop (ns), status:',
+                              revoke_start_ns, revoke_ack_ns, stopped_ns, status)
+                    finally:
+                        DecisionFixture.release.set()
+                assert DecisionFixture.finished.wait(5)
                 assert program('/v1/folders')[0] == 401
+                assert program('/mcp', {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list', 'params': {}})[0] == 401
+                print('Key revoke, acknowledgement, observed HTTP and MCP denial (ns):',
+                      revoke_start_ns, revoke_ack_ns, time.time_ns())
 
                 status, made = reader.call('api/keys/create', {'name': 'expires', 'folders': [project],
                                                                'expires_at': int(time.time()) + 4})
@@ -689,18 +764,24 @@ def main():
                 status, made = reader.call('api/keys/create', {'name': 'freeze', 'folders': [project]})
                 assert status == 200
                 frozen = made['key']
-                assert owner.call('platform/user/state', {'login': 'reader', 'enabled': False}, False)[0] == 200
+                def reader_version():
+                    return next(u['session_version'] for u in owner.call('platform/users', None, False)[1]
+                                if u['login'] == 'reader')
+
+                assert owner.call('platform/user/state', {'login': 'reader', 'enabled': False, 'session_version': reader_version()}, False)[0] == 200
                 assert program('/v1/folders', key=frozen)[0] == 401
                 scoped_cli('status', expected=1)
                 scoped_cli('--fast', '桥梁巡检', '--path', str(project_path), '--json', expected=1)
-                assert owner.call('platform/user/state', {'login': 'reader', 'enabled': True}, False)[0] == 200
+                assert owner.call('platform/user/state', {'login': 'reader', 'enabled': True, 'session_version': reader_version()}, False)[0] == 200
                 assert program('/v1/folders', key=frozen)[0] == 401
                 reader = Session('reader')
                 reader.select(tenant)
                 status, made = reader.call('api/keys/create', {'name': 'remove', 'folders': [project]})
                 assert status == 200
                 removed = made['key']
-                assert owner.call('member', {'member_id': reader.state['member_id'], 'action': 'remove'})[0] == 200
+                review = owner.call('member/handover?member_id=' + reader.state['member_id'])[1]
+                assert owner.call('member', {'member_id': reader.state['member_id'], 'action': 'remove',
+                                             'acl_version': review['acl_version']})[0] == 200
                 assert program('/v1/folders', key=removed)[0] == 401
                 status, invited = owner.call('invite', {'login': 'reader'})
                 assert status == 200

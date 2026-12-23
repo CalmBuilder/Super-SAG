@@ -133,7 +133,8 @@ def exercise(binary, direct, limit):
             stack.enter_context(stream(second))
         busy(second)
         assert Client(origin, cert).login("test-owner", password).switch(a).call("folders") is not None
-        first.call("member", {"member_id": member, "action": "remove"})
+        review = first.call("member/handover?member_id=" + member)
+        first.call("member", {"member_id": member, "action": "remove", "acl_version": review["acl_version"]})
         try:
             reader.call("folders")
         except RuntimeError as exc:

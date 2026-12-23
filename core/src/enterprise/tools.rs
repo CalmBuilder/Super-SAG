@@ -14,9 +14,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub(crate) const INDEXED_POSITION_GUIDANCE: &str = "line、spans 和 offset 指向索引正文。Excel 转换稿可能含新增表头分隔线或省略隐藏行，不能据此推算工作表原件的行号。引用 Excel 记录时，使用工作表、记录标识和原文引用；只有来源明确提供工作表原始行号时才写该行号。";
-pub(crate) const TABLE_TOTAL_GUIDANCE: &str = "只按符合条件的实际数据记录计数，排除表头、分隔线和同一记录的重复片段。引用编号、片段数量和索引行号都不能当作记录数。资料不足时直接说明缺少的依据，不附加与问题无关的统计。汇总、计数或去重时，给参与结论的每条表格记录提供可点击引用。可以在分组结论后依次写出各记录的 cite_as，例如 [2][3][4]。请展开每个引用标记，范围写法只能点击首尾。只引用直接支撑回答的资料，不要为说明某份文件与问题无关而列出或引用它。证据不足以支持全量结论时，说明已经核实的范围。";
-
 #[derive(Clone)]
 pub(crate) struct TenantTools {
     pub tools: SagTools,
@@ -69,6 +66,7 @@ impl TenantTools {
                 return Err(control::stale());
             }
             revisions.push(SourceRevision {
+                shared: self.access.proof(&file.id),
                 file_id: file.id.clone(),
                 revision: file.revision,
                 sha256: file.sha256.clone(),
@@ -87,10 +85,116 @@ impl TenantTools {
         Ok(())
     }
 
-    pub(crate) async fn call(&self, name: &str, mut arguments: Value) -> Result<Output> {
-        let mut tools = self.tools.clone();
+    pub(crate) async fn call(&self, name: &str, arguments: Value) -> Result<Output> {
+        if self.access.shared.is_empty() || !matches!(name, "list" | "grep" | "read" | "search") {
+            return self.one(name, arguments, self.tools.clone()).await;
+        }
+        self.access.check(&self.control, &self.scope)?;
+        let requested = arguments.get("path").and_then(Value::as_str);
+        let mut result: Option<Output> = None;
+        let groups = self.access.by_store();
+        let page_field = match name {
+            "grep" => Some(("matches", crate::sag_mcp::matches_size())),
+            "list" => Some(("items", crate::sag_mcp::page_size())),
+            _ => None,
+        }
+        .filter(|_| groups.len() > 1 && requested.is_none());
+        let start = arguments.get("offset").and_then(Value::as_u64).unwrap_or(0);
+        let mut skip = start;
+        let mut remaining = arguments
+            .get("length")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| page_field.map_or(0, |(_, size)| size as u64));
+        if page_field.is_some() && remaining == 0 {
+            return Err(control::invalid());
+        }
+        // Each owner's existing index runs the same tool. No pooled index, new scoring,
+        // or access to the source department's model configuration or credentials.
+        for docs in groups.into_values() {
+            if requested.is_some_and(|id| {
+                !docs
+                    .iter()
+                    .any(|p| self.file_at(p).is_ok_and(|f| f.id == id))
+            }) {
+                continue;
+            }
+            let mut tools = self.tools.clone();
+            if let Some(service) = self.access.store_for(&docs[0]) {
+                tools.store = service.store.clone();
+            }
+            tools.references.retain(|p| docs.contains(p));
+            tools.scope = docs;
+            let mut args = arguments.clone();
+            if let Some((field, _)) = page_field {
+                // Offset is global to this call. Find its position by consuming the
+                // earlier source's own pages, never by skipping it in every store.
+                let mut cursor = 0;
+                while skip > 0 {
+                    args["offset"] = json!(cursor);
+                    args["length"] = json!(skip);
+                    let probe = self.one(name, args.clone(), tools.clone()).await?;
+                    let n = probe.data[field]
+                        .as_array()
+                        .ok_or_else(control::stale)?
+                        .len() as u64;
+                    cursor += n;
+                    skip = skip.saturating_sub(n);
+                    if n == 0 || probe.data["has_more"] != true {
+                        break;
+                    }
+                }
+                args["offset"] = json!(cursor);
+                args["length"] = json!(remaining.max(1));
+            }
+            let mut part = self.one(name, args, tools).await?;
+            if let Some((field, _)) = page_field {
+                let n = part.data[field]
+                    .as_array()
+                    .ok_or_else(control::stale)?
+                    .len() as u64;
+                if let Some(previous) = result.as_mut() {
+                    let over_limit = name == "grep"
+                        && previous.data["returned_characters"].as_u64().unwrap_or(0)
+                            + part.data["returned_characters"].as_u64().unwrap_or(0)
+                            > previous.data["character_limit"]
+                                .as_u64()
+                                .unwrap_or(u64::MAX);
+                    if n > 0 && (remaining == 0 || over_limit) {
+                        previous.data["has_more"] = json!(true);
+                        if name == "grep" {
+                            previous.data["truncated"] = json!(true);
+                        }
+                        break;
+                    }
+                }
+                remaining = remaining.saturating_sub(n);
+                part.data["offset"] = json!(start);
+            }
+            if let Some(previous) = result.as_mut() {
+                merge(previous, part, name)?;
+            } else {
+                result = Some(part);
+            }
+            if result.as_ref().is_some_and(|r| r.data["has_more"] == true) {
+                break;
+            }
+        }
+        if let (Some((field, _)), Some(out)) = (page_field, result.as_mut()) {
+            let n = out.data[field].as_array().ok_or_else(control::stale)?.len() as u64;
+            out.data["next_offset"] =
+                json!((out.data["has_more"] == true).then_some(start.saturating_add(n)));
+        }
+        self.access.check(&self.control, &self.scope)?;
+        result.ok_or_else(control::missing)
+    }
+
+    async fn one(&self, name: &str, mut arguments: Value, mut tools: SagTools) -> Result<Output> {
         if name == "list" {
-            tools.scope = self.access.documents.values().cloned().collect();
+            tools.scope = tools
+                .scope
+                .iter()
+                .filter_map(|p| self.access.documents.get(p).cloned())
+                .collect();
             tools.scope.sort();
         }
         if let Some(id) = arguments.get("path").and_then(Value::as_str) {
@@ -109,32 +213,20 @@ impl TenantTools {
         }
         let check = |candidates: &[Candidate], evidence: &[Candidate]| {
             self.remember(candidates.iter().chain(evidence).map(|c| c.path.as_str()))?;
-            self.control.read_scoped(&self.scope, |_, _| Ok(()))
+            self.access.check(&self.control, &self.scope)
         };
         let mut output = tools.execute_authorized(name, arguments, &check).await?;
         let mut paths = Vec::new();
         self.replace_paths(&mut output.data, &mut paths)?;
         self.remember(paths.iter().map(String::as_str))?;
-        let mut has_converted_source = false;
         for candidate in &mut output.sources {
             let file = self.file_at(&candidate.path)?;
             let original = store::path_text(&file.path)?;
-            has_converted_source |= candidate.path != original;
-            candidate.source_path = Some(original);
+            candidate.source_path = self.access.shared.is_empty().then_some(original);
             candidate.path = file.id.clone();
             candidate.title = file.name.clone();
         }
-        if has_converted_source {
-            output.data["source_positions"] = json!({
-                "basis": "indexed_text",
-                "explanation": INDEXED_POSITION_GUIDANCE,
-            });
-        }
-        if let Some(Value::String(instruction)) = output.data.get_mut("table_citation_instruction") {
-            instruction.push(' ');
-            instruction.push_str(TABLE_TOTAL_GUIDANCE);
-        }
-        self.control.read_scoped(&self.scope, |_, _| Ok(()))?;
+        self.access.check(&self.control, &self.scope)?;
         Ok(output)
     }
 
@@ -162,4 +254,55 @@ impl TenantTools {
         }
         Ok(())
     }
+}
+
+// Preserve the original ordering within each source and adjust only the indices
+// that address the combined evidence array.
+fn merge(out: &mut Output, mut part: Output, name: &str) -> Result<()> {
+    let field = match name {
+        "list" => "items",
+        "grep" => "matches",
+        "search" => "locations",
+        _ => return Err(control::invalid()),
+    };
+    let mut rows = part.data[field]
+        .take()
+        .as_array()
+        .cloned()
+        .ok_or_else(control::stale)?;
+    for row in &mut rows {
+        if let Some(i) = row.get("source_index").and_then(Value::as_u64) {
+            row["source_index"] = json!(i + out.sources.len() as u64);
+        }
+    }
+    out.data[field]
+        .as_array_mut()
+        .ok_or_else(control::stale)?
+        .extend(rows);
+    if let Some(instruction) = part.data.get("table_citation_instruction") {
+        out.data["table_citation_instruction"] = instruction.clone();
+    }
+    if name != "search" {
+        if part.data["has_more"] == true {
+            out.data["has_more"] = json!(true);
+        }
+        if out.data["has_more"] == true {
+            out.data["next_offset"] = json!(
+                out.data["offset"].as_u64().unwrap_or(0)
+                    + out.data[field].as_array().unwrap().len() as u64
+            );
+        }
+        if name == "grep" {
+            out.data["returned_characters"] = json!(
+                out.data["returned_characters"].as_u64().unwrap_or(0)
+                    + part.data["returned_characters"].as_u64().unwrap_or(0)
+            );
+            if part.data["truncated"] == true {
+                out.data["truncated"] = json!(true);
+            }
+        }
+    }
+    out.sources.extend(part.sources);
+    out.trace.extend(part.trace);
+    Ok(())
 }

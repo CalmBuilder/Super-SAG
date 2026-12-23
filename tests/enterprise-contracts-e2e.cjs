@@ -115,7 +115,10 @@ async function sign(login){
 }
 async function good(promise,code=200){const r=await promise;assert.equal(r.status,code,JSON.stringify(r.value));return r.value;}
 function folder(session,name,parent_id=null,operation_id=randomUUID(),manager_id){return good(session.request('folder/create',{name,parent_id,operation_id,manager_id})).then(r=>r.folder_id);}
-function grant(session,folder_id,custom,grants){return session.request('folder/permissions',{folder_id,custom,grants});}
+async function grant(session,folder_id,custom,grants){
+ const {acl_version}=await good(session.request(alias('folder/permissions','folder_id',folder_id)));
+ return session.request('folder/permissions',{folder_id,custom,grants,acl_version});
+}
 function alias(route,key,value){return route+'?'+new URLSearchParams({[key]:value});}
 
 async function checkBrowserDownloadRevocation(owner,reader,target,member,file,source,marker){
@@ -258,7 +261,11 @@ async function checkDownloadRevocation(owner, reader, tenantOwner, parent, membe
  reader.state=await good(reader.request('accept',{member_id:mem},false));
  helper.state=await good(helper.request('accept',{member_id:helperId},false));
  await good(reader.select(alpha));await good(helper.select(alpha));
- await good(owner.request('member',{member_id:helperId,action:'admin'}));
+ async function promote(actor,member_id){
+  const {acl_version}=(await good(actor.request('members'))).find(row=>row.id===member_id);
+  await good(actor.request('member',{member_id,action:'admin',acl_version}));
+ }
+ await promote(owner,helperId);
  assert.equal((await good(helper.request('session',undefined,false))).memberships[0].role,'admin');
  record('C01','开通重试保留 ID，邀请只由本人确认，随后可指派管理员');
  const ares=await folder(owner,'项目同名');
@@ -267,7 +274,7 @@ async function checkDownloadRevocation(owner, reader, tenantOwner, parent, membe
  const bmem=(await good(bowner.request('invite',{login:'reader'}))).member_id;
  await good(reader.request('accept',{member_id:bmem},false));
  const bReader=await sign('reader');await good(bReader.select(beta));
- await good(bowner.request('member',{member_id:bmem,action:'admin'}));
+ await promote(bowner,bmem);
  assert.equal((await good(bReader.request('session',undefined,false))).memberships.find(m=>m.tenant_id===beta).role,'admin');
  assert.deepEqual(await good(helper.request('folders')),[]);
  await good(bReader.request(alias('files','folder_id',ares)),404);
@@ -400,7 +407,8 @@ async function checkDownloadRevocation(owner, reader, tenantOwner, parent, membe
  record('C06','撤权后阻止模型接收新增证据，取消已有流并清除历史入口；按请求 ID 保留时点');
  if(downloadGateDir)await checkDownloadRevocation(owner,reader,bowner,ares,mem);
  const retainedMember=reader.state.member_id;
- await good(owner.request('member',{member_id:retainedMember,action:'remove'}));
+ const removeReview=await good(owner.request(alias('member/handover','member_id',retainedMember)));
+ await good(owner.request('member',{member_id:retainedMember,action:'remove',acl_version:removeReview.acl_version}));
  await good(reader.request('folders'),409);
  await good(bReader.request('folders'));
  const again=(await good(owner.request('invite',{login:'reader'}))).member_id;
@@ -416,7 +424,8 @@ async function checkDownloadRevocation(owner, reader, tenantOwner, parent, membe
  const newFile=await owner.upload(child,'验证标记.md','重新上传的资料');
  assert.notEqual(newFile.id,original.id); assert.equal(newFile.revision,1); assert(fs.existsSync(disk));
  record('C04','删除原件立即阻断读取并清除磁盘原件，同名新上传分配新 ID');
- await good(owner.request('member',{member_id:helperId,action:'owner'}));
+ const ownerReview=await good(owner.request(alias('member/handover','member_id',owner.state.member_id)));
+ await good(owner.request('member',{member_id:helperId,action:'owner',acl_version:ownerReview.acl_version}));
  assert.equal((await good(helper.request('session',undefined,false))).memberships.find(x=>x.tenant_id===alpha).role,'owner');
  const paused=cli(['freeze','--login','helper']);assert(paused.includes(alpha));
  await good(helper.request('session',undefined,false),401);
@@ -424,7 +433,11 @@ async function checkDownloadRevocation(owner, reader, tenantOwner, parent, membe
  owner.state=await good(owner.request('session',undefined,false));
  await good(owner.select(alpha),403);
  assert((await good(bowner.request('session',undefined,false))).memberships.some(x=>x.tenant_id===beta));
- cli(['recover','--tenant-id',alpha,'--owner','owner']);
+ const preview=JSON.parse(cli(['recover','--tenant-id',alpha,'--preview']));
+ assert.equal(preview.tenant_id,alpha);
+ assert.equal(preview.owner.valid,false);
+ assert.deepEqual(preview.missing_managers,[]);
+ cli(['recover','--tenant-id',alpha,'--acl-version',String(preview.acl_version),'--owner','owner']);
  const clean=await sign('owner');await good(clean.select(alpha));
  record('C01','正常所有权交接，冻结唯一所有者暂停单村，部署者交接后恢复');
  assert(!modelEvents.some(x=>x.fixture_error),JSON.stringify(modelEvents.filter(x=>x.fixture_error)));

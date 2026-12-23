@@ -113,7 +113,15 @@ def main():
             member=old('invite',{'login':'reader'},scoped)['member_id']
             reader=client()
             reader('login',{'login':'reader','password':password})
-            reader('accept',{'member_id':member})
+            accepted = reader('accept', {'member_id': member})
+            selected = reader('switch', {'tenant_id': first, 'scope_version': accepted['scope_version']})
+            reader_scope = {'X-Sag-Tenant': first, 'X-Sag-Scope': str(selected['scope_version'])}
+            fid = folder['folder_id']
+            panel = old('folder/permissions?folder_id=' + fid, headers=scoped)
+            # A real direct manager grant must disappear with the ended membership.
+            old('folder/permissions', dict(folder_id=fid, custom=True, acl_version=panel['acl_version'],
+                grants=[dict(member_id=mid, level=3) for mid in (state['member_id'], member)]), scoped)
+            grant_id = fid + '/' + member
             made=old('api/keys/create',{'name':'fixture','folders':[folder['folder_id']]},scoped)
             key_id=old('api/keys',headers=scoped)[0]['id']
             def program():
@@ -132,6 +140,8 @@ def main():
                     break
                 assert time.monotonic()<deadline, 'synthetic file was not indexed'
                 time.sleep(.5)
+            assert reader('file/download?file_id=' + item['id'], headers=reader_scope) == payload
+            assert reader('folder/permissions?folder_id=' + fid, headers=reader_scope)['grants']
             app('backup', '--output', str(archive), ok=False)
             assert not archive.exists()
             app('stop'); running = False
@@ -146,9 +156,11 @@ def main():
             app('backup', '--output', str(archive), ok=False)
             assert digest(archive) == result['sha256']
             app('start'); running=True
-            old('platform/user/state',{'login':'lost','enabled':False})
+            lost=old('platform/user/handover?user_id='+user_ids['lost'])
+            old('platform/user/state',{'login':'lost','enabled':False,'session_version':lost['session_version']})
             old('api/keys/revoke',{'id':key_id},scoped)
-            old('member',{'member_id':member,'action':'remove'},scoped)
+            review=old('member/handover?member_id='+member,headers=scoped)
+            old('member',{'member_id':member,'action':'remove','acl_version':review['acl_version']},scoped)
             app('stop'); running=False
             data.rename(root/'before-restore')
             app('verify-backup', str(archive), '--sha256', '0'*64, ok=False)
@@ -188,9 +200,11 @@ def main():
             listing = json.loads(app(*args_review,'--list'))
             assert {i['type'] for i in listing['items']} >= {'restore','password','system_admin','tenant','membership',
                                                             'folder','grant','credential','enterprise-ca','server'}
+            assert any(i['type'] == 'grant' and i['id'] == grant_id and i['level'] == 3
+                       for i in listing['items'])
             decisions = root/'decisions.json'
             entries = [dict(type=i['type'],id=i['id'],decision='isolate' if i['type']=='credential' else
-                            'revoke' if i['type']=='key' or i['id'] in (member,user_ids['lost']) else 'retain',
+                            'revoke' if i['type']=='key' or i['id'] in (member, grant_id, user_ids['lost']) else 'retain',
                             evidence='ticket-71',owner='test-owner',at=int(time.time())) for i in listing['items']]
             command = (*args_review,'--decisions',str(decisions))
             def submit(rows, ok=False):
@@ -209,8 +223,10 @@ def main():
             assert json.loads(submit(entries[::-1],True))==reviewed
             with closing(sqlite3.connect(control.as_uri()+'?immutable=1',uri=True)) as db:
                 assert not db.execute('SELECT * FROM sessions').fetchall()
+                assert db.execute('SELECT state FROM tenant_members WHERE id=?', (member,)).fetchone() == ('ended',)
+                assert not db.execute('SELECT 1 FROM folder_permissions WHERE member_id=?', (member,)).fetchone()
                 assert db.execute("SELECT count(*) FROM audit_logs WHERE action='restore_reviewed' AND stage='completed'").fetchone()==(1,)
-                assert db.execute('PRAGMA user_version').fetchone()==(2,)
+                assert db.execute('PRAGMA user_version').fetchone()==(6,)
             app('start',ok=False)
             submit([dict(r,evidence='changed') for r in entries])
             assert json.loads(app('diagnose',ok=False))['phase']=='isolated'
@@ -293,6 +309,8 @@ def main():
             headers={'X-Sag-Tenant':first,'X-Sag-Scope':str(auth['scope_version'])}
             downloaded=owner('file/download?file_id='+item['id'],headers=headers)
             assert hashlib.sha256(downloaded).digest()==hashlib.sha256(payload).digest()
+            print('PASS C2 departed manager grant removed, archive, review and original SHA-256:',
+                  result['sha256'], reviewed['review_sha256'], hashlib.sha256(downloaded).hexdigest())
             assert item['id'] in json.dumps(owner('search',{'mode':'quick','query':'PersistentBackupMarker718'},headers))
             app('stop'); running=False
             print('PASS C2 release, digest/identity/lock/drift, two interruptions, one audit, manual start, old session, password, membership and key denied, download and search')

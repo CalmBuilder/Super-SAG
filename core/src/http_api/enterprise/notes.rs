@@ -115,6 +115,14 @@ pub(super) fn save(http: &Http, caller: &Scope, input: Save, request: &str) -> R
     let history_lock = http.history_lock(caller)?;
     let _history_access = history_lock.try_read().map_err(|_| control::stale())?;
     let mut chat = http.library.chat(&http.control, caller, &service, &access, &input.conversation_id)?;
+    // Local-only access above already rejects a remote dependency. Also reject
+    // unsupported historical turns whose scope or evidence has no local proof.
+    for (turn, sources) in chat.conversation.messages.iter().zip(&chat.sources).take(input.message_index.saturating_add(1)) {
+        if sources.iter().any(|s|s.shared.is_some()) || turn.scope.iter().chain(&turn.references).any(|s|SearchAccess::is_shared(s))
+            || turn.evidence.iter().any(|c|!sources.iter().any(|s|s.file_id==c.path && s.indexed_sha256==c.hash)) {
+            return Err(control::denied());
+        }
+    }
     let message = chat.conversation.messages.get(input.message_index).ok_or_else(control::missing)?;
     if message.status != "complete" || message.answer.trim().is_empty() || message.help { return Err(control::invalid()); }
     let mut dependencies = Vec::new();

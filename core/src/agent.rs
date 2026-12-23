@@ -203,8 +203,43 @@ fn sources_fit(
     tokens(base, definitions) + models::estimate(&json!(content)) + 128 <= budget
 }
 
+// Excel spans address the text used by the reader. Worksheet coordinates
+// cannot be inferred from them (headers, hidden rows and sheets can differ).
+fn excel_source(c: &Candidate) -> bool {
+    use std::path::Path;
+    // A shared file can have an opaque path and only its original title.
+    let path = Path::new(c.source_path.as_deref().unwrap_or(&c.title));
+    crate::anydoc::is_excel(path)
+        || (c.source_path.is_none() && crate::docling::converted_markdown(Path::new(&c.path))
+            && path.file_stem().is_some_and(|stem| crate::anydoc::is_excel(Path::new(stem))))
+}
+
+fn link_locations(data: &mut Value, ids: &[usize], evidence: &[Candidate]) {
+    for key in ["matches", "locations"] {
+        if let Some(matches) = data.get_mut(key).and_then(Value::as_array_mut) {
+            matches.retain_mut(|matched| {
+                let index = matched["source_index"].as_u64().unwrap() as usize;
+                let id = ids[index];
+                if id == 0 { return false; }
+                let fields = matched.as_object_mut().unwrap();
+                fields.remove("source_index");
+                if fields.contains_key("line") && excel_source(&evidence[id - 1]) {
+                    fields.remove("line");
+                }
+                fields.insert("source_id".into(), json!(id));
+                true
+            });
+        }
+    }
+}
+
 fn source(id: usize, c: &Candidate) -> Value {
-    let mut source = json!({"source_id":id,"title":c.title,"path":c.path,"heading":c.heading,"content":c.content,"spans":c.source_spans,"version":c.hash});
+    let mut source = json!({"source_id":id,"title":c.title,"path":c.path,"heading":c.heading,"content":c.content,"version":c.hash});
+    if excel_source(c) {
+        source["worksheet_row"] = Value::Null;
+    } else {
+        source["spans"] = json!(c.source_spans);
+    }
     if c.table_row {
         source["cite_as"] = json!(format!("[{id}]"));
     }
@@ -813,15 +848,9 @@ where
                         omitted -= 1;
                     }
                     let mut data=output.data;
-                    for key in ["matches","locations"] {
-                        if let Some(matches)=data.get_mut(key).and_then(Value::as_array_mut) {
-                            matches.retain_mut(|matched| {
-                                let index=matched["source_index"].as_u64().unwrap() as usize;
-                                matched.as_object_mut().unwrap().remove("source_index");
-                                matched["source_id"]=json!(ids[index]);
-                                ids[index]!=0
-                            });
-                        }
+                    link_locations(&mut data, &ids, &proposed);
+                    if sources.iter().any(|s| s.get("worksheet_row").is_some()) {
+                        data["worksheet_location"] = json!("原表行号未知。按列名和单元格内容引用，不能从片段顺序、偏移量或引用编号推算行号。");
                     }
                     data["sources"]=json!(sources);
                     data["omitted_sources"]=json!(omitted);
@@ -1053,6 +1082,46 @@ mod tests {
             hash: "unchanged".into(),
         }
     }
+    #[test]
+    fn workbook_locations_stay_in_the_reader() {
+        let mut sheet = candidate(1, "| Asset | Count |\n|---|---|\n| ZX | 5 |");
+        sheet.source_path = Some("/kb/report.xlsx".into());
+        sheet.title = "report.xlsx.md".into();
+        sheet.path = "/kb/.sag-converted/report.xlsx.md".into();
+        sheet.table_row = true;
+        sheet.source_spans = vec![crate::types::SourceSpan {
+            start_byte: 30, end_byte: 40, start_line: 3, end_line: 3, start_column: 1, end_column: 11,
+        }];
+        let check = |c: &Candidate| {
+            let value = source(2, c);
+            assert_eq!(value.get("worksheet_row"), Some(&Value::Null));
+            assert!(value.get("spans").is_none());
+            assert_eq!(value["content"], c.content);
+            assert_eq!(value["cite_as"], "[2]");
+            assert_eq!(c.source_spans[0].start_line, 3);
+        };
+        check(&sheet);
+        sheet.source_path = None;
+        check(&sheet);
+        sheet.path = "shared-opaque".into();
+        sheet.title = "report.XLSX".into();
+        check(&sheet);
+        let mut plain = sheet.clone();
+        plain.title = "report.xlsx.md".into();
+        plain.path = "/kb/report.xlsx.md".into();
+        let value = source(1, &plain);
+        assert_eq!(value["spans"][0]["start_line"], 3);
+        assert!(value.get("worksheet_row").is_none());
+        // The first match reuses the second source. Omitted matches have ID zero.
+        let mut data = json!({"matches":[
+            {"source_index":0,"line":3,"offset":30},
+            {"source_index":1,"line":7},
+            {"source_index":2,"line":8}
+        ]});
+        link_locations(&mut data, &[2, 1, 0], &[plain, sheet]);
+        assert_eq!(data["matches"], json!([{"source_id":2,"offset":30},{"source_id":1,"line":7}]));
+    }
+
     fn call(id: &str, query: &str) -> Vec<Value> {
         let args = json!({"query":query}).to_string();
         let cut = args.char_indices().nth(args.chars().count() / 2).unwrap().0;

@@ -57,7 +57,55 @@ The Windows, macOS, and Linux desktop apps continue to serve personal knowledge 
 
 `./app.sh init` makes the first account a system administrator and owner of the first tenant. For an existing enterprise instance, a deployment operator can run `./app.sh enterprise --data-dir /srv/super-sag-enterprise system-admin grant --login USERNAME`. Use `system-admin revoke --login USERNAME` to remove the privilege. The last enabled system administrator is protected.
 
-After signing in, a system administrator can open **System administration** before choosing a workspace. After choosing one, open **Settings → System administration** in the existing workspace. The **Users** and **Tenants** pages create accounts, freeze or unfreeze accounts, create tenants with an initial owner, and pause or resume tenants. Transfer ownership and folder management before freezing an account that would leave a tenant without a manager.
+After signing in, a system administrator can open **System administration** before choosing a workspace. Inside a workspace, open **Settings → System administration** in the published 0.1.5 release or **Enterprise management** in the sidebar in development builds. Use **Users** to create, freeze or unfreeze accounts. Use **Tenants** to create a tenant with an initial owner, pause it or resume it. Transfer ownership and folder management before freezing an account that would leave a tenant or folder without a manager.
+
+### Enterprise management and organizations (development build)
+
+Open **Enterprise management** and check the workspace at the top. Each workspace represents a department. The navigation on the left lists the actions you can take. On a narrow screen, use the section picker at the top. The back arrow returns you to your previous screen and preserves your question draft. Personal preferences, models and search remain in **Settings**.
+
+- System administrators open the account form with **Users → Create user**. Use **Manage members** for employee invitations. Employees must accept their own invitations before entering the department.
+- In the lead department, an owner or administrator opens **Organizations → Create organization** and enters the company name. The invite code appears only on creation or when you select **Issue new code**. Send it privately to the intended department manager. It expires after seven days. Issuing a new code immediately invalidates the previous one.
+- Owners and administrators in other departments select **Join organization**, enter the code and choose **Preview**. Check the current department and target company. By default, confirming joins the department with the **Read-only** role. If **Require approval to join** is on, select a role and submit a request for review.
+- To review requests, you must own or administer a department that has the administrator role in the organization. Under **Join requests**, check the department, requested role and approved role before approving or rejecting. If someone else changed the organization, use **Refresh** and check again before proceeding.
+
+![Departments, lead department and organization roles in Enterprise management](/images/product-enterprise-organizations-en.png)
+
+Employees can view the organizations their department has joined. **Folder access** still governs local content. Eligible departments can read existing shares when they join an organization. Leaving or removing a department requires confirmation. The lead department cannot leave or be removed.
+
+### Read-only sharing across departments (development build)
+
+**Check the audience first.** Other active departments in this organization and departments joining later may read the files. Keep files intended for a specific project team in a folder with independent permissions.
+
+1. The source department needs the editor or administrator role in the organization. As a folder manager, go to **Enterprise management → Folder access → Manage sharing**. Select the organization and folder, review the included folders and click **Request sharing**. A pending request grants no access.
+2. A department owner or administrator who also manages the folder opens **Sharing records → Review scope**. Check the folder list, current recipients and the notice about future members. Requesters who hold both permissions may approve their own requests.
+3. By default recipients can read text and run name or quick searches. For Q&A and deep search, use **Add model permission** separately for each destination. Enter the full endpoint URL, model name and proxy that the recipient actually uses. Enter `direct` for a direct connection. Never enter keys or passwords. Review and click **Confirm sharing**.
+4. To stop sharing, select **Withdraw share → Confirm withdrawal** on the corresponding record. Sharing again requires a new request and approval. If the scope changes or the outcome is unclear, click **Refresh** and check the records.
+
+![An approver checks included folders, recipients and model permissions before sharing](/images/product-enterprise-sharing-publish-en.png)
+
+**In the receiving department**, open Q&A or Search and click the scope button beneath the input. Expand **Organization sharing**. Check the source department, folder and your department’s role. Click **Read text** to preview the content. Select the files and click **Apply**. To include local content, also select local folders. **All files in this department** clears shared selections.
+
+![A recipient selects a shared file and reads its text in the scope picker](/images/product-enterprise-sharing-select-en.png)
+
+Conversations that use shared content cannot be saved as notes. Reopening history and following citations require current access. Withdrawal blocks further access on the server. The connected browser closes affected citations on its next access check. Content already seen cannot be recalled.
+
+**Folder sharing preview (development API).** Folder managers can use the current department web session to call `GET /enterprise/folder/share-preview?folder_id=…&organization_id=…`. The department needs editor or admin status in the organization. The `folder_ids` list includes the selected folder and its inheriting descendants. Independently authorized subtrees are excluded. Only folder managers who also own or administer the department see `recipients`, the other active departments in the organization. Future members may also become recipients. Preview neither publishes a share nor grants file access.
+
+**Folder sharing records (development API).** Use the current department web session to call `GET /enterprise/folder/shares?organization_id=…`. It lists pending and active records you may manage or withdraw. Withdrawal rights alone reveal no source folder details. After confirmation, eligible recipients can read indexed text in their own department web session.
+
+Submit JSON to `POST /enterprise/folder/shares` with a new UUID `operation_id`, current `acl_version` and `organization_version`. The response contains `share_id` and `version`. An identical retry by the same member only returns the original receipt. Check the list for current status. On a version conflict (409), review again and use a new operation ID.
+
+- For `action=apply`, a folder manager submits `organization_id` and `folder_id`. A pending request grants no access.
+- For `action=confirm`, the department owner or administrator must also manage the folder. A qualified applicant may confirm their own request. Refresh the preview after applying. Supply `share_id`, `version`, the returned `folder_ids` and `recipient_ids` taken from `recipients` in order using each department ID. The server checks both people, the scope and the audience again. Approval records viewer access with model use disabled by default.
+- For `action=revoke`, submit `share_id` and `version`. A current source folder manager, department owner or administrator may withdraw. An owner or administrator from another department also needs the organization admin role.
+
+New inheriting subfolders join their parent's scope. Independent permissions remove the entire subtree from the parent share. Restoring inheritance does not add it back. Withdraw, reapply and confirm to expand an existing scope. Leaving, removal or demotion to viewer withdraws the source membership’s shares and pending applications. Rejoining cannot restore old records.
+
+**Reading shared text (development API).** Call `GET /enterprise/shared` from the recipient department. Each indexed item includes `source_tenant_id`, the shared `file_id`, `source_name`, `folder_name` and the organization roles in `organizations`. The browser checks for access changes through `GET /enterprise/shared/version`. Files with the same name and original ID in different departments remain distinct. Use `GET /enterprise/file/preview?file_id=…` to read text. A citation may also specify `revision` and `indexed_sha256`. Sharing excludes original downloads, managed images, source notes, editing, resharing and program access.
+
+Explicitly select shared file IDs in `scope` for `POST /enterprise/search` or `POST /enterprise/ask`. Without a shared selection the default scope remains local. Queries use each source’s existing index and preserve its ordering. Name and quick searches require no model consent. Shared hits cannot feed local automatic summaries. Withdrawal, rejoining or a version change may invalidate prior IDs and associated history. Refresh the list.
+
+**Model consent for shared text.** The optional `models` array on confirmation defaults to empty, blocking outbound model requests. Each entry specifies the complete destination `url` including the endpoint path, `model` and `proxy`. Use `direct` for direct access. For a proxy specify the scheme, host and port without a path, credentials or trailing slash. Check the answer and deep search destinations separately. Every source must permit the actual destination. You can still read authorized text when model use is blocked. Shared and mixed answers cannot be saved as notes.
 
 ### Account security and password recovery
 
@@ -68,6 +116,8 @@ To **Change password**, enter your current password, then enter a different new 
 If a user forgets their password, a system administrator can open **System administration → User management → Reset password** for another account. Verify the person's identity, enter your own administrator password and confirm the new password. Deliver it securely and ask the user to change it promptly. The account can use it immediately if enabled. If a request times out, check the account before trying again. Refresh the list after a version conflict.
 
 Resetting a password or freezing an account signs the user out across tenants, revokes keys and disables linked online and Agent jobs. A reset preserves roles and frozen status. For suspected exposure, freeze first, reset while frozen and verify identity before unfreezing. Unfreezing does not restore keys or jobs. Re-saving a disabled job cannot reactivate it.
+
+**Check access before unfreezing.** Freezing an account preserves department membership and folder grants. In 0.1.5, when an operator replaces the owner of a paused department, the former owner becomes a department administrator. Adding a folder manager can leave the previous grant in place. Before reactivating the account, have the department owner and folder managers review and revoke duties already handed over. For a departing employee, keep the account frozen, remove each membership and withdraw pending invitations.
 
 **Resume task** is available to the original creator in the original tenant's online connection or Agent artifacts view. Check the source, destination, outbound policy and credentials, then select **Resume task** and **Confirm resumption**. This restores the previous schedule. The server checks current identity, role, folders, network policy and local credential configuration. The remote provider validates credentials during sync. Refresh after any further permission change. Manually disabled or deleted tasks and tasks belonging to a former membership cannot be resumed. Create a new task after rejoining.
 
@@ -118,7 +168,7 @@ Keep the combined upstream pools of all proxy processes within the service limit
 
 Configure a connection under **Settings → Data sources** in the current workspace, and choose a destination folder you can write to. The creator manages the connection; tenant owners and administrators who can write to that folder can manage it too. Imported content is registered in that tenant's folder. If a member has edited a destination file, sync reports a conflict and keeps their changes. Scheduled jobs use the configuring member's tenant and folder permissions. They cannot continue writing after that member is demoted, disabled, or loses folder write access. Removing a connection keeps imported files.
 
-Internal API access is disabled by default for enterprise data sources. A system administrator can enable it under **Settings → System administration → Data source network**. A member with write access to the destination must also select **Allow local network API** in the individual connection. Turning off the system switch stops affected syncs. The switch applies to the enterprise service and does not change personal-mode settings.
+Internal API access is disabled by default for enterprise data sources. After selecting a workspace, a system administrator can enable it under **Settings → System administration → Data source network** in the published 0.1.5 release or **Enterprise management → Data source network** in development builds. A member with write access to the destination must also select **Allow local network API** in the connection. Turning off the system switch stops affected syncs. The switch applies to the enterprise service and does not change personal-mode settings.
 
 Feishu and Lark data sources are not yet available in the enterprise web app; their entries show **Not yet available**. The Windows, macOS, and Linux personal desktop apps retain their existing Feishu and Lark data source workflows.
 
@@ -129,6 +179,80 @@ The API source and [Agent artifact import](/en/docs/data-sources#agent-artifacts
 Personal and enterprise modes share the Super-SAG workspace. After signing in, use the workspace button in the top right to switch tenants or open member management. On a narrow screen, the globe icon opens the same controls.
 
 - The first account owns the first tenant. System administrators create users on the web. Tenant owners and administrators invite members, who accept their invitations in the browser. File access follows the selected tenant and folder permissions. System administration alone does not grant access to tenant files.
+
+### Handover checklist (development builds)
+
+Review an employee's responsibilities before a transfer or departure. Opening or refreshing the checklist leaves ownership, membership, keys and jobs unchanged. The published 0.1.5 release does not include this screen.
+
+- **System administrators** open **Enterprise management → Users** and select **Handover checklist** on a user row. It shows roles and counts by department, including paused departments and pending invitations. It omits ended memberships and folder names.
+- **Department owners** can review everyone in their department under **Enterprise management → Manage members**. **Department administrators** can review themselves and ordinary members. **Ordinary members** open **Enterprise management → My handover checklist** to review their own duties.
+- **Sole manager** counts independent folders without another eligible direct manager. If a folder is still being created, wait for completion or contact the operator. The checklist also counts active jobs and valid keys. Reopen it after switching departments.
+
+Here the employee manages two folders. The viewer can manage only the travel expenses folder, so only that name appears. The other folder contributes to the total. A department role grants no additional access to folder contents.
+
+![Development checklist showing the one folder the viewer manages out of two](/images/product-enterprise-handover-en.png)
+
+### Normal handover and departure (development builds)
+
+When an employee moves from Finance to Engineering, first verify that their Engineering membership is active. If needed, Engineering invites them and they accept. Assign access there separately. Files, indexes and private conversations stay in Finance.
+
+1. **Hand over folders.** A current folder manager opens **Enterprise management → Folder access**, selects the independent folder and its successor, chooses **Manage**, and clicks **Add grant**. This includes read access to the folder and subfolders that inherit its permissions. Check the scope, save and reopen to verify. You can remove the previous manager in the same save if at least one active, enabled manager remains. Keep unrelated grants and the independent access mode.
+2. **Transfer department ownership.** If the employee owns Finance, they select the successor under **Manage members**, click **Transfer ownership**, review their own checklist and confirm. The former owner becomes an administrator. Folder permissions stay unchanged.
+3. **End membership in Finance.** Owners can remove anyone except the owner. Administrators can remove ordinary members. Non-owners can also choose **Leave workspace** in the workspace switcher. Confirmation revokes direct grants and keys, stops tasks and clears that selection in open sessions. Other departments stay available. Rejoining requires a new invitation.
+4. **Complete departure.** Remove each membership or select **Withdraw invitation**. Resume paused departments before finishing there. Have the operator transfer system administration separately. Finally, another system administrator reviews the employee in **Users** and suspends their account. The checklist reloads automatically. Resolve any remaining memberships and invitations. Temporary suspension retains grants, so review access before reactivation.
+
+![Adding a manager to Travel Expenses with a read access notice before saving](/images/product-enterprise-handover-grant-en.png)
+
+**Concurrent edits.** If information has changed, reopen the checklist or folder access panel and review the latest state before confirming. After a connection failure, check the current state and audit log. Skip completed steps. Ask the current manager to verify if you no longer have access.
+
+**Changing member roles in development builds.** Department owners can promote or demote a member under **Enterprise management → Manage members**. If department permissions changed after you opened the page, the server rejects the old action and the list refreshes. Check the member and current role before deciding whether to try again. Promotion does not grant access to folder contents.
+
+### Check access details in development builds
+
+Open **Enterprise management → Folder access** and choose **Access details** beside a visible folder. The panel shows your effective access, available actions and the source of each grant. Folder managers can also select an active member of their department under **Member**. Selecting a member only displays information. A department administrator does not automatically manage folders. If you see “No accessible folders in this department.”, check the selected department and ask the folder manager to confirm your access.
+
+In this example the expense guide inherits permissions from the travel expenses folder. Everyone has read access and `employee` also has a direct edit grant. The higher level applies, so this employee can view and upload files. A subfolder with independent permissions starts a new set of grants. Removing a direct grant still leaves any applicable department-wide access in place.
+
+![A folder manager checks an employee’s effective access and inherited grants](/images/product-enterprise-access-en.png)
+
+### Restrict original downloads (development build)
+
+Open **Enterprise management → Folder access** and switch **Require edit access to download originals** on or off. The setting defaults to off for each department. Only department owners or administrators who can manage every folder in that department can change it. Saving takes effect immediately and can interrupt active requests. If the version has changed, reopen the page and check the current setting before saving again.
+
+- When off, members with read access can download originals. When on, they need edit or manage access to the containing folder. Files remain hidden from members without read access.
+- Readers can still read indexed text, search, ask questions and follow citations. Missing text never triggers an original download. Standalone images and linked image files use the image’s own folder permissions. Verified illustrations from converted documents follow the text.
+- Members can still copy text and take screenshots. Plain text may be identical to the original. Content already received cannot be recalled.
+
+**For integrations.** Use the current department web session to fetch `restrict_original_downloads` and `acl_version` from `GET /enterprise/download-policy`. Send both fields to `POST /enterprise/download-policy` using a JSON boolean and the integer version you read. Invalid input returns 400, insufficient configuration rights return 403 and a stale version returns 409. Use the folder field `can_download_original` for display only. Send `file_id` and the displayed `revision` to `GET /enterprise/file/download`. A hidden file returns 404, a readable file with restricted download returns 403 and a changed revision returns 409. Never retry automatically with a new version.
+
+**Saving folder permissions in development builds.** If two managers open the same folder and one revokes access, the other manager can no longer save the old form. Cancel and reopen folder access to review the latest grants before editing. Other permission changes in the department can also trigger this warning.
+
+**Scripts.** These routes require a browser session and use the `/enterprise` prefix. Every `POST /member` action requires `acl_version`. When changing a role, use the version from the target member row returned by `GET /members`. A missing version returns `400 invalid_request`. Read `GET /member/handover` for the outgoing owner on transfer, or the target member on removal or withdrawal. Every `POST /folder/permissions` must include the `acl_version` returned by `GET /folder/permissions?folder_id=…` when opening the form, including read, edit and department-wide grants. Omitting it returns `400 invalid_request`. Account changes via `POST /platform/user/state` require the target account's `session_version`. A stale version returns `409 conflict`. Never attach a newer version to an old form automatically.
+
+### Emergency suspension and recovery (development builds)
+
+These recovery commands apply to development builds. For 0.1.5, see “Check access before unfreezing” above.
+
+**Suspend the account first.** If the account may be compromised or the user is unreachable, the deployment operator can run the following commands on the server. Set the data directory, login and department ID first. Arrange a replacement before freezing the last active system administrator. Freezing signs the user out across departments, revokes keys and stops linked jobs. Only active departments that lose their owner or the last manager of an independent folder are paused. Preview each paused department separately.
+
+```bash
+./app.sh enterprise --data-dir "$SAG_ENTERPRISE_DATA_DIR" freeze --login "$login"
+./app.sh enterprise --data-dir "$SAG_ENTERPRISE_DATA_DIR" recover --tenant-id "$tenant_id" --preview
+```
+
+**Review the preview before making changes.** The read-only output shows the `owner`, independent folders without a direct manager (`missing_managers`, including pending folders) and eligible members of this department (`candidates`). Keep the department paused if nobody qualifies. If all duties are covered, resume the department in tenant management.
+
+Set the variables below using the preview's `acl_version`, owner login and chosen folder assignments. Keep the current owner if valid. Specify `--manager` exactly once per listed folder. Omit it when only the owner needs replacing. Folder managers can read the folder and its inheriting subfolders.
+
+```bash
+./app.sh enterprise --data-dir "$SAG_ENTERPRISE_DATA_DIR" recover \
+  --tenant-id "$tenant_id" --acl-version "$acl_version" \
+  --owner "$owner_login" --manager "$folder_id=$manager_login"
+```
+
+Successful recovery resumes the department. A replaced owner becomes an ordinary member. Invalid direct management grants on reassigned folders are removed. Other grants remain, including access for all members. Review a fresh preview if the version expires. After a disconnect, check the department status and audit records by `request_id` before retrying.
+
+**Verify identity and review grants before unfreezing.** Reset the password if needed, then use `unfreeze --login "$login"` with the same command prefix. Unfreezing does not restore transferred duties, sessions, keys or jobs, or resume paused departments. After a temporary suspension without a transfer, existing grants apply once both the account and department are active.
 
 ## Folders and originals
 
@@ -171,6 +295,8 @@ python3 scripts/package-enterprise-release.py \
 ```
 
 Download the archive, matching `.bundle-info.json`, `.SHA256SUMS` and `.README.txt` for the same version and architecture into an empty directory. Enterprise 0.1.5 has one archive: `.tar.gz.part-0000` is the complete package and needs no other parts. GitHub Source code assets are source snapshots. For versions with multiple parts, download and combine them all. Follow the README to verify and extract; do not install if a file is missing or a checksum fails.
+
+**Components are installed once per deployment.** Accounts and departments share Docling and any installed media components. Adding a member or department requires no additional installation. Schedule downtime for upgrades because they affect the whole instance. Each tenant keeps separate originals, conversion results and indexes. Shared components grant no access to another department’s files.
 
 Use `./app.sh init` and `./app.sh start` in the deployment directory as shown above. Super-SAG invokes Docling locally on the server; it does not expose a separate port or require a Docker container. When the launcher uses the bundled Python, it does not write bytecode into the deployment bundle, so the component remains verifiable. Installation includes a runtime probe. If the bundled component differs from the installed component, the service does not replace it silently: the operator must stop the service and explicitly update it. When manually updating a deployment bundle, import the component from its `enterprise-components/docling/` directory; to update to a new version, use a bundle containing that version and import its component. A source-tree deployment can also import a complete offline document component (the directory must contain `manifest.json`). After stopping the service, the operator can install the audio/video component online; this requires network access and sufficient disk space. An online download source for the document component is not currently configured.
 
@@ -228,7 +354,9 @@ Continue to the schema checks after seeing `ready`. Enrollment checks the contro
 
 ### migrate the control database
 
-New instances use control schema version 2. Stop the service and all writers before upgrading a version 1 instance. A `ready` maintenance record alone does not establish schema compatibility. Startup and normal administration commands do not upgrade the database.
+New instances of the published 0.1.5 release use control schema version 2. Stop the service and all writers before upgrading a version 1 instance. A `ready` maintenance record alone does not establish schema compatibility. Startup and normal administration commands do not upgrade the database.
+
+**Development builds with control schema version 6** require shutdown, backup, verification and explicit migration from versions 1 through 5. Versions 1 through 4 start with zero shares. Version 5 keeps approved scopes, pending applications and operation receipts with all model use disabled. Review existing shares before upgrading and withdraw any that should remain private. Eligible recipients can read approved text after the upgrade. Migration preserves existing organizations, memberships, invitations, folder grants, originals and tenant indexes. Original download restrictions default to off for versions 1 through 3. Versions 4 and 5 keep their previous settings. Earlier binaries cannot open a version 6 database. Roll back with the pre-upgrade backup and its matching executable.
 
 1. Keep the matching deployment and maintenance directory. Back up the stopped instance, verify the archive offline and retain the digest separately. Enroll previously unmanaged instances as described above. When restoring, complete isolation, review and release with the matching version and keep the review records.
 2. In the new deployment directory, as the original service user, confirm that `SAG_ENTERPRISE_DATA_DIR` points to the original absolute path and run the following commands.
@@ -238,7 +366,7 @@ New instances use control schema version 2. Stop the service and all writers bef
 ./app.sh migrate
 ```
 
-Migration holds the exclusive maintenance lock and updates the control database in one transaction. Accounts, passwords, enabled states and existing audit IDs are preserved. Old audit rows use the `legacy` stage and an empty source. Disabled jobs with unknown reasons remain manually disabled. Migration leaves the service and jobs stopped and does not upgrade tenant indexes.
+Migration holds the exclusive maintenance lock and updates the control database in one transaction. Accounts, passwords, enabled states and existing audit IDs are preserved. Audit rows imported from version 1 use the `legacy` stage and an empty source. Disabled jobs with unknown reasons remain manually disabled. Migration leaves the service and jobs stopped and does not upgrade tenant indexes.
 
 After an interruption, retry `./app.sh migrate` in the same directory. An upgraded instance is only checked. For a lock conflict, check that other programs have exited. Investigate unfinished file operations or mismatched review records before proceeding. Never edit the schema version manually. Start and verify the service from the new deployment only after migration succeeds. Rollback requires the pre-upgrade backup.
 
@@ -354,6 +482,18 @@ Begin in `isolated`. Keep the matching deployment, the archive at its original l
 
 Keep the decisions file outside the instance and deployment tree, readable only by the operator. Use a UTF-8 JSON array with one object per listed item, including the `restore` item for this operation. Copy `type` and `id`, select a `decision` from its `choices`, and supply an evidence reference `evidence`, approver `owner` and approval time `at` in integer UTC seconds. Omit secrets. Missing or duplicate items fail review.
 
+**Organization review in development builds with control schema versions 3 through 6**
+
+- Match each organization, department membership and request ID against independent records. Verify and retain the organization and its lead department’s admin membership. Keep the instance isolated if the lead department cannot be restored or evidence is insufficient.
+- Choose `revoke` for a department that left. Correct a downgraded role with `editor` or `viewer` when listed. Review cannot promote a department.
+- Choose `revoke` for every pending request. Review rejects these requests, invalidates old invite codes and increments the organization version. Once organization management is available, issue a fresh code and apply again if needed.
+
+Version 4 through 6 tenant review items also list `restrict_original_downloads`. Check each department against its setting at backup time. Restore preserves the value. Keep the instance isolated if it differs.
+
+Versions 5 and 6 list pending and active `folder_share` records. Compare the share ID, source membership, folder scope and version with independent records. Select `revoke` for each one. Review clears all approved scopes because a backup cannot prove continuing authorization. Apply and confirm again after recovery if sharing is still needed.
+
+**Review for all versions**
+
 - Select `retain` only with independent proof that the password was never changed or reset since backup, the account was never frozen and access remains valid. Otherwise use `isolate` or `revoke` to disable the account and invalidate its password. Frozen accounts stay disabled. Keep at least one verified usable system administrator.
 - If the sole enabled system administrator lost access, verify their identity, select `replace` for their `password` and enter the approval ticket in `evidence`. This requires Linux `libargon2.so.1`. The administrator enters a new password twice at a terminal without echo. Use 8 to 1024 UTF-8 bytes and avoid reusing the old password.
 - Check memberships, roles, invitations, inherited access and tenant-wide grants. Removing an individual folder grant requires explicitly ending that membership or isolating the tenant to prevent inherited access. Isolating a folder or losing a tenant owner or custom folder manager pauses the entire tenant.
@@ -441,11 +581,15 @@ Each key belongs to the current tenant and its issuing member. It can only read 
 
 Use the service address on that page for the read-only `/v1/status`, `/v1/folders`, and `/v1/search` endpoints, or use the MCP address with the `folders`, `search`, and `match` tools. Requests authenticate with `Authorization: Bearer <API_KEY>`. Fast search and text matching do not require Jev. For remote access, use the HTTPS address configured above. See the [API reference](/en/docs/api) for request parameters.
 
+**Deep search in development builds.** The web app ranks readable files using the personal edition’s rules and keeps up to 100 distinct files. Several passages can match in one file. Answers use a limited set of evidence, and programmatic APIs still honor their request limits. Answers follow the same counting and citation instructions as the personal edition.
+
 In the enterprise web workspace, conversion results can be kept in the current tenant's application data directory or inside its library folders. The web workspace cannot specify a custom directory on the server.
 
 Enterprise tenants index hidden Excel rows by default. An administrator with tenant configuration access can change and save this in **Settings → File settings**. A deployment operator can also stop the enterprise service and run the following command. Super-SAG updates the affected Excel indexes when the service starts. Use `--hidden-rows include` to include hidden rows again.
 
-To verify an Excel answer, open the citation and use the record ID to find the matching row in the original workbook. Conversion and hidden-row settings can change line numbers in the indexed text. Check the original workbook for Excel row numbers.
+To verify an Excel answer, open the citation and use the record ID to find the matching row in the original workbook. Conversion and hidden-row settings can change line numbers in the indexed text. Check the original workbook for Excel row numbers. When indexing visible rows only, counts cover the indexed records. The workbook may contain additional hidden rows. To check a distinct count, compare values in the specified field. Duplicate records can be far apart.
+
+**Check a list of distinct IDs.** Suppose four reviewed records have IDs A, B, A and C in that order. The distinct list should contain three IDs, A, B and C. To investigate duplicates, ask “How many times does each ID occur? Cite the original records.” Open the citation and check the order. In this example, records 1 and 3 share the same ID.
 
 An aggregate answer can include several citations after the same conclusion. To verify a count or deduplicated total, open the relevant citations and compare the included records by ID. Count only matching data records. Exclude headers, separators and repeated citations of the same row. Check any numbers in the answer even when it says the evidence is insufficient.
 

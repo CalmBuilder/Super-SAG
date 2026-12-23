@@ -2,7 +2,7 @@ import type {
   Candidate, ChatImage, Conversation, Document, Draft, Entry, FileInfo, IndexHistory,
   IndexStatus, NoteDetail, NoteSummary, Progress, QueryOutput, QuickSearchHit, Root, SearchPagination, SearchSummaryResult, Settings,
 } from './types'
-import { dirname } from './domain'
+import { dirname, sharedPath } from './domain'
 import { consumeWebEvents, requestId } from './web-connection'
 import type { ExploreDocument, ExploreEvidence, ExploreGraphData, ExploreOverview } from './explore'
 import type { OnlineSource } from './online-import'
@@ -28,8 +28,8 @@ export type EnterpriseSession = {
   memberships: Membership[]
 }
 
-export type EnterpriseMember = { id: string; login: string; role: Membership['role']; state: Membership['state'] }
-export type EnterpriseFolder = { id: string; parent_id: string | null; name: string; level: number; custom: boolean }
+export type EnterpriseMember = { id: string; login: string; role: Membership['role']; state: Membership['state']; acl_version: number }
+export type EnterpriseFolder = { id: string; parent_id: string | null; name: string; level: number; custom: boolean; can_download_original: boolean }
 export type EnterpriseFile = { id: string; folder_id: string; name: string; revision: number }
 type RemovedFolder = { id: string; path: string }
 type WorkspaceFile = EnterpriseFile & { sha256: string; indexed: FileInfo | null; converted?: boolean }
@@ -38,7 +38,13 @@ type MemberPreferences = Pick<Settings,'theme'|'language'|'editor_size'|'editor_
 }
 type Workspace = { folders: EnterpriseFolder[]; files: WorkspaceFile[]; roots: Root[]; status: IndexStatus; settings: Settings; preferences: MemberPreferences | null; configurable: boolean; reasoning_levels?: Settings['reasoning_levels'] }
 type Resource = { path: string; source: string; entry: Entry }
+export type SharedFile = {
+  file_id:string; name:string; source_name:string; folder_name:string; revision:number; indexed_sha256:string
+  organizations:{name:string;role:'viewer'|'editor'|'admin'}[]
+}
+type SharedView = {version?:string; entries:Map<string,SharedFile & Resource>; request?:Promise<void>}
 type Snapshot = {
+  shared: SharedView
   data: Workspace
   byId: Map<string, Resource>
   byPath: Map<string, string>
@@ -46,6 +52,7 @@ type Snapshot = {
   files: Map<string, WorkspaceFile>
 }
 type Connection = {
+  shared: SharedView
   session: EnterpriseSession
   lifetime: AbortController
   jobs: Map<string, AbortController>
@@ -57,6 +64,13 @@ type Connection = {
 
 export class EnterpriseError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message) }
+}
+
+export function handoverError(reason: unknown) {
+  if (reason instanceof EnterpriseError) {
+    return reason.code === 'conflict' ? '信息已变化，请重新打开并核对。' : reason.message
+  }
+  return '操作结果未确认，请核对清单和审计记录后再操作。'
 }
 
 const events = new EventTarget()
@@ -74,7 +88,7 @@ function emit(name: string, payload?: unknown) {
 
 export function enterEnterprise(session?: EnterpriseSession) {
   connection?.lifetime.abort()
-  connection = session?.tenant_id ? { session, lifetime: new AbortController(), jobs: new Map(), until: 0 } : undefined
+  connection = session?.tenant_id ? { session, shared:{entries:new Map()}, lifetime: new AbortController(), jobs: new Map(), until: 0 } : undefined
   if (connection) void watchWorkspace(connection)
 }
 
@@ -110,16 +124,17 @@ async function responseError(response: Response) {
 }
 
 async function retrieve(path: string, session: EnterpriseSession | undefined, body?: BodyInit,
-  signal?: AbortSignal, type = 'application/json') {
+  signal?: AbortSignal, type = 'application/json', method?: 'PUT' | 'DELETE') {
   const headers = enterpriseHeaders(session)
   if (body !== undefined) headers['Content-Type'] = type
   const response = await fetch('/enterprise/' + path, {
-    credentials: 'same-origin', cache: 'no-store', method: body === undefined ? 'GET' : 'POST',
+    credentials: 'same-origin', cache: 'no-store', method: method ?? (body === undefined ? 'GET' : 'POST'),
     headers, body, signal,
   })
   if (!response.ok) {
     const error = await responseError(response)
-    if (connection?.session === session && (error.status === 401 || error.code === 'scope_changed')) {
+    if (connection?.session === session && (error.status === 401 || error.code === 'scope_changed' ||
+      (error.status === 403 || error.status === 404) && /^(file\/download|figure)\?/.test(path))) {
       emit('enterprise-session-changed')
     }
     throw error
@@ -183,7 +198,7 @@ function current() {
   return connection
 }
 
-function makeSnapshot(data: Workspace): Snapshot {
+function makeSnapshot(data: Workspace, shared: SharedView): Snapshot {
   const byId = new Map<string, Resource>(), byPath = new Map<string, string>()
   const folders = new Map(data.folders.map(folder => [folder.id, folder]))
   const files = new Map(data.files.map(file => [file.id, file]))
@@ -207,7 +222,7 @@ function makeSnapshot(data: Workspace): Snapshot {
     const parent = byId.get(file.folder_id)
     if (parent) add(file.id, parent.path, file.name, false, Boolean(file.converted || file.indexed?.source_path))
   }
-  return {data, byId, byPath, folders, files}
+  return {data, byId, byPath, folders, files, shared}
 }
 
 async function snapshot(scope: Connection, fresh = false) {
@@ -216,7 +231,7 @@ async function snapshot(scope: Connection, fresh = false) {
   if (!fresh && scope.snapshot && Date.now() < scope.until) return scope.snapshot
   scope.pending = (async () => {
     const data = await scoped<Workspace>(scope, 'workspace')
-    const view = makeSnapshot(data)
+    const view = makeSnapshot(data,scope.shared)
     scope.snapshot = view
     scope.until = Date.now() + 450
     return view
@@ -229,7 +244,10 @@ export async function refreshEnterpriseAccess(next: EnterpriseSession) {
   const before = scope.snapshot
   const after = await snapshot(scope, true)
   const lost = before && (
-    [...before.folders].some(([id, folder]) => (after.folders.get(id)?.level ?? 0) < folder.level) ||
+    [...before.folders].some(([id, folder]) => {
+      const updated = after.folders.get(id)
+      return (updated?.level ?? 0) < folder.level || (folder.can_download_original && !updated?.can_download_original)
+    }) ||
     [...before.files].some(([id, file]) => after.files.get(id)?.revision !== file.revision)
   )
   if (lost) return true
@@ -242,14 +260,64 @@ function changed(scope: Connection) {
   scope.until = 0
 }
 
+// Shared resources are never placed in the writable workspace or the local tree.
+function sharedItem(view:Snapshot, path:string){
+  const item=view.shared.entries.get(path.split('/',1)[0])
+  if(!item||item.path!==path)throw new Error('共享范围已变化，请重新选择资料。')
+  return item
+}
+
+function readable(view:Snapshot,id:string){
+  return view.byId.get(id)??view.shared.entries.get(id)
+}
+
+async function loadShared(scope:Connection) {
+  const shared=scope.shared
+  if(shared.request)return shared.request
+  shared.request=(async()=>{
+    const data=await scoped<{files:SharedFile[];version?:string}>(scope,'shared')
+    const entries=new Map<string,SharedFile & Resource>()
+    for(const file of data.files){
+      const label=(value:string)=>value.replace(/[\\/]/g,'／')
+      const path=[file.file_id,label(file.source_name),label(file.folder_name),file.name].join('/')
+      entries.set(file.file_id,{...file,path,source:path,entry:{path,name:file.name,directory:false,symlink:false}})
+    }
+    const lost=[...shared.entries.keys()].some(id=>!entries.has(id))
+    shared.entries=entries
+    shared.version=data.version
+    if(lost)emit('shared-invalidated')
+  })().finally(()=>{shared.request=undefined})
+  return shared.request
+}
+
+export async function enterpriseSharedFiles(){
+  const scope=current()
+  await loadShared(scope)
+  scope.lifetime.signal.throwIfAborted()
+  return [...scope.shared.entries.values()]
+}
+
+export async function refreshSharedAccess(){
+  const scope=connection, shared=scope?.shared
+  const version=shared?.version
+  if(!scope||!shared||!version||shared.request)return
+  const currentVersion=await scoped<{version:string}>(scope,'shared/version')
+  if(version!==currentVersion.version&&version===shared.version&&!shared.request){
+    shared.entries.clear()
+    shared.version=undefined
+    emit('shared-invalidated')
+  }
+}
+
 function resource(view: Snapshot, key: string) {
+  if(sharedPath(key))return sharedItem(view,key).file_id
   const id = view.byPath.get(key)
   if (!id) throw new Error('当前范围内找不到该资源')
   return id
 }
 
 function pathFor(view: Snapshot, id: string) {
-  return view.byId.get(id)?.path ?? ''
+  return readable(view,id)?.path ?? ''
 }
 
 export function enterpriseLevel(path: string) {
@@ -298,7 +366,7 @@ function fileFor(view: Snapshot, path: string) {
 
 function projectedCandidate(view: Snapshot, value: Candidate): Candidate {
   if (value.path.startsWith("sag-help/")) return value
-  const item = view.byId.get(value.path)
+  const item = readable(view,value.path)
   return {
     ...value, path: item?.path ?? 'unavailable:' + value.path,
     source_path: value.source_path ? item?.source : undefined,
@@ -470,6 +538,13 @@ async function summarize(scope: Connection, view: Snapshot, id: string, question
 }
 
 async function readDocument(scope: Connection, view: Snapshot, key: string, hash?: string) {
+  if(sharedPath(key)){
+    const item=sharedItem(view,key)
+    const params={file_id:item.file_id,revision:String(item.revision),indexed_sha256:hash||item.indexed_sha256}
+    const doc=await scoped<Document>(scope,endpoint('file/preview',params))
+    sharedItem(view,key)
+    return {id:doc.id,name:doc.name,body:doc.body,hash:doc.hash,path:key}
+  }
   const file = fileFor(view, key), item = view.byId.get(file.id)!
   const params = {file_id:file.id, revision:String(file.revision), ...(hash ? {indexed_sha256:hash} : {})}
   const value = await scoped<Document & {converted:boolean}>(scope, endpoint('file/preview', params))
@@ -524,6 +599,12 @@ export async function enterpriseFolder(path: string) {
   return folderFor(await snapshot(current()), path)
 }
 
+export function enterpriseOriginal(path: string): EnterpriseFile | undefined {
+  const view = connection?.snapshot
+  const file = view?.files.get(view.byPath.get(path) ?? '')
+  return file && view?.folders.get(file.folder_id)?.can_download_original ? file : undefined
+}
+
 export async function enterpriseFile(path: string) {
   return fileFor(await snapshot(current()), path)
 }
@@ -538,6 +619,7 @@ export async function downloadEnterpriseFile(file: EnterpriseFile) {
   const result = await retrieve(endpoint('file/download', {file_id:file.id, revision:String(file.revision)}), scope.session, undefined, signal)
   const data = await result.blob()
   signal.throwIfAborted()
+  if (data.size !== Number(result.headers.get('content-length'))) throw new Error('文件下载未完成')
   const url = URL.createObjectURL(data)
   const link = document.createElement('a')
   link.href = url
@@ -585,8 +667,11 @@ async function removedEntries(scope: Connection, view: Snapshot) {
   return entries
 }
 
-export function enterpriseAdministration<T>(path: string, body?: unknown) {
-  return scoped<T>(current(), path, body)
+export async function enterpriseAdministration<T>(path: string, body?: unknown, method?: 'PUT' | 'DELETE', cancel?: AbortSignal) {
+  const scope = current()
+  const signal = signalFor(scope, cancel)
+  const encoded = body === undefined ? undefined : JSON.stringify(body)
+  return decode<T>(await retrieve(path, scope.session, encoded, signal, 'application/json', method), signal)
 }
 
 export function takeEnterpriseUndo() {
@@ -940,9 +1025,9 @@ export async function enterpriseOperation<T>(command: string, args: Record<strin
       const scopeIds = (args.scope as string[]).map(path => resource(view, path))
       const result = await runJob(scope, String(args.id), signal =>
         scoped<SearchOutput>(scope, 'search', {query:args.query, mode, page:args.page, scope:scopeIds}, signal))
-      value = mode === 'name' ? {...result,entries:result.hits.flatMap(hit => view.byId.get(hit.resource_id ?? '')?.entry ?? [])}
+      value = mode === 'name' ? {...result,entries:result.hits.flatMap(hit => readable(view,hit.resource_id ?? '')?.entry ?? [])}
         : {...result,hits:result.hits.flatMap<QuickSearchHit>(hit => hit.candidate ? [{candidate:projectedCandidate(view,hit.candidate)}]
-          : (view.byId.has(hit.resource_id ?? '') ? [{entry:view.byId.get(hit.resource_id!)!.entry}] : []))}
+          : (readable(view,hit.resource_id ?? '') ? [{entry:readable(view,hit.resource_id!)!.entry}] : []))}
       break
     }
     case 'summarize_search':
@@ -1005,6 +1090,7 @@ export async function enterpriseOperation<T>(command: string, args: Record<strin
         value = photo.data_url
       } else {
         const file = fileFor(view, key), signal = signalFor(scope)
+        if (!view.folders.get(file.folder_id)?.can_download_original) throw new Error('当前权限无法预览原图。')
         const result = await retrieve(endpoint('file/download', {file_id:file.id, revision:String(file.revision)}), scope.session, undefined, signal)
         const mime = ({png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',bmp:'image/bmp'} as Record<string,string>)[file.name.split('.').at(-1)!.toLowerCase()]
         if (!mime) throw new Error('请下载原件查看')
@@ -1021,6 +1107,7 @@ export async function enterpriseOperation<T>(command: string, args: Record<strin
     }
     case 'list_conversations': {
       const chats = await scoped<Conversation[]>(scope, 'conversations')
+      if(chats.some(chat=>chat.shared)&&!scope.shared.version)await loadShared(scope)
       value = chats.map(chat => projectedChat(view,chat))
       break
     }

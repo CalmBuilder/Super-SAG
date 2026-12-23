@@ -220,11 +220,12 @@ async function roleChecks(browser,owner,url){
   await confirmation.waitFor({state:'hidden'});
   members[user]=page;
  }
- await office(owner,'member',{member_id:assignments['guided-admin'],action:'admin'});
+ const candidate=(await office(owner,'members')).find(row=>row.id===assignments['guided-admin']);
+ await office(owner,'member',{member_id:candidate.id,action:'admin',acl_version:candidate.acl_version});
  await sidebar(owner).getByRole('button',{name:root+' 的文件夹选项',exact:true}).click();
  await owner.getByRole('menuitem',{name:'目录授权',exact:true}).click();
  const permissions=owner.getByRole('dialog',{name:'目录授权',exact:true});
- for(const [user,level] of [['guided-reader','读取'],['guided-editor','编辑']]){
+ for(const [user,level] of [['guided-reader','只读'],['guided-editor','编辑']]){
   await permissions.getByLabel('授权对象',{exact:true}).selectOption(assignments[user]);
   await permissions.getByLabel('目录权限',{exact:true}).selectOption({label:level});
   await permissions.getByRole('button',{name:'添加授权',exact:true}).click();

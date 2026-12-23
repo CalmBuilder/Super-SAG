@@ -153,7 +153,8 @@ def main():
                 reader.select(tenant)
                 folder=owner.call('folder/create',{'name':'合成资料','parent_id':None,
                     'operation_id':str(uuid.uuid4())})['folder_id']
-                owner.call('folder/permissions',{'folder_id':folder,'custom':True,'grants':[
+                access = owner.call('folder/permissions?folder_id=' + folder)
+                owner.call('folder/permissions',{'folder_id':folder, 'acl_version': access['acl_version'],'custom':True,'grants':[
                     {'member_id':owner.state['member_id'],'level':3},{'member_id':reader_id,'level':1}]})
                 target={'folder_id':folder,'name':'说明.md','operation_id':str(uuid.uuid4())}
                 status,file,_=request('upload?'+urllib.parse.urlencode({'target':json.dumps(target)}),
@@ -195,7 +196,8 @@ def main():
                 with ThreadPoolExecutor(max_workers=1) as pool:
                     future=pool.submit(reader.call,'file/fold',pending)
                     assert Model.started.wait(15),'model was not called'
-                    owner.call('folder/permissions',{'folder_id':folder,'custom':True,'grants':[
+                    access = owner.call('folder/permissions?folder_id=' + folder)
+                    owner.call('folder/permissions',{'folder_id':folder, 'acl_version': access['acl_version'],'custom':True,'grants':[
                         {'member_id':owner.state['member_id'],'level':3}]})
                     time.sleep(.3)
                     Model.release.set()

@@ -25,7 +25,7 @@ enum Action {
         #[command(subcommand)]
         action: crate::enterprise_session::Action,
     },
-    /// 停服备份后，将企业控制库迁移至版本 2。
+    /// 停服备份后，将企业控制库迁移至版本 6。
     #[cfg(target_os = "linux")]
     Migrate,
     /// 停服后由唯一启用的系统管理员现场恢复口令。
@@ -77,22 +77,32 @@ enum Action {
         #[arg(long)]
         owner: String,
     },
-    /// 冻结账号并吊销其会话。
+    /// 冻结账号，撤销会话和 Key，停用任务。仅暂停失去所有者或目录管理人的部门。
     Freeze {
         #[arg(long)]
         login: String,
     },
-    /// 解除账号冻结。
+    /// 解冻前核实身份和保留的授权。不会自动恢复部门、旧会话、Key 或任务。
     Unfreeze {
         #[arg(long)]
         login: String,
     },
-    /// 为暂停租户完成交接并重新启用。
+    /// 先用 --preview 核对已暂停部门，再带预览版本提交接管。
+    ///
+    /// 指定有效的原所有者或其接替者。只为缺少管理人的目录各指定一次 --manager。
+    /// 目录管理权包含读取权限。提交成功后原账号解冻不会恢复已移交的管理权。
     Recover {
         #[arg(long)]
         tenant_id: Uuid,
-        #[arg(long)]
-        owner: String,
+        /// 只读输出部门版本、当前所有者、缺管理人的目录和可选成员（JSON）。
+        #[arg(long, conflicts_with_all = ["acl_version", "owner", "manager"])]
+        preview: bool,
+        /// 预览返回的 acl_version，过期时须重新核对。
+        #[arg(long, required_unless_present = "preview", value_parser = clap::value_parser!(i64).range(1..))]
+        acl_version: Option<i64>,
+        /// 原所有者仍有效时必须原样指定。
+        #[arg(long, required_unless_present = "preview")]
+        owner: Option<String>,
         /// 可重复指定 目录ID=账号。
         #[arg(long, value_parser=parse_manager)]
         manager: Vec<(Uuid, String)>,
@@ -198,7 +208,7 @@ pub(super) fn run(options: &Options) -> Result<()> {
         #[cfg(target_os="linux")]
         Action::Migrate => {
             let changed = sag_core::enterprise::Maintenance::migrate(data)?;
-            println!("{}", if changed { "企业控制库已迁移至版本 2 最新结构" } else { "企业控制库已是版本 2，无需迁移" });
+            println!("{}", if changed { "企业控制库已迁移至版本 6 最新结构" } else { "企业控制库已是版本 6，无需迁移" });
         }
         #[cfg(target_os = "linux")]
         Action::MaintenanceAdopt { tenant_id } => {
@@ -249,7 +259,7 @@ pub(super) fn run(options: &Options) -> Result<()> {
             println!(
                 "{}",
                 if enabled {
-                    "账号已解冻"
+                    "账号已解冻，请复核保留的权限。暂停部门、旧会话、Key 和停用任务不会自动恢复"
                 } else {
                     "账号已冻结"
                 }
@@ -258,13 +268,19 @@ pub(super) fn run(options: &Options) -> Result<()> {
                 println!("租户已暂停 {tenant}");
             }
         }
-        Action::Recover {
-            tenant_id,
-            owner,
-            manager,
-        } => {
-            Control::open(data)?.recover_tenant(*tenant_id, owner, manager)?;
-            println!("租户已恢复 {tenant_id}");
+        Action::Recover { tenant_id, preview, acl_version, owner, manager } => {
+            let control = Control::open(data)?;
+            if *preview {
+                println!("{}", serde_json::to_string_pretty(&control.recovery_preview(*tenant_id)?)?);
+            } else {
+                control.recover_tenant(
+                    *tenant_id,
+                    acl_version.context("请先预览并指定 --acl-version")?,
+                    owner.as_deref().context("请指定 --owner")?,
+                    manager,
+                )?;
+                println!("租户已恢复 {tenant_id}");
+            }
         }
         Action::ConfigureModel {
             tenant_id,

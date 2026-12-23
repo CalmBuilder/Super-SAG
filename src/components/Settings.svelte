@@ -1,10 +1,5 @@
 <script lang="ts">
- import {enterprise,enterpriseIsSystemAdmin,enterpriseMembership} from '../lib/enterprise-connection';
- import TenantMembers from './TenantMembers.svelte';
- import TenantFolderAccess from './TenantFolderAccess.svelte';
- import PlatformUsers from './PlatformUsers.svelte';
- import PlatformTenants from './PlatformTenants.svelte';
- import PlatformNetwork from './PlatformNetwork.svelte';
+ import {enterprise} from '../lib/enterprise-connection';
  import {version as appVersion} from '../../src-tauri/tauri.conf.json';
  import {t,setLanguage,languageOptions,resolveLanguage} from '../lib/i18n';
  import {onDestroy} from 'svelte';
@@ -165,9 +160,6 @@
  function changeProvider(kind:ModelKind,id:string){const current=providerChoice[kind];providerChoice[kind]=id;if(id===current)return;if(kind==='jev'){settings.jev.model=id==='openai'?'gpt-6-luna':id==='302'||id==='official'?'jev-latest':'';if(id==='openai'&&settings.jev.auth_mode==='none')changeJevAuth('bearer');}if(id==='custom')return;changeAddress(kind,providerFor(kind,value[kind].url)===id?value[kind].url:providers[kind].find(provider=>provider.value===id)!.url);}
  $:applyTheme(settings.theme);
  onDestroy(()=>{if(!languageSaved)setLanguage(value.language);applyTheme(value.theme)});
- const membership=enterpriseMembership();
- const mayManageMembers=membership?.role==='owner'||membership?.role==='admin';
- const isSystemAdmin=enterpriseIsSystemAdmin();
  type SettingsPage=[id:string,label:string,glyph:string];
  let pageGroups:{label:string;pages:SettingsPage[]}[];
  $:pageGroups=[
@@ -196,15 +188,7 @@
    ['about',$t('关于'),'info'],
   ]},
  ];
- $:navigation=enterprise?[...pageGroups,...(isSystemAdmin?[{label:$t('系统管理'),pages:[
-  ['platform-users',$t('用户管理'),'chat'] as SettingsPage,
-  ['platform-tenants',$t('租户管理'),'folder'] as SettingsPage,
-  ['platform-network',$t('数据源网络'),'network'] as SettingsPage,
- ]}]:[]),{label:membership?.name??$t('知识库'),pages:[
-  ...(mayManageMembers?[['tenant-members',$t('成员管理'),'chat'] as SettingsPage]:[]),
-  ['tenant-permissions',$t('目录授权'),'folder'] as SettingsPage,
- ]}]:pageGroups;
- $:pages=navigation.flatMap(group=>group.pages);
+ $:pages=pageGroups.flatMap(group=>group.pages);
  let descriptions:Record<string,string>; $:descriptions={api:$t('供本机与局域网程序搜索知识库。'),clipper:$t('将网页保存为本地 Markdown 文件。'),general:$t("设置启动方式与日常使用习惯。"),appearance:$t("选择适合你的外观与阅读字号。"),files:$t("原文件保留在本地，内容变化自动同步。"),shortcuts:$t("使用键盘完成常用操作。"),models:$t("配置问答模型与 Jev 的连接信息。"),answer:$t(enterprise&&!value.tenant_configurable?"设置个人思考强度、来源显示和笔记偏好。":"配置提示词、工具绑定与问答请求参数。"),retrieval:$t("调整 SAG2 的召回、扩展与片段设置。"),cli:$t("让 Agent 通过 SAG 搜索本地项目。"),network:$t("设置代理模式、认证和直连地址。"),privacy:$t("查看数据保存方式与本地存储位置。"),about:$t("你的文件，直接成为知识库。")};
  let parameters:[keyof Retrieval,string,string,number,number][]; $:parameters=[['candidate_k',$t("每轮候选数量"),$t("问答每轮的新候选上限；深入搜索固定为 100"),10,100],['seed_k',$t("扩展起点数量"),$t("每轮尚未扩展的起点"),1,20],['expansion_term_limit',$t("扩展词上限"),$t("包括词项和完整名称短语"),1,500],['max_hops',$t("扩展轮数"),$t("默认扩展 1 次；加上首次召回，共 2 轮检索"),0,2],['top_k',$t("返回片段数量"),$t("问答工具返回的片段数；深入搜索最多展示 100 个文件"),1,100],['chunk_chars',$t("片段目标字符数"),$t("默认约 512，保留完整句子及相邻上下文；长句可超过目标长度。修改后自动重建索引"),400,12000]];
  let fileTypeOptions:[keyof FileTypes,string,string][]; $:fileTypeOptions=[['markdown','Markdown','.md · .markdown'],['text',$t("文本与文档"),'.txt · .rtf · .docx · .pptx · .xlsx · .odt · .epub · .chm · .pdf'],['code',$t("代码"),'.py · .js · .ts · .rs · .html · .css'],['config',$t("配置文件"),'.json · .yaml · .toml · .xml · .ini']];
@@ -270,9 +254,9 @@
    <Button.Root class="icon-button settings-close" aria-label={$t("关闭设置")} disabled={apiBusy||busy||dataDirectoryBusy} onclick={onClose}>{@html icon('close')}</Button.Root>
    <Button.Root class="icon-button settings-back" aria-label={$t("返回上一层")} disabled={apiBusy||busy||dataDirectoryBusy} onclick={onClose}>{@html icon('back')}</Button.Root>
   </div>
-  <form on:submit|preventDefault={()=>{if(page!=='api'&&!page.startsWith('tenant-')&&!page.startsWith('platform-')&&!dataDirectoryBusy)void save();}} class="settings-form">
+  <form on:submit|preventDefault={()=>{if(page!=='api'&&!dataDirectoryBusy)void save();}} class="settings-form">
    <nav class="settings-nav" aria-label={$t("设置分类")}>
-    {#each navigation as group}
+    {#each pageGroups as group}
      <div class="settings-nav-group" role="group" aria-label={group.label}>
       <p class="settings-nav-heading" aria-hidden="true">{group.label}</p>
       {#each group.pages as [id,label,glyph] (id)}
@@ -291,16 +275,6 @@
     {#if enterprise&&!value.tenant_configurable&&['files','models','retrieval','network'].includes(page)}
      <p class="settings-help">{$t('此页面由拥有全部相关目录管理权限的租户管理员配置。')}</p>
      {#if page==='files'}<RemovedDirectories/>{/if}
-    {:else if page==='platform-users'&&isSystemAdmin}
-     <PlatformUsers/>
-    {:else if page==='platform-tenants'&&isSystemAdmin}
-     <PlatformTenants/>
-    {:else if page==='platform-network'&&isSystemAdmin}
-     <PlatformNetwork/>
-    {:else if page==='tenant-members'&&mayManageMembers}
-     <TenantMembers/>
-    {:else if page==='tenant-permissions'&&enterprise}
-     <TenantFolderAccess/>
     {:else if page==='general'}
      <section class="settings-group">
       {#if !web}<div class="setting-row"><div><strong>{$t("启动页面")}</strong><p>{$t("打开应用时首先显示的页面")}</p></div><Select label={$t("启动页面")} class="start-page-select" bind:value={settings.start_page} items={[{value:"ask",label:$t("问答")},{value:"search",label:$t("搜索")}]}/></div>{/if}
@@ -491,7 +465,7 @@
      {#if !web}<AppUpdates config={updateSettingsForLanguage(settings.updates,value.language)} onBeforeInstall={onBeforeUpdate}/>{/if}
     {/if}
    </div>
-   {#if page==='imports'||page.startsWith('tenant-')||page.startsWith('platform-')||(enterprise&&!value.tenant_configurable&&['files','models','retrieval','network'].includes(page))}<div class="settings-footer"><Button.Root type="button" class="primary" onclick={onClose}>{$t('完成')}</Button.Root></div>{:else if page==='api'}<div class="settings-footer api-settings-footer"><span class="settings-status">{$t('更改即时生效')}</span><Button.Root type="button" class="primary" disabled={apiBusy||busy} onclick={onClose}>{$t('完成')}</Button.Root></div>{:else}
+   {#if page==='imports'||(enterprise&&!value.tenant_configurable&&['files','models','retrieval','network'].includes(page))}<div class="settings-footer"><Button.Root type="button" class="primary" onclick={onClose}>{$t('完成')}</Button.Root></div>{:else if page==='api'}<div class="settings-footer api-settings-footer"><span class="settings-status">{$t('更改即时生效')}</span><Button.Root type="button" class="primary" disabled={apiBusy||busy} onclick={onClose}>{$t('完成')}</Button.Root></div>{:else}
    <div class="settings-footer"><div class="settings-feedback"><span class="form-error" role="alert">{$t(error)}</span><span class="settings-status" role="status">{$t(status)}</span></div><Button.Root type="button" class="settings-cancel" disabled={busy||dataDirectoryBusy} onclick={onClose}>{$t("取消")}</Button.Root><Button.Root type="submit" class="primary" disabled={busy||dataDirectoryBusy||!!mcpTesting||cliBusy}>{$t("保存设置")}</Button.Root></div>{/if}
   </form>
 </Modal>

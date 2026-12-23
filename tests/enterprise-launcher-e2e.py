@@ -5,6 +5,7 @@ from enterprise_test_component import synthetic_component
 import hashlib
 import http.server
 import json
+import runpy
 import os
 from pathlib import Path
 import shutil
@@ -50,7 +51,22 @@ def free_port(address):
         return sock.getsockname()[1]
 
 
-def check_connection_limit(address, port, context, limit):
+def check_connection_limit(address, port, context, limit, data):
+    # Client close and server-side slot release happen on different tasks.
+    # The operator socket does not consume a slot on the listener under test.
+    snapshot = runpy.run_path(str(ROOT/'scripts/enterprise-launcher.py'))['operator_snapshot']
+    pid = json.loads((data/'.launcher/service.json').read_text())['pid']
+
+    def wait_idle():
+        deadline = time.monotonic() + 3
+        while True:
+            state = snapshot(pid)
+            assert state['limit'] == limit
+            if state['connections'] == 0:
+                return
+            assert time.monotonic() < deadline, (limit, state['connections'])
+
+    wait_idle()
     def connect():
         with socket.create_connection((address, port), timeout=3) as tcp:
             return context.wrap_socket(tcp, server_hostname=address)
@@ -63,6 +79,8 @@ def check_connection_limit(address, port, context, limit):
                 raise AssertionError(f'HTTPS accepted a connection beyond the limit of {limit}')
         except (ConnectionResetError, ssl.SSLEOFError):
             pass
+    wait_idle()
+    print(f'PASS HTTPS released all {limit} listener slots')
 
 
 def main():
@@ -126,7 +144,7 @@ def main():
             tls_context = ssl.create_default_context(cafile=str(ca))
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                 urllib.request.HTTPSHandler(context=tls_context))
-            check_connection_limit(address, port, tls_context, 64)
+            check_connection_limit(address, port, tls_context, 64, data)
 
             def request(path, payload=None, headers=None):
                 headers = dict(headers or {})
@@ -230,7 +248,7 @@ def main():
                 assert request('/')[0] == 200
             command('restart', extra_env={TLS_CONNECTION_LIMIT: '96'})
             assert ca.read_bytes() == fingerprint and request('/')[0] == 200
-            check_connection_limit(address, port, tls_context, 96)
+            check_connection_limit(address, port, tls_context, 96, data)
             assert request('/')[0] == 200
             print('PASS: direct HTTPS limits 64 and 96, with invalid restart leaving the old service running.')
             command('stop')

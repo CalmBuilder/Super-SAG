@@ -8,7 +8,7 @@
     "build": "svelte-check --tsconfig ./tsconfig.json && vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "tauri": "tauri",
-    "test": "vitest run",
+    "test": "node --test tests/enterprise-p0-transport.test.cjs && vitest run",
     "build:cli": "node scripts/build-cli.mjs",
     "package:windows": "tauri build --config src-tauri/tauri.windows.conf.json",
     "build:cli:dev": "node scripts/build-cli.mjs --debug",

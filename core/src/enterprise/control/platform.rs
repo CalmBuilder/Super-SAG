@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{json, Value};
 
-fn admin(db: &Connection, session: &Session) -> Result<Session> {
+pub(super) fn admin(db: &Connection, session: &Session) -> Result<Session> {
     let active = auth(db, &session.digest)?;
     if !active.is_system_admin {
         return Err(denied());
@@ -165,23 +165,26 @@ impl Control {
         session: &Session,
         login: &str,
         enabled: bool,
+        session_version: i64,
         request: &str,
     ) -> Result<()> {
         self.write(|db| {
             let actor = admin(db, session)?;
-            let (user, current): (String, bool) = db
+            let (user, current, version): (String, bool, i64) = db
                 .query_row(
-                    "SELECT id,enabled FROM users WHERE login_key=?",
+                    "SELECT id,enabled,session_version FROM users WHERE login_key=?",
                     [name(login)?.to_lowercase()],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?
                 .ok_or_else(missing)?;
-            if enabled == current {
-                return Ok(());
-            }
             if !enabled {
                 protect_last_admin(db, &user)?;
+                if user == actor.user_id { return Err(denied()); }
+            }
+            check_version(version, Some(session_version))?;
+            if enabled == current {
+                return Ok(());
             }
             db.execute(
                 "UPDATE users SET enabled=?,session_version=session_version+1 WHERE id=?",
@@ -190,15 +193,8 @@ impl Control {
             if !enabled {
                 passwords::secure(db,&user)?;
             }
-            let tenants = db
-                .prepare(
-                    "SELECT DISTINCT t.id FROM tenants t JOIN tenant_members m
-                ON m.tenant_id=t.id WHERE m.user_id=? AND t.state='active'",
-                )?
-                .query_map([&user], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for tenant in tenants {
-                require_governance(db, &tenant)?;
+            for (tenant, state) in recovery::departments(db, &user)? {
+                if state == "active" { require_governance(db, &tenant)?; }
                 bump_acl(db, &tenant)?;
             }
             db.execute("DELETE FROM sessions WHERE user_id=?", [&user])?;

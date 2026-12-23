@@ -98,7 +98,7 @@ def records(data, tenant):
         return result
 
 
-def exercise(root, stable, candidate, legacy, writes):
+def exercise(root, stable, candidate, legacy, writes, fault=None):
     root.mkdir(mode=0o700)
     data = root / 'instance'
     maintenance = root / '.instance.maintenance'
@@ -188,28 +188,34 @@ def exercise(root, stable, candidate, legacy, writes):
         assert request('file/download?file_id=' + item['id']) == content
         return item
 
-    # The pre-maintenance CLI is used only on a new private directory, before adoption.
-    tenant = invoke(
-        legacy,
-        'enterprise',
-        '--data-dir',
-        data,
-        'init',
-        '--login',
-        'owner',
-        '--tenant',
-        'alpha',
-        '--system-admin',
-        '--password-stdin',
-        extra={'SAG_ENTERPRISE_DOCLING_BUNDLE': str(stable / 'enterprise-components/docling')},
-    ).split()[-1]
-    assert not maintenance.exists()
-    old = sha(control.read_bytes())
-    app('maintenance-adopt', '--tenant-id', tenant)
-    assert sha(control.read_bytes()) == old
+    if legacy:
+        # The pre-maintenance CLI is used only on a new private directory, before adoption.
+        tenant = invoke(
+            legacy,
+            'enterprise',
+            '--data-dir',
+            data,
+            'init',
+            '--login',
+            'owner',
+            '--tenant',
+            'alpha',
+            '--system-admin',
+            '--password-stdin',
+            extra={'SAG_ENTERPRISE_DOCLING_BUNDLE': str(stable / 'enterprise-components/docling')},
+        ).split()[-1]
+        assert not maintenance.exists()
+        old = sha(control.read_bytes())
+        app('maintenance-adopt', '--tenant-id', tenant)
+        assert sha(control.read_bytes()) == old
+    else:
+        tenant = app('init', '--login', 'owner', '--tenant', 'alpha', '--system-admin', '--password-stdin').split()[-1]
     guest = app('enterprise', '--data-dir', data, 'add-user', '--login', 'guest', '--password-stdin').split()[
         -1
     ]
+    with offline(control) as db:
+        source_version, = db.execute('PRAGMA user_version').fetchone()
+        assert source_version == 1 if legacy else source_version in (2, 3, 4, 5)
     first = b'RollbackOriginal718\n'
     revised = b'RollbackRevised719\n'
     added = b'RollbackAddition720\n'
@@ -220,23 +226,71 @@ def exercise(root, stable, candidate, legacy, writes):
             'folder_id'
         ]
         prior = upload(owner, 'original.md', first)
+        if source_version >= 4:
+            owner('download-policy', dict(owner('download-policy'), restrict_original_downloads=True))
+        if source_version >= 2:
+            invitation = owner('invite', dict(login='guest'))['member_id']
     baseline = records(data, tenant)
     ca = sha((data / 'tls/enterprise-ca.crt').read_bytes())
     snapshot = json.loads(app('backup', '--output', archive))
     args = ('--archive', archive, '--sha256', snapshot['sha256'])
     assert json.loads(app('verify-backup', *args[1:])) == snapshot
-    app('migrate', package=candidate)
+    def preserved():
+        with offline(control) as db:
+            # Compare every pre-existing column. The v4 column is checked separately.
+            return {name: sorted(db.execute('SELECT id,name,state,acl_version FROM tenants'
+                                            if name == 'tenants' and source_version<4 else 'SELECT * FROM ' + name))
+                    for name in ('tenants', 'tenant_members', 'folders', 'folder_permissions',
+                                 'enterprise_online_jobs', 'audit_logs')}
+
+    # Ordinary commands must not upgrade data. Even a process exit immediately
+    # before COMMIT must leave the stopped installation reusable.
+    if source_version >= 2:
+        with offline(control) as db:
+            assert db.execute('PRAGMA user_version').fetchone() == (source_version,)
+            assert db.execute("SELECT state FROM tenant_members WHERE id=?", (invitation,)).fetchone() == ('invited',)
+            before = list(db.iterdump())
+        original = preserved()
+        index = tree(data / 'tenants' / tenant)
+        app('enterprise', '--data-dir', data, 'add-user', '--login', 'not-created',
+            '--password-stdin', package=candidate, ok=False)
+        if fault:
+            crash = subprocess.run(
+                [fault, 'enterprise', '--data-dir', data, 'migrate'],
+                env=dict(env, SAG_TEST_C3_EXIT_BEFORE_COMMIT='1'), timeout=45, capture_output=True
+            )
+            assert crash.returncode == 86
+        with offline(control) as db:
+            assert db.execute('PRAGMA user_version').fetchone() == (source_version,)
+            assert list(db.iterdump()) == before
+    assert '迁移至版本 6' in app('migrate', package=candidate)
+    assert '无需迁移' in app('migrate', package=candidate)
+    if source_version >= 2:
+        assert preserved() == original and records(data, tenant) == baseline
+        assert tree(data / 'tenants' / tenant) == index
+        with offline(control) as db:
+            assert db.execute('SELECT DISTINCT restrict_original_downloads FROM tenants').fetchall() == [(int(source_version >= 4),)]
+            for table in ('organizations', 'organization_tenant_members', 'organization_join_requests'):
+                assert not db.execute('SELECT 1 FROM ' + table).fetchone()
+        with serving(candidate):
+            upgraded = client()
+            assert upgraded('file/download?file_id=' + prior['id']) == first
+            assert prior['id'] in json.dumps(upgraded('search', dict(mode='quick', query='RollbackOriginal718'))['hits'])
+        print(f'PASS v{source_version} to v6: invite, membership, ACL, audit, index, files, new tables, retry, search, download; exit hook:', bool(fault))
     with offline(control) as db:
-        assert db.execute('PRAGMA user_version').fetchone() == (2,)
+        assert db.execute('PRAGMA user_version').fetchone() == (6,)
+        for table in ('folder_shares','folder_share_scope','folder_share_operations'):
+            assert db.execute('SELECT count(*) FROM '+table).fetchone()==(0,)
     if writes:
         with serving(candidate):
             upgraded = client()
             changed = upload(upgraded, 'original.md', revised, prior)
             assert changed['id'] == prior['id'] and changed['revision'] == prior['revision'] + 1
             extra = upload(upgraded, 'addition.md', added)
-            upgraded('platform/user/state', dict(login='guest', enabled=False))
+            review = upgraded('platform/user/handover?user_id=' + guest)
+            upgraded('platform/user/state', dict(login='guest', enabled=False, session_version=review['session_version']))
 
-    # A real v2 database must never be served by the v1 binary.
+    # An older binary must refuse to serve a v6 database.
     app('start', package=stable, ok=False)
     assert '企业控制库版本不兼容' in (data / '.launcher/enterprise.log').read_text()
     app('status', package=candidate, ok=False)
@@ -246,7 +300,7 @@ def exercise(root, stable, candidate, legacy, writes):
     failed = root / 'failed'
     with stop_writes(maintenance):
         with offline(control) as db:
-            assert db.execute('PRAGMA user_version').fetchone() == (2,)
+            assert db.execute('PRAGMA user_version').fetchone() == (6,)
         observed = records(data, tenant)
         frozen = tree(data)
         audit = tree(maintenance)
@@ -355,7 +409,7 @@ def exercise(root, stable, candidate, legacy, writes):
     assert sha((data / 'tls/enterprise-ca.crt').read_bytes()) == ca
     assert sha(archive.read_bytes()) == snapshot['sha256']
     with offline(control) as db:
-        assert db.execute('PRAGMA user_version').fetchone() == (1,)
+        assert db.execute('PRAGMA user_version').fetchone() == (source_version,)
         assert db.execute('PRAGMA integrity_check').fetchone() == ('ok',)
         assert db.execute('PRAGMA foreign_key_check').fetchone() is None
     return dict(
@@ -367,9 +421,9 @@ def exercise(root, stable, candidate, legacy, writes):
         maintenance_sha256=sha(json.dumps(audit, sort_keys=True).encode()),
         changes=changes,
         guest_enabled=not writes,
-        restored_version=1,
+        restored_version=source_version,
         final_files=len(final),
-        control_version_at_failure=2,
+        control_version_at_failure=6,
         failed_tree_unchanged=True,
         verified_files=final,
     )
@@ -379,20 +433,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--stable', type=Path, required=True)
-    parser.add_argument('--legacy', type=Path, required=True)
+    parser.add_argument('--legacy', type=Path, help='Pre-maintenance v1 CLI. Omit when --stable is v2 through v5.')
+    parser.add_argument('--fault', type=Path, help='Optional precommit exit build for v2 through v5.')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='sag-rollback-') as tmp:
         root = Path(tmp)
         stable, candidate = root / 'stable', root / 'candidate'
         versions = [
-            deployment(stable, args.stable, 'rollback-v1'),
+            deployment(stable, args.stable, 'rollback-v1' if args.legacy else 'rollback-stable'),
             deployment(candidate, args.binary, 'rollback-next'),
         ]
-        with args.legacy.open('rb') as f:
-            legacy = hashlib.file_digest(f, 'sha256').hexdigest()
+        legacy = None
+        if args.legacy:
+            with args.legacy.open('rb') as f:
+                legacy = hashlib.file_digest(f, 'sha256').hexdigest()
         print(json.dumps(dict(legacy=legacy, packages=versions)))
         for writes in (False, True):
-            result = exercise(root / str(writes), stable, candidate, args.legacy.resolve(strict=True), writes)
+            result = exercise(root / str(writes), stable, candidate, args.legacy.resolve(strict=True) if args.legacy else None, writes, args.fault)
             print(json.dumps(result, sort_keys=True))
 
 

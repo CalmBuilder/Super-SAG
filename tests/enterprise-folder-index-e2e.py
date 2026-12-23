@@ -109,10 +109,11 @@ def main():
                 child = folder(owner, '受限子目录', project)
                 foreign_folder = folder(foreign, '其他租户')
                 owner_id = owner.state['member_id']
-                owner.call('folder/permissions', {'folder_id':project,'custom':True,'grants':[
+                access = owner.call('folder/permissions?folder_id=' + project)
+                owner.call('folder/permissions', {'folder_id':project, 'acl_version': access['acl_version'],'custom':True,'grants':[
                     {'member_id':owner_id,'level':3},{'member_id':members['reader'],'level':1},
                     {'member_id':members['writer'],'level':2}]})
-                owner.call('folder/permissions', {'folder_id':child,'custom':True,'grants':[
+                owner.call('folder/permissions', {'folder_id':child, 'acl_version': owner.call('folder/permissions?folder_id='+child)['acl_version'],'custom':True,'grants':[
                     {'member_id':members['manager'],'level':3}]})
 
                 def index_route(folder_id):
@@ -132,7 +133,7 @@ def main():
                 before = rules.read_bytes()
                 owner.call('folder/index', {'folder_id':project,'options':options,'rebuild':True}, expected=404)
                 assert rules.read_bytes() == before
-                sessions['manager'].call('folder/permissions', {'folder_id':child,'custom':True,'grants':[
+                sessions['manager'].call('folder/permissions', {'folder_id':child, 'acl_version': sessions['manager'].call('folder/permissions?folder_id='+child)['acl_version'],'custom':True,'grants':[
                     {'member_id':members['manager'],'level':3},{'member_id':owner_id,'level':3}]})
 
                 target = {'folder_id':project,'name':'验收样本.md','operation_id':str(uuid.uuid4())}
@@ -160,7 +161,8 @@ def main():
                 helpers.wait_for(lambda: all(item['status'] not in ('pending','indexing')
                                              for item in owner.call('workspace')['roots']), timeout=90)
 
-                owner.call('folder/permissions', {'folder_id':project,'custom':True,'grants':[
+                access = owner.call('folder/permissions?folder_id=' + project)
+                owner.call('folder/permissions', {'folder_id':project, 'acl_version': access['acl_version'],'custom':True,'grants':[
                     {'member_id':owner_id,'level':3},{'member_id':members['reader'],'level':1}]})
                 rules_before = rules.read_bytes()
                 sessions['writer'].call('folder/index', {'folder_id':project,'options':options,'rebuild':True}, expected=404)

@@ -1,5 +1,11 @@
+mod download;
+use download::DownloadPolicy;
+mod folder_access;
 mod folder_rename;
-
+mod share_preview;
+pub(crate) mod shared;
+pub(super) mod shares;
+pub(crate) use shares::ShareChange;
 use super::{
     control::{self, Control, Scope},
     mode,
@@ -86,6 +92,7 @@ pub(crate) struct FolderView {
     pub parent_id: Option<String>,
     pub name: String,
     pub level: i64,
+    can_download_original: bool,
     custom: bool,
 }
 
@@ -109,6 +116,8 @@ pub(crate) struct Grant {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Permissions {
     folder_id: String,
+    #[serde(default, deserialize_with = "control::supplied_version")]
+    acl_version: Option<i64>,
     custom: bool,
     grants: Vec<Grant>,
 }
@@ -180,8 +189,11 @@ pub(crate) struct RemovedFolderView {
     path: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct SearchAccess {
+    pub shared: HashMap<String,shared::Remote>,
+    // Applies to visible originals only. Never filter indexed documents by this set.
+    pub(crate) restricted_folders: HashSet<String>,
     pub names: HashMap<String, String>,
     pub files: HashMap<String, ManagedFile>,
     pub folders: HashMap<String, String>,
@@ -192,6 +204,8 @@ pub(crate) struct SearchAccess {
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct SourceRevision {
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub shared: Option<shared::Binding>,
     pub file_id: String,
     pub revision: i64,
     pub sha256: String,
@@ -282,33 +296,45 @@ impl StoredChat {
     }
 }
 
+#[derive(PartialEq)]
+pub(crate) struct FigureAsset {
+    pub path: PathBuf,
+    // Bind a linked original to its file ID, revision and bytes across the async read.
+    original: Option<(String, i64, String)>,
+}
+
 impl SearchAccess {
     /// Resolve a figure using only currently visible managed resources. No client path is trusted.
-    pub(crate) fn figure_path(&self, source_id: &str, revision: i64, id: &str) -> Option<PathBuf> {
-        if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) { return None; }
+    pub(crate) fn figure_asset(&self, source_id: &str, revision: i64, id: &str) -> Option<FigureAsset> {
+        if self.shared.contains_key(source_id) || id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) { return None; }
         let source = self.files.values().find(|file| file.id == source_id && file.revision == revision)?;
         let original = store::path_text(&source.path).ok()?;
         if !self.document_hashes.contains_key(source_id) { return None; }
         for (document, owner) in &self.documents {
-            if owner == &original {
+            if owner == &original && document != &original {
                 if let Some(figure) = crate::figures::manifest_figure(Path::new(document), id).ok().flatten() {
-                    return Some(PathBuf::from(figure.path));
+                    return Some(FigureAsset { path: PathBuf::from(figure.path), original: None });
                 }
             }
         }
         // Linked Markdown images must themselves be visible managed files.
         self.files.iter().find_map(|(path, file)| {
-            if crate::figures::asset_extension(&file.path).is_none()
+            if self.shared.contains_key(&file.id) || crate::figures::asset_extension(&file.path).is_none()
+                || self.restricted_folders.contains(&file.folder_id)
                 || &store::hash(path.as_bytes())[..16] != id
                 || checksum(&file.path).ok().as_deref() != Some(file.sha256.as_str()) {
                 return None;
             }
-            file.path.canonicalize().ok()
+            Some(FigureAsset {
+                path: file.path.canonicalize().ok()?,
+                original: Some((file.id.clone(), file.revision, file.sha256.clone())),
+            })
         })
     }
 
     pub(crate) fn restrict(&mut self, resources: &[String]) -> Result<()> {
         if resources.is_empty() {
+            self.local_only();
             return Ok(());
         }
         let paths: Vec<_> = resources
@@ -325,11 +351,13 @@ impl SearchAccess {
         self.files.retain(|path, _| includes(path));
         self.documents.retain(|_, original| includes(original));
         self.indexed.retain(|path| self.documents.contains_key(path));
+        self.shared.retain(|id,_| resources.contains(id));
         self.document_hashes.retain(|id, _| self.files.values().any(|file| &file.id == id));
         Ok(())
     }
 
     pub(crate) fn has_source(&self, source: &SourceRevision) -> bool {
+        if self.proof(&source.file_id)!=source.shared {return false;}
         self.files.values().any(|file| {
             file.id == source.file_id
                 && file.revision == source.revision
@@ -342,6 +370,7 @@ impl SearchAccess {
     /// A note can be reviewed after a source edit when the same managed file,
     /// its current bytes, and its current index still pass authorization and integrity checks.
     pub(crate) fn has_current_source(&self, source: &SourceRevision) -> bool {
+        if source.shared.is_some() {return false;}
         self.files.values().any(|file| {
             if file.id != source.file_id || file.revision < source.revision
                 || !checksum(&file.path).is_ok_and(|hash| hash == file.sha256) { return false; }
@@ -584,12 +613,12 @@ impl Tree {
         Ok(chain)
     }
 
+    fn permission_source(&self, id: &str) -> Result<Option<&Folder>> {
+        Ok(self.lineage(id)?.into_iter().rev().find(|folder| folder.custom))
+    }
+
     fn level(&self, id: &str) -> Result<i64> {
-        let chain = self.lineage(id)?;
-        Ok(chain
-            .into_iter()
-            .rev()
-            .find(|folder| folder.custom)
+        Ok(self.permission_source(id)?
             .and_then(|folder| self.explicit.get(&folder.id))
             .copied()
             .unwrap_or(0))
@@ -623,6 +652,16 @@ fn active_member(db: &Connection, tenant: &str, member: &str) -> Result<()> {
     } else {
         Err(control::missing())
     }
+}
+
+fn folder_grants(db: &Connection, tenant: &str, folder: &str) -> Result<Vec<Grant>> {
+    let mut stmt = db.prepare(
+        "SELECT member_id,level FROM folder_permissions WHERE tenant_id=? AND folder_id=?",
+    )?;
+    let grants = stmt.query_map(params![tenant, folder], |r| {
+        Ok(Grant { member_id: r.get(0)?, level: r.get(1)? })
+    })?.collect::<rusqlite::Result<_>>()?;
+    Ok(grants)
 }
 
 fn assign(db: &Connection, tenant: &str, folder: &str, grant: &Grant) -> Result<()> {
@@ -1011,6 +1050,7 @@ impl Library {
     pub(crate) fn folders(&self, control: &Control, caller: &Scope) -> Result<Vec<FolderView>> {
         control.read_scoped(caller, |db, scope| {
             let tree = Tree::load(db, scope)?;
+            let policy = DownloadPolicy::load(db, &scope.tenant_id)?;
             let mut visible = Vec::new();
             for folder in tree.folders.values() {
                 let level = tree.level(&folder.id)?;
@@ -1027,6 +1067,7 @@ impl Library {
                     parent_id: parent,
                     name: folder.name.clone(),
                     level,
+                    can_download_original: policy.allows(level),
                     custom: folder.custom,
                 });
             }
@@ -1121,6 +1162,7 @@ impl Library {
                 None
             };
             db.execute("UPDATE folders SET state='active' WHERE id=?", [&id])?;
+            shares::created(db, scope, request, &id)?;
             control::require_governance(db, &scope.tenant_id)?;
             control::bump_acl(db, &scope.tenant_id)?;
             control::audit(
@@ -1142,45 +1184,25 @@ impl Library {
         Ok(id)
     }
 
-    pub(crate) fn grants(
+    pub(crate) fn permission_snapshot(
         &self,
         control: &Control,
         caller: &Scope,
         folder: &str,
-    ) -> Result<Vec<Grant>> {
-        control.read_scoped(caller, |db, scope| {
+    ) -> Result<serde_json::Value> {
+        control.read_browser_snapshot(caller, |db, scope| {
             Tree::load(db, scope)?.permit(folder, 3)?;
-            let mut stmt = db.prepare(
-                "SELECT member_id,level FROM folder_permissions WHERE tenant_id=? AND folder_id=?",
-            )?;
-            let grants = stmt
-                .query_map(params![scope.tenant_id, folder], |r| {
-                    Ok(Grant {
-                        member_id: r.get(0)?,
-                        level: r.get(1)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            Ok(grants)
-        })
-    }
-
-    pub(crate) fn grant_subjects(
-        &self,
-        control: &Control,
-        caller: &Scope,
-        folder: &str,
-    ) -> Result<Vec<(String, String)>> {
-        control.read_scoped(caller, |db, scope| {
-            Tree::load(db, scope)?.permit(folder, 3)?;
+            let grants = folder_grants(db, &scope.tenant_id, folder)?;
             let mut stmt = db.prepare(
                 "SELECT m.id,u.login FROM tenant_members m JOIN users u ON u.id=m.user_id
                 WHERE m.tenant_id=? AND m.state='active' AND u.enabled=1 ORDER BY u.login",
             )?;
-            let subjects = stmt
+            let subjects: Vec<(String, String)> = stmt
                 .query_map([&scope.tenant_id], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<rusqlite::Result<_>>()?;
-            Ok(subjects)
+            Ok(serde_json::json!({
+                "grants": grants, "subjects": subjects, "acl_version": scope.acl_version
+            }))
         })
     }
 
@@ -1191,6 +1213,7 @@ impl Library {
         input: Permissions,
         request: &str,
     ) -> Result<()> {
+        if caller.session.digest.starts_with("online:") { return Err(control::denied()); }
         control.write_scoped(caller, |db, scope| {
             let tree = Tree::load(db, scope)?;
             tree.permit(&input.folder_id, 3)?;
@@ -1201,19 +1224,38 @@ impl Library {
             if !input.custom && (folder.parent_id.is_none() || !input.grants.is_empty()) {
                 return Err(control::invalid());
             }
+            // The form replaces all grants, so even a reader-only edit can restore revoked access.
+            control::check_version(scope.acl_version, input.acl_version)?;
+            let previous = folder_grants(db, &scope.tenant_id, &folder.id)?;
+            let old: HashMap<_, _> = previous.iter().map(|g| (&g.member_id, g.level)).collect();
+            let next: HashMap<_, _> = input.grants.iter().map(|g| (&g.member_id, g.level)).collect();
+            if next.len() != input.grants.len() {
+                return Err(control::invalid());
+            }
             db.execute(
                 "UPDATE folders SET permission_mode=? WHERE id=?",
                 params![if input.custom { "custom" } else { "inherit" }, folder.id],
             )?;
-            db.execute(
-                "DELETE FROM folder_permissions WHERE tenant_id=? AND folder_id=?",
-                params![scope.tenant_id, folder.id],
-            )?;
+            // Preserve unchanged grants (including frozen members) in place.
+            // Every new or modified individual grant requires an active member.
+            for grant in &previous {
+                if !next.contains_key(&grant.member_id) {
+                    db.execute(
+                        "DELETE FROM folder_permissions WHERE tenant_id=? AND folder_id=? AND member_id IS ?",
+                        params![scope.tenant_id, folder.id, grant.member_id],
+                    )?;
+                }
+            }
             for grant in &input.grants {
-                assign(db, &scope.tenant_id, &folder.id, grant)?;
+                if old.get(&grant.member_id) != Some(&grant.level) {
+                    assign(db, &scope.tenant_id, &folder.id, grant)?;
+                }
             }
             control::require_governance(db, &scope.tenant_id)?;
             revoke_job_access(db,&scope.tenant_id,&input.folder_id)?;
+            if input.custom && !folder.custom {
+                shares::detach(db, scope, request, &folder.id)?;
+            }
             control::bump_acl(db, &scope.tenant_id)?;
             control::audit(
                 db,
@@ -1255,6 +1297,7 @@ impl Library {
             db.execute("INSERT INTO enterprise_folder_delete_intents(tenant_id,member_id,operation_id,folder_id,path,identity) VALUES(?,?,?,?,?,?)",
                 params![scope.tenant_id,scope.member_id,operation,folder,store::path_text(&path)?,identity])?;
             revoke_job_access(db,&scope.tenant_id,folder)?;
+            shares::deleted(db, scope, request, folder)?;
             control::bump_acl(db, &scope.tenant_id)?;
             control::audit(db, Some(&scope.tenant_id), Some(&scope.member_id), request, "folder_deleted", folder)?;
             Ok((path, identity))
@@ -2152,7 +2195,7 @@ impl Library {
         caller: &Scope,
     ) -> Result<(Arc<Service>, SearchAccess)> {
         let service = self.service(control, caller)?;
-        let (tree, grants) = control.read_scoped(caller, |db, scope| {
+        let (tree, grants, policy) = control.read_scoped(caller, |db, scope| {
             let tree=Tree::load(db,scope)?;
             let grants = if let Some(key_id) = &scope.api_key_id {
                 let mut query = db.prepare("SELECT folder_id FROM enterprise_api_key_folders WHERE key_id=? AND tenant_id=?")?;
@@ -2161,18 +2204,19 @@ impl Library {
                 if ids.is_empty() { return Err(control::denied()); }
                 Some(ids)
             } else { None };
-            Ok((tree, grants))
+            Ok((tree, grants, DownloadPolicy::load(db, &scope.tenant_id)?))
         })?;
         let root = service.data_dir.join("web-library");
         let in_grant = |folder: &str| -> Result<bool> {
             let Some(grants) = &grants else { return Ok(true) };
             Ok(tree.lineage(folder)?.iter().any(|ancestor| grants.contains(&ancestor.id)))
         };
-        let mut access = SearchAccess {names:HashMap::new(),files:HashMap::new(),folders:HashMap::new(),
-            indexed:Vec::new(),documents:HashMap::new(),document_hashes:HashMap::new()};
+        let mut access = SearchAccess::default();
         let mut permitted_paths = HashMap::new();
         for folder in tree.folders.values() {
-            if tree.level(&folder.id)?<1 || !in_grant(&folder.id)? { continue; }
+            let level = tree.level(&folder.id)?;
+            if level < 1 || !in_grant(&folder.id)? { continue; }
+            if !policy.allows(level) { access.restricted_folders.insert(folder.id.clone()); }
             let path = tree.path(&root, &folder.id)?;
             if path.canonicalize().ok().as_ref() == Some(&path) && !service.store.is_excluded(&path)? {
                 let name = store::path_text(&path)?;
@@ -2181,6 +2225,14 @@ impl Library {
             }
             permitted_paths.insert(folder.id.as_str(), path);
         }
+        Self::collect_files(&service,&permitted_paths,&mut access,false)?;
+        // The filesystem and index scan runs without the control lock. Publish only
+        // if the caller's scope and tenant ACL generation still match the snapshot.
+        control.read_scoped(caller, |_, _| Ok(()))?;
+        Ok((service, access))
+    }
+
+    fn collect_files(service:&Service, permitted_paths:&HashMap<&str,PathBuf>, access:&mut SearchAccess, shared:bool)->Result<()> {
         let permitted_ids = serde_json::to_string(&permitted_paths.keys().collect::<Vec<_>>())?;
         let indexed_files = {
             let index = service.store.connection();
@@ -2226,6 +2278,8 @@ impl Library {
         let dependencies = note_dependencies(&service.store)?;
         let mut checked = HashMap::new();
         for file in visible.values() {
+            if shared && (dependencies.contains_key(&file.id) || shared::note(&file.path)
+                || indexed.get(&file.id).is_some_and(|(path,_)|shared::note(Path::new(path)))) {continue;}
             if !note_visible(&file.id, &visible, &dependencies, &service.store, &mut HashSet::new(), &mut checked)? { continue; }
             let path = store::path_text(&file.path)?;
             access.names.insert(path.clone(), file.name.clone());
@@ -2237,10 +2291,7 @@ impl Library {
             access.files.insert(path, file.clone());
         }
         access.indexed.sort();
-        // The filesystem and index scan runs without the control lock. Publish only
-        // if the caller's scope and tenant ACL generation still match the snapshot.
-        control.read_scoped(caller, |_, _| Ok(()))?;
-        Ok((service, access))
+        Ok(())
     }
 
     pub(crate) fn chat(
@@ -2263,7 +2314,7 @@ impl Library {
         id: &str,
         include_deleted: bool,
     ) -> Result<StoredChat> {
-        control.read_scoped(caller,|_,scope| {
+        control.read_scoped(caller,|db,scope| {
             let (title,updated,messages,sources,version,deleted):(String,i64,String,String,i64,bool)=service.store.connection()
                 .query_row("SELECT c.title,c.updated,c.messages,e.sources,e.version,c.deleted FROM enterprise_conversations e
                     JOIN conversations c ON c.id=e.id WHERE e.id=? AND e.member_id=? AND (c.deleted=0 OR ?3)",
@@ -2274,21 +2325,25 @@ impl Library {
             if messages.len()!=sources.len() || sources.iter().flatten().any(|source|!access.has_source(source)) {
                 return Err(control::missing());
             }
+            access.check_history(db,scope,&sources)?;
             Ok(StoredChat {conversation:sag_protocol::types::Conversation{id:id.into(),title,updated,messages,deleted},
                 sources,version:Some(version)})
         })
     }
 
     pub(crate) fn chats(&self, control: &Control, caller: &Scope) -> Result<Vec<(String, String)>> {
-        let (service, access) = self.search_access(control, caller)?;
-        control.read_scoped(caller,|_,scope| {
+        let (service, access) = self.browser_access(control, caller)?;
+        control.read_scoped(caller,|control_db,scope| {
             let db=service.store.connection();
             let mut stmt=db.prepare("SELECT c.id,c.title,e.sources FROM enterprise_conversations e
                 JOIN conversations c ON c.id=e.id WHERE e.member_id=? AND c.deleted=0 ORDER BY c.updated DESC")?;
             let chats=stmt.query_map([&scope.member_id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(stmt);
+            drop(db);
             Ok(chats.into_iter().filter_map(|(id,title,sources)| {
                 let sources:Vec<Vec<SourceRevision>>=serde_json::from_str(&sources).ok()?;
+                access.check_history(control_db,scope,&sources).ok()?;
                 sources.iter().flatten().all(|source|access.has_source(source)).then_some((id,title))
             }).collect())
         })
@@ -2312,6 +2367,7 @@ impl Library {
             {
                 return Err(control::stale());
             }
+            access.check_history(db,scope,&chat.sources)?;
             let conversation = &chat.conversation;
             let mut connection = service.store.connection();
             let tx = connection.transaction()?;

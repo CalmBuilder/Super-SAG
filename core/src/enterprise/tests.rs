@@ -32,7 +32,7 @@ fn online_job_identity_tracks_membership_and_cannot_be_used_as_a_cookie() -> Res
     let admin_token = control.sign_in("sync-admin", PASSWORD)?;
     control.accept(&control.session(&admin_token)?, &member, "accept-sync")?;
     let owner = select(&control, &owner_token, &tenant)?;
-    control.edit_member(&owner, &member, "admin", "promote-sync")?;
+    control.edit_member(&owner, &member, "admin", Some(owner.acl_version), "promote-sync")?;
     let owner = select(&control, &owner_token, &tenant)?;
     let admin = select(&control, &admin_token, &tenant)?;
     let folder = Uuid::new_v4().to_string();
@@ -55,10 +55,10 @@ fn online_job_identity_tracks_membership_and_cannot_be_used_as_a_cookie() -> Res
     assert!(control.scope(&task.session, &Uuid::new_v4().to_string(), task.session.scope_version).is_err());
 
     let owner = select(&control, &owner_token, &tenant)?;
-    control.edit_member(&owner, &member, "member", "demote-sync")?;
+    control.edit_member(&owner, &member, "member", Some(owner.acl_version), "demote-sync")?;
     assert!(control.online_scope(&job).is_err());
     let owner = select(&control, &owner_token, &tenant)?;
-    control.edit_member(&owner, &member, "admin", "restore-role")?;
+    control.edit_member(&owner, &member, "admin", Some(owner.acl_version), "restore-role")?;
     assert!(control.online_scope(&job).is_err());
     control.write(|db| {
         db.execute("UPDATE enterprise_online_jobs SET state='active' WHERE id=?", [&job])?;
@@ -126,7 +126,7 @@ fn membership_confirmation_and_retirement_bind_the_exact_membership() -> Result<
     let other_browser = control.sign_in("reader", PASSWORD)?;
     let other_scope = select(&control, &other_browser, &second.to_string())?;
     let actor = select(&control, &owner, &first)?;
-    control.edit_member(&actor, &invited, "remove", "retire-a")?;
+    control.edit_member(&actor, &invited, "remove", Some(actor.acl_version), "retire-a")?;
     assert!(control
         .scope(&old.session, &first, old.session.scope_version)
         .is_err());
@@ -157,7 +157,7 @@ fn owner_freeze_pauses_tenant_until_explicit_recovery() -> Result<()> {
     let owner = control.sign_in("owner", PASSWORD)?;
     let actor = select(&control, &owner, &tenant)?;
     assert!(control
-        .edit_member(&actor, &actor.member_id, "remove", "remove-owner")
+        .edit_member(&actor, &actor.member_id, "remove", Some(actor.acl_version), "remove-owner")
         .is_err());
     let invited = control.invite(&actor, "successor", "invite")?;
     let successor = control.sign_in("successor", PASSWORD)?;
@@ -171,7 +171,10 @@ fn owner_freeze_pauses_tenant_until_explicit_recovery() -> Result<()> {
     assert!(control
         .scope(&before.session, &tenant, before.session.scope_version)
         .is_err());
-    control.recover_tenant(tenant.parse()?, "successor", &[])?;
+    let preview = control.recovery_preview(tenant.parse()?)?;
+    assert_eq!(preview["owner"]["valid"], false);
+    assert_eq!(preview["missing_managers"], serde_json::json!([]));
+    control.recover_tenant(tenant.parse()?, preview["acl_version"].as_i64().unwrap(), "successor", &[])?;
     let after = select(&control, &successor, &tenant)?;
     assert_eq!(after.role, "owner");
     assert!(control
@@ -197,12 +200,12 @@ fn system_administration_is_explicit_and_protects_governance() -> Result<()> {
     assert!(control.platform_users(&admin).is_ok());
     assert!(control.set_system_admin("owner", false).is_err());
     assert!(control.set_user_enabled("owner", false).is_err());
-    assert!(control.platform_set_user_enabled(&admin, "owner", false, "freeze-last").is_err());
+    assert!(control.platform_set_user_enabled(&admin, "owner", false, 1, "freeze-last").is_err());
 
     control.platform_add_user(&admin, "other-owner", PASSWORD, "new-user")?;
     let other_tenant = Uuid::new_v4();
     control.platform_create_tenant(&admin, other_tenant, "知识库 B", "other-owner", "new-tenant")?;
-    assert!(control.platform_set_user_enabled(&admin, "other-owner", false, "freeze-owner").is_err());
+    assert!(control.platform_set_user_enabled(&admin, "other-owner", false, 1, "freeze-owner").is_err());
     let other_token = control.sign_in("other-owner", PASSWORD)?;
     let other = control.session(&other_token)?;
     assert!(!other.is_system_admin);
@@ -224,3 +227,6 @@ fn system_administration_is_explicit_and_protects_governance() -> Result<()> {
     assert!(control.set_system_admin("other-owner", false).is_err());
     Ok(())
 }
+
+mod department_access;
+mod handover;

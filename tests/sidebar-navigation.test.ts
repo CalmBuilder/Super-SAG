@@ -168,7 +168,7 @@ it('没有文件夹时说明用途，快捷按钮打开文件夹选择窗口',as
  expect(invoke.mock.calls.some(([command])=>command==='browse_folders')).toBe(true);
 });
 
-it('右上角三个入口直达相应设置，保留未发送的问题',async()=>{
+it('任务旁的三个入口直达相应设置，保留未发送的问题',async()=>{
  const original=invoke.getMockImplementation()!;
  invoke.mockImplementation(async(command,...args)=>{
   if(command==='get_cli_settings')return{access:{enabled:true},installations:[]};
@@ -185,7 +185,9 @@ it('右上角三个入口直达相应设置，保留未发送的问题',async()=
  await start();
  const input=document.querySelector<HTMLTextAreaElement>('[aria-label="向你的文件提问"]')!;
  input.value='未发送的问题';input.dispatchEvent(new Event('input',{bubbles:true}));await tick();
- const actions=Array.from(document.querySelectorAll<HTMLButtonElement>('.workspace-header .workspace-actions button'));
+ const [tasks,...actions]=document.querySelectorAll<HTMLButtonElement>('.workspace-header .workspace-actions button');
+ expect(tasks.getAttribute('aria-label')).toBe('任务');
+ expect(tasks.getAttribute('aria-pressed')).toBe('false');
  expect(actions.map(button=>button.getAttribute('aria-label'))).toEqual(['数据源','网页剪藏','CLI']);
  const pages=['数据源','网页剪藏','CLI设置'];
  for(const [index,button] of actions.entries()){

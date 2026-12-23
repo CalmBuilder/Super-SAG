@@ -33,6 +33,8 @@ use tokio_rustls::{rustls, TlsAcceptor};
 use tokio_util::sync::CancellationToken;
 
 mod admission;
+use crate::enterprise::shared_model::Guard as SharedGuard;
+mod organizations;
 mod audit;
 mod operations;
 mod settings;
@@ -284,7 +286,10 @@ async fn serve_enterprise_inner(
                 "/enterprise/password/change" => "password_changed",
                 "/enterprise/platform/user/reset-password" => "password_reset",
                 "/enterprise/sessions/revoke-others" => "sessions_revoked",
+                "/enterprise/download-policy" if request.method()==Method::POST => "original_download_policy_changed",
+                "/enterprise/folder/shares" if request.method()==Method::POST => "folder_share_change",
                 "/enterprise/folder/permissions" if request.method()==Method::POST => "folder_acl_changed",
+                path if path=="/enterprise/organizations" || path.starts_with("/enterprise/organizations/") => "organization_access",
                 "/enterprise/invite" => "member_invited",
                 "/enterprise/accept" => "membership_accepted",
                 "/enterprise/api/keys/create" => "api_key_created",
@@ -558,6 +563,7 @@ struct Login {
 #[serde(deny_unknown_fields)]
 struct PlatformUserState {
     login: String,
+    session_version: i64,
     enabled: bool,
 }
 
@@ -600,6 +606,8 @@ struct Invite {
 #[serde(deny_unknown_fields)]
 struct ChangeMember {
     member_id: String,
+    #[serde(default, deserialize_with = "control::supplied_version")]
+    acl_version: Option<i64>,
     action: String,
 }
 #[derive(Deserialize)]
@@ -760,6 +768,9 @@ async fn route(
         }
         (Method::GET, "/enterprise/session") => view(control, &session)?,
         (Method::GET, "/enterprise/platform/users") => control.platform_users(&session)?,
+        (Method::GET, "/enterprise/platform/user/handover") => {
+            control.platform_handover(&session, &single_id(&request, "user_id")?)?
+        }
         (Method::GET, "/enterprise/platform/tenants") => control.platform_tenants(&session)?,
         (Method::GET, "/enterprise/platform/network") => control.platform_network(&session)?,
         (Method::POST, "/enterprise/platform/network") => {
@@ -781,7 +792,7 @@ async fn route(
         }
         (Method::POST, "/enterprise/platform/user/state") => {
             let input = body::<PlatformUserState>(request).await?;
-            control.platform_set_user_enabled(&session, &input.login, input.enabled, request_id)?;
+            control.platform_set_user_enabled(&session, &input.login, input.enabled, input.session_version, request_id)?;
             Value::Null
         }
         (Method::POST, "/enterprise/platform/tenants") => {
@@ -810,8 +821,9 @@ async fn route(
         }
         (
             method,
-            action @ ("/enterprise/members" | "/enterprise/invite" | "/enterprise/member"),
-        ) => {
+            action,
+        ) if matches!(action, "/enterprise/members" | "/enterprise/member/handover" | "/enterprise/invite" | "/enterprise/member" | "/enterprise/organizations")
+            || action.starts_with("/enterprise/organizations/") => {
             let tenant = request
                 .headers()
                 .get("x-sag-tenant")
@@ -826,14 +838,19 @@ async fn route(
             let caller = control.scope(&session, tenant, version)?;
             events::identify(request_id,Some(&caller.tenant_id),"member",&caller.member_id,false);
             match (method, action) {
+                (_, path) if path.starts_with("/enterprise/organizations") =>
+                    organizations::route(control, &caller, request, request_id).await?,
                 (Method::GET, "/enterprise/members") => json!(control.members(&caller)?),
+                (Method::GET, "/enterprise/member/handover") => {
+                    control.member_handover(&caller, &single_id(&request, "member_id")?)?
+                }
                 (Method::POST, "/enterprise/invite") => {
                     let input = body::<Invite>(request).await?;
                     json!({"member_id":control.invite(&caller,&input.login,request_id)?})
                 }
                 (Method::POST, "/enterprise/member") => {
                     let input = body::<ChangeMember>(request).await?;
-                    control.edit_member(&caller, &input.member_id, &input.action, request_id)?;
+                    control.edit_member(&caller, &input.member_id, &input.action, input.acl_version, request_id)?;
                     view(control, &control.session(&token)?)?
                 }
                 _ => return Err(control::missing()),
@@ -842,6 +859,19 @@ async fn route(
         _ => return library_route(http.clone(), request, &session, request_id, disconnected).await,
     };
     Ok(response(StatusCode::OK, value))
+}
+
+// The session supplies the actor and tenant. Do not accept additional or
+// duplicate identity parameters on access review requests.
+fn single_id(request: &Request<Incoming>, name: &str) -> Result<String> {
+    let raw = request.uri().query().ok_or_else(control::invalid)?;
+    let url = reqwest::Url::parse(&format!("http://local/?{raw}")).map_err(|_| control::invalid())?;
+    let mut items = url.query_pairs();
+    let (key, value) = items.next().ok_or_else(control::invalid)?;
+    if key != name || items.next().is_some() {
+        return Err(control::invalid());
+    }
+    uuid::Uuid::parse_str(&value).map(|id| id.to_string()).map_err(|_| control::invalid())
 }
 
 fn query(request: &Request<Incoming>, name: &str) -> Result<String> {
@@ -875,10 +905,12 @@ fn search_citation(http: &Http, caller: &Scope, access: &SearchAccess, candidate
     let path = candidate.source_path.as_deref().unwrap_or(&candidate.path);
     let file = access.files.get(path).ok_or_else(control::stale)?;
     let source = SourceRevision {
-        file_id: file.id.clone(), revision: file.revision, sha256: file.sha256.clone(),
+        shared:access.proof(&file.id), file_id: file.id.clone(), revision: file.revision, sha256: file.sha256.clone(),
         indexed_sha256: candidate.hash.clone(),
     };
     if !access.has_source(&source) { return Err(control::stale()); }
+    // A local search-summary ticket must never become a second route for foreign text.
+    if source.shared.is_some() {return Ok(result);}
     let entry = SummarySource {
         session: caller.session.digest.clone(), tenant: caller.tenant_id.clone(),
         scope_version: caller.session.scope_version, acl_version: caller.acl_version,
@@ -901,6 +933,7 @@ fn named(access: &SearchAccess, entry: sag_protocol::types::Entry) -> Result<Val
 }
 
 async fn deep(
+    source_store: Arc<crate::store::Store>,
     service: &Arc<crate::service::Service>,
     indexed: &[String],
     query: String,
@@ -918,7 +951,7 @@ async fn deep(
         return Err(Rejected(409, "decision_not_configured", "请先配置租户检索模型").into());
     }
     let tools = crate::sag_mcp::SagTools {
-        store: service.store.clone(),
+        store: source_store,
         http: service.model_http(),
         data_dir: service.data_dir.clone(),
         settings,
@@ -928,10 +961,7 @@ async fn deep(
         cancel,
         progress: Arc::new(|_, _, _| {}),
     };
-    Ok(tools
-        .search_authorized(json!({"query":query}), authorize)
-        .await?
-        .sources)
+    tools.deep_search_authorized(&query, authorize).await
 }
 
 async fn guarded<T>(
@@ -970,17 +1000,160 @@ async fn search(
     if search.query.trim().is_empty() || search.query.chars().count() > 2000 {
         return Err(control::invalid());
     }
-    let started = std::time::Instant::now();
+    let mixed = search.scope.iter().any(|id| SearchAccess::is_shared(id));
     let worker = http.clone();
     let scope = caller.clone();
     let wait = http.metrics.wait(&scope.tenant_id);
     let (service, mut access) = tokio::task::spawn_blocking(move || {
         drop(wait);
-        worker.library.search_access(&worker.control, &scope)
+        if mixed {
+            worker.library.browser_access(&worker.control, &scope)
+        } else {
+            worker.library.search_access(&worker.control, &scope)
+        }
     })
     .await??;
     access.restrict(&search.scope)?;
     let page = search.page.unwrap_or(1).max(1);
+    if !mixed {
+        let result = search_one(
+            http,
+            caller,
+            &search,
+            disconnected,
+            service.clone(),
+            service,
+            Arc::new(access),
+            page,
+        )
+        .await?;
+        return Ok(response(StatusCode::OK, result));
+    }
+    let mut parts = Vec::new();
+    let mut local = access.clone();
+    local.local_only();
+    if !local.names.is_empty() {
+        parts.push((service.clone(), Arc::new(local)));
+    }
+    for (tenant, docs) in access.by_store() {
+        if tenant.is_empty() {
+            continue;
+        }
+        let origin = access
+            .store_for(&docs[0])
+            .ok_or_else(control::stale)?
+            .clone();
+        let mut slice = access.clone();
+        slice.only_ids(
+            &docs
+                .iter()
+                .map(|p| access.files[&access.documents[p]].id.clone())
+                .collect(),
+        );
+        parts.push((origin, Arc::new(slice)));
+    }
+    // Page through each existing ranking without scoring a second time.
+    let mut total = 0usize;
+    let mut size = 0usize;
+    let mut groups = Vec::new();
+    let mut hits = Vec::new();
+    let mut elapsed = 0u64;
+    if search.mode == "deep" {
+        let settings = service.store.settings()?;
+        SharedGuard {
+            access: Arc::new(access.clone()),
+            control: http.control.clone(),
+            caller: caller.clone(),
+            proxy: settings.model_proxy.clone(),
+        }
+        .permit(&settings.jev, true)?;
+    }
+    for (owner, scope) in parts {
+        let mut first = search_one(
+            http,
+            caller,
+            &search,
+            disconnected,
+            service.clone(),
+            owner.clone(),
+            scope.clone(),
+            1,
+        )
+        .await?;
+        if search.mode == "deep" {
+            elapsed += first["elapsed_ms"].as_u64().unwrap_or(0);
+            hits.append(first["hits"].as_array_mut().ok_or_else(control::stale)?);
+        } else {
+            let count = first["pagination"]["total"]
+                .as_u64()
+                .ok_or_else(control::stale)? as usize;
+            size = first["pagination"]["page_size"]
+                .as_u64()
+                .ok_or_else(control::stale)? as usize;
+            groups.push((total, count, owner, scope, first));
+            total += count;
+        }
+    }
+    let terms = crate::text::search_terms(&search.query);
+    let mut result = json!({"terms":terms});
+    if search.mode == "deep" {
+        result["elapsed_ms"] = json!(elapsed);
+    } else {
+        if size == 0 {
+            return Err(control::missing());
+        }
+        let page = page.min(total.div_ceil(size).max(1));
+        let start = (page - 1) * size;
+        for (base, count, owner, scope, first) in groups {
+            let lo = start.saturating_sub(base);
+            let hi = (start + size).saturating_sub(base).min(count);
+            if lo >= hi {
+                continue;
+            }
+            for idx in lo / size..=(hi - 1) / size {
+                let part = if idx == 0 {
+                    first.clone()
+                } else {
+                    search_one(
+                        http,
+                        caller,
+                        &search,
+                        disconnected,
+                        service.clone(),
+                        owner.clone(),
+                        scope.clone(),
+                        idx + 1,
+                    )
+                    .await?
+                };
+                let rows = part["hits"].as_array().ok_or_else(control::stale)?;
+                hits.extend(
+                    rows.iter()
+                        .take(hi - idx * size)
+                        .skip(lo.saturating_sub(idx * size))
+                        .cloned(),
+                );
+            }
+        }
+        result["pagination"] = json!({"page":page,"total":total,"page_size":size});
+    }
+    access.verify_bytes()?;
+    access.check(&http.control, caller)?;
+    result["hits"] = Value::Array(hits);
+    Ok(response(StatusCode::OK, result))
+}
+
+async fn search_one(
+    http: &Arc<Http>,
+    caller: &Scope,
+    search: &Search,
+    disconnected: &CancellationToken,
+    service: Arc<crate::service::Service>,
+    source: Arc<crate::service::Service>,
+    access: Arc<SearchAccess>,
+    page: usize,
+) -> Result<Value> {
+    let started = std::time::Instant::now();
     let cancel = CancellationToken::new();
     let _on_drop = cancel.clone().drop_guard();
     let result = guarded(http, caller, disconnected, &cancel, async {
@@ -988,20 +1161,31 @@ async fn search(
         // response. Keep those off the runtime that drives sockets and revocation.
         if search.mode == "quick" {
             let worker = http.clone();
+            let access = access.clone();
+            let query = search.query.clone();
             let scope = caller.clone();
             let stop = cancel.clone();
             let wait = http.metrics.wait(&scope.tenant_id);
             return tokio::task::spawn_blocking(move || {
                 drop(wait);
-                if stop.is_cancelled() { return Err(control::stale()); }
+                if stop.is_cancelled() {
+                    return Err(control::stale());
+                }
                 use sag_protocol::types::QuickSearchHit;
-                let versions = access.documents.iter().map(|(document, original)| {
-                    let file = access.files.get(original).ok_or_else(control::stale)?;
-                    let digest = access.document_hashes.get(&file.id).ok_or_else(control::stale)?;
-                    Ok((original.as_str(), document.as_str(), digest.as_str()))
-                }).collect::<Result<Vec<_>>>()?;
-                let page = service.store.quick_page_with_access(
-                    &search.query,
+                let versions = access
+                    .documents
+                    .iter()
+                    .map(|(document, original)| {
+                        let file = access.files.get(original).ok_or_else(control::stale)?;
+                        let digest = access
+                            .document_hashes
+                            .get(&file.id)
+                            .ok_or_else(control::stale)?;
+                        Ok((original.as_str(), document.as_str(), digest.as_str()))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let page = source.store.quick_page_with_access(
+                    &query,
                     &[],
                     page,
                     &stop,
@@ -1012,16 +1196,19 @@ async fn search(
                     .into_iter()
                     .map(|hit| match hit {
                         QuickSearchHit::Entry(entry) => named(&access, entry),
-                        QuickSearchHit::Candidate(candidate) => search_citation(&worker, &scope, &access, &candidate),
+                        QuickSearchHit::Candidate(candidate) => {
+                            search_citation(&worker, &scope, &access, &candidate)
+                        }
                     })
                     .collect::<Result<Vec<_>>>()?;
-                Ok(response(StatusCode::OK, json!({"hits":hits,"pagination":page.pagination,"terms":page.terms})))
-            }).await?;
+                Ok(json!({"hits":hits,"pagination":page.pagination,"terms":page.terms}))
+            })
+            .await?;
         }
         let terms = crate::text::search_terms(&search.query);
         let value = match search.mode.as_str() {
             "name" => {
-                let page = service.store.search_name_page(
+                let page = source.store.search_name_page(
                     &search.query,
                     &[],
                     page,
@@ -1036,15 +1223,25 @@ async fn search(
                 json!({"hits":hits,"pagination":page.pagination,"terms":terms})
             }
             "deep" => {
-                let authorize = || http.control.read_scoped(caller, |_, _| Ok(()));
-                let candidates = deep(
-                    &service,
-                    &access.indexed,
-                    search.query,
-                    cancel.clone(),
-                    &authorize,
-                )
-                .await?;
+                let settings = service.store.settings()?;
+                let gate = SharedGuard {
+                    access: access.clone(),
+                    control: http.control.clone(),
+                    caller: caller.clone(),
+                    proxy: settings.model_proxy.clone(),
+                };
+                gate.permit(&settings.jev, true)?;
+                let authorize = || gate.check();
+                let candidates = gate
+                    .run(deep(
+                        source.store.clone(),
+                        &service,
+                        &access.indexed,
+                        search.query.clone(),
+                        cancel.clone(),
+                        &authorize,
+                    ))
+                    .await?;
                 let hits = candidates
                     .iter()
                     .map(|candidate| search_citation(http, caller, &access, candidate))
@@ -1053,7 +1250,7 @@ async fn search(
             }
             _ => return Err(control::invalid()),
         };
-        Ok(response(StatusCode::OK, value))
+        Ok(value)
     })
     .await;
     cancel.cancel();
@@ -1076,6 +1273,7 @@ async fn answer(
     request_id: &str,
     cancel: &CancellationToken,
     events: &mpsc::Sender<Value>,
+    frame_guard: &Mutex<Option<SharedGuard>>,
 ) -> Result<Value> {
     use crate::agent::{self, AgentOptions, AnswerDelta};
     use sag_protocol::types::Message;
@@ -1097,10 +1295,21 @@ async fn answer(
     let worker = http.clone();
     let scope = caller.clone();
     let wait = http.metrics.wait(&scope.tenant_id);
+    let shared_request = input
+        .scope
+        .iter()
+        .chain(&input.references)
+        .any(|id| SearchAccess::is_shared(id));
+    let include_shared = shared_request || input.conversation_id.is_some();
     let (service, visible) = tokio::task::spawn_blocking(move || {
         drop(wait);
-        worker.library.search_access(&worker.control, &scope)
-    }).await??;
+        if include_shared {
+            worker.library.browser_access(&worker.control, &scope)
+        } else {
+            worker.library.search_access(&worker.control, &scope)
+        }
+    })
+    .await??;
     if cancel.is_cancelled() || disconnect.is_cancelled() {
         return Err(control::stale());
     }
@@ -1109,7 +1318,21 @@ async fn answer(
     let _history_access = history_lock.read().await;
     drop(wait);
     let mut access = visible.clone();
-    access.restrict(&input.scope)?;
+    // References alone can select shared files, but never widen a local-only request.
+    if input.scope.is_empty() && shared_request {
+        let ids = input
+            .references
+            .iter()
+            .filter(|id| SearchAccess::is_shared(id))
+            .cloned()
+            .collect();
+        let mut selected = visible.clone();
+        selected.only_ids(&ids);
+        access.local_only();
+        access.extend_shared(selected);
+    } else {
+        access.restrict(&input.scope)?;
+    }
     let references: Vec<_> = input
         .references
         .iter()
@@ -1207,7 +1430,18 @@ async fn answer(
         context: None,
         note_path: None,
     };
-    let authorize = || http.control.read_scoped(caller, |_, _| Ok(()));
+    let used = visible.history_scope(&chat.sources, Some(&access));
+    let gate = SharedGuard {
+        control: http.control.clone(),
+        caller: caller.clone(),
+        access: Arc::new(used),
+        proxy: settings.model_proxy.clone(),
+    };
+    if !gate.access.shared.is_empty() {
+        gate.permit(&settings.answer, false)?;
+        *frame_guard.lock().map_err(|_| control::stale())? = Some(gate.clone());
+    }
+    let authorize = || gate.check();
     let notify = |stage: &str,
                   delta: Option<AnswerDelta<'_>>,
                   count: usize,
@@ -1344,7 +1578,7 @@ async fn answer(
         caller,
         disconnect,
         cancel,
-        agent::answer(
+        gate.run(agent::answer(
             &client,
             &settings.answer,
             &key,
@@ -1367,7 +1601,7 @@ async fn answer(
             |_| async { anyhow::bail!("企业检索通过授权工具调用") },
             |_, _| async { Ok(false) },
             notify,
-        ),
+        )),
     )
     .await?;
     if let Some(context) = &mut message.context {
@@ -1376,8 +1610,24 @@ async fn answer(
     // Model tool responses never receive server image paths. Re-attach figures
     // afterwards using the authorized indexed document for each source.
     for candidate in &mut message.evidence {
+        if !access.shared.is_empty() && candidate.source_path.is_none() {
+            let file = access
+                .files
+                .values()
+                .find(|f| f.id == candidate.path)
+                .ok_or_else(control::stale)?;
+            candidate.source_path = Some(crate::store::path_text(&file.path)?);
+            if access.shared.contains_key(&candidate.path) {
+                candidate.figures.clear();
+                continue;
+            }
+        }
         let original = candidate.source_path.as_deref().unwrap_or(&candidate.path);
-        if let Some((document, _)) = access.documents.iter().find(|(_, source)| source.as_str() == original) {
+        if let Some((document, _)) = access
+            .documents
+            .iter()
+            .find(|(_, source)| source.as_str() == original)
+        {
             let mut indexed = candidate.clone();
             indexed.path = document.clone();
             service.store.attach_figures(&mut indexed);
@@ -1388,10 +1638,26 @@ async fn answer(
     }
     let mut dependencies: Vec<_> = chat.sources.iter().flatten().cloned().collect();
     dependencies.extend(tools.sources()?);
+    // The agent may use a document without citing it. A shared scope also carries
+    // its file identities in the request, so bind these to the saved turn.
+    for file in access
+        .files
+        .values()
+        .filter(|f| access.shared.contains_key(&f.id))
+    {
+        dependencies.push(SourceRevision {
+            file_id: file.id.clone(),
+            revision: file.revision,
+            sha256: file.sha256.clone(),
+            indexed_sha256: access.document_hashes[&file.id].clone(),
+            shared: access.proof(&file.id),
+        });
+    }
     for candidate in &message.evidence {
         let path = candidate.source_path.as_deref().unwrap_or(&candidate.path);
         let source = access.files.get(path).ok_or_else(control::stale)?;
         dependencies.push(SourceRevision {
+            shared: access.proof(&source.id),
             file_id: source.id.clone(),
             revision: source.revision,
             sha256: source.sha256.clone(),
@@ -1437,7 +1703,7 @@ fn save_answer(
     let undo = undo.map(|prior| workspace::remember_chat(http, caller, prior));
     Ok(
         json!({"conversation_id":chat.conversation.id,"request_id":request_id,"turn":turn,"undo":undo,
-        "conversation":workspace::conversation(access,&chat.conversation)?}),
+        "conversation":workspace::conversation(access,&chat)?}),
     )
 }
 
@@ -1454,6 +1720,8 @@ fn launch_answer(
     let check_id = request_id.clone();
     let state = http.clone();
     let scope = caller.clone();
+    let frame_guard=Arc::new(Mutex::new(None));
+    let task_guard=frame_guard.clone();
     tokio::spawn(async move {
         let result = answer(
             &state,
@@ -1463,6 +1731,7 @@ fn launch_answer(
             &check_id,
             &task_cancel,
             &tx,
+            &task_guard,
         )
         .await;
         if !task_cancel.is_cancelled() {
@@ -1477,16 +1746,19 @@ fn launch_answer(
         }
     });
     let frames = futures_util::stream::unfold(
-        (rx, http, caller, cancel.clone().drop_guard()),
-        |(mut rx, http, scope, guard)| async move {
+        (rx, http, caller, cancel.clone().drop_guard(), frame_guard),
+        |(mut rx, http, scope, guard, frame_guard)| async move {
             let value = rx.recv().await?;
             if http.control.read_scoped(&scope, |_, _| Ok(())).is_err() {
                 return None;
             }
+            if let Some(active)=frame_guard.lock().ok()?.as_ref(){
+                active.check().ok()?;
+            }
             let bytes = Bytes::from(format!("{value}\n"));
             Some((
                 Ok::<_, std::convert::Infallible>(Frame::data(bytes)),
-                (rx, http, scope, guard),
+                (rx, http, scope, guard, frame_guard),
             ))
         },
     );
@@ -1873,17 +2145,17 @@ async fn dispatch_library(
             let (service, access) = http.library.search_access(&http.control, &caller)?;
             let file = access.files.values().find(|file| file.id == file_id && file.revision == revision)
                 .ok_or_else(control::missing)?;
-            let source = SourceRevision { file_id: file.id.clone(), revision: file.revision,
+            let source = SourceRevision { shared:None, file_id: file.id.clone(), revision: file.revision,
                 sha256: file.sha256.clone(), indexed_sha256: access.document_hashes.get(&file.id).ok_or_else(control::missing)?.clone() };
             if !access.has_source(&source) { return Err(control::missing()); }
-            let path = access.figure_path(&file_id, revision, &image_id).ok_or_else(control::missing)?;
+            let asset = access.figure_asset(&file_id, revision, &image_id).ok_or_else(control::missing)?;
             let worker = service.clone();
-            let to_read = path.clone();
+            let to_read = asset.path.clone();
             let cancel = disconnected.clone();
             let data = tokio::task::spawn_blocking(move || crate::service::load_image(to_read.to_string_lossy().into_owned(), &worker, &cancel))
                 .await?.map_err(|_| control::missing())?;
             let (_, latest) = http.library.search_access(&http.control, &caller)?;
-            if !latest.has_source(&source) || latest.figure_path(&file_id, revision, &image_id).as_ref() != Some(&path) {
+            if !latest.has_source(&source) || latest.figure_asset(&file_id, revision, &image_id).as_ref() != Some(&asset) {
                 return Err(control::missing());
             }
             http.control.read_scoped(&caller, |_, _| Ok(()))?;
@@ -1920,7 +2192,7 @@ async fn dispatch_library(
         }
         (Method::GET, "/enterprise/chat") => {
             let id = query(&request, "conversation_id")?;
-            let (service, access) = http.library.search_access(&http.control, &caller)?;
+            let (service, access) = http.library.browser_access(&http.control, &caller)?;
             let chat = http
                 .library
                 .chat(&http.control, &caller, &service, &access, &id)?;
@@ -1930,9 +2202,9 @@ async fn dispatch_library(
                 .iter()
                 .map(|turn| public_turn(&access, turn))
                 .collect::<Result<Vec<_>>>()?;
-            http.control.read_scoped(&caller, |_, _| Ok(()))?;
+            access.check(&http.control,&caller)?;
             json!({"conversation_id":id,"turns":turns,
-                "conversation":workspace::conversation(&access,&chat.conversation)?})
+                "conversation":workspace::conversation(&access,&chat)?})
         }
         (Method::POST, "/enterprise/folder/create") => {
             let input = body::<FolderCreation>(request).await?;
@@ -1973,10 +2245,47 @@ async fn dispatch_library(
             )).await??;
             Value::Null
         }
+        (Method::GET, "/enterprise/download-policy") => {
+            json!(http.library.download_settings(&http.control, &caller)?)
+        }
+        (Method::POST, "/enterprise/download-policy") => {
+            let input = body(request).await?;
+            json!(http.library.save_download_settings(&http.control, &caller, input, request_id)?)
+        }
+        (Method::GET, "/enterprise/folder/access" | "/enterprise/folder/share-preview") => {
+            let preview = request.uri().path() == "/enterprise/folder/share-preview";
+            let second_key = if preview { "organization_id" } else { "member_id" };
+            let raw = request.uri().query().ok_or_else(control::invalid)?;
+            let url = reqwest::Url::parse(&format!("http://local/?{raw}")).map_err(|_| control::invalid())?;
+            let (mut folder, mut second) = (None, None);
+            for (key, value) in url.query_pairs() {
+                let id = uuid::Uuid::parse_str(&value).map_err(|_| control::invalid())?.to_string();
+                match key.as_ref() {
+                    "folder_id" if folder.is_none() => folder = Some(id),
+                    name if name == second_key && second.is_none() => second = Some(id),
+                    _ => return Err(control::invalid()),
+                }
+            }
+            let folder = folder.ok_or_else(control::invalid)?;
+            if preview {
+                let organization = second.ok_or_else(control::invalid)?;
+                http.library.share_preview(&http.control, &caller, &folder, &organization)?
+            } else {
+                http.library.folder_access(&http.control, &caller, &folder, second.as_deref())?
+            }
+        }
+        (Method::GET, "/enterprise/folder/shares") => {
+            let org = single_id(&request, "organization_id")?;
+            http.library.folder_shares(&http.control, &caller, &org)?
+        }
+        (Method::POST, "/enterprise/folder/shares") => {
+            if request.uri().query().is_some() { return Err(control::invalid()); }
+            let change: crate::enterprise::library::ShareChange = body_with_limit(request, 1024 * 1024).await?;
+            http.library.change_share(&http.control, &caller, change, request_id)?
+        }
         (Method::GET, "/enterprise/folder/permissions") => {
-            let folder = query(&request, "folder_id")?;
-            json!({"grants":http.library.grants(&http.control,&caller,&folder)?,
-                "subjects":http.library.grant_subjects(&http.control,&caller,&folder)?})
+            let folder = single_id(&request, "folder_id")?;
+            http.library.permission_snapshot(&http.control, &caller, &folder)?
         }
         (Method::POST, "/enterprise/folder/permissions") => {
             let input = body::<Permissions>(request).await?;
@@ -2038,12 +2347,24 @@ async fn dispatch_library(
             )?;
             Value::Null
         }
+        (Method::GET, "/enterprise/shared/version") => {
+            json!({"version":SearchAccess::shared_version(&http.control,&caller)?})
+        }
+        (Method::GET, "/enterprise/shared") => {
+            let access = http.library.shared_access(&http.control, &caller)?;
+            access.shared_list(&http.control, &caller)?
+        }
         (Method::GET, "/enterprise/file/preview") => {
-            let (service, file) = http.library.authorized_file(
-                &http.control,
-                &caller,
-                &query(&request, "file_id")?,
-            )?;
+            let id=query(&request,"file_id")?;
+            let mut foreign=None;
+            let (service,file)=if SearchAccess::is_shared(&id){
+                let mut access=http.library.shared_access(&http.control,&caller)?;
+                access.restrict(std::slice::from_ref(&id))?;
+                let file=access.files.values().next().ok_or_else(control::missing)?.clone();
+                let service=access.shared[&id].service.clone();
+                foreign=Some(access);
+                (service,file)
+            }else{http.library.authorized_file(&http.control,&caller,&id)?};
             if query(&request, "revision").is_ok_and(|rev| rev != file.revision.to_string()) {
                 return Err(Rejected(409, "source_changed", "引用来源已更新").into());
             }
@@ -2063,10 +2384,19 @@ async fn dispatch_library(
                 )?;
                 if !verified { return Err(Rejected(409, "source_changed", "转换稿已更新，请等待索引完成").into()); }
             }
-            if query(&request, "indexed_sha256").is_ok_and(|hash| hash != document.hash) {
+            if (document.source_path.is_none() && document.hash != file.sha256)
+                || query(&request, "indexed_sha256").is_ok_and(|hash| hash != document.hash)
+            {
                 return Err(Rejected(409, "source_changed", "引用来源已更新").into());
             }
             http.control.read_scoped(&caller, |_, _| Ok(()))?;
+            if let Some(access) = foreign {
+                if access.document_hashes.get(&id) != Some(&document.hash) || crate::notes::is_note(&document.body) {
+                    return Err(control::stale());
+                }
+                access.verify_bytes()?;
+                access.check(&http.control, &caller)?;
+            }
             json!({"name":file.name,"body":document.body,"file_id":file.id,"revision":file.revision,
                 "id":document.id,"hash":document.hash,"converted":document.source_path.is_some()})
         }
@@ -2082,14 +2412,12 @@ async fn dispatch_library(
             json!({"id":document.id,"name":document.name,"body":document.body,"hash":document.hash})
         }
         (Method::GET, "/enterprise/file/download") => {
-            let (_, file) = http.library.authorized_file(
+            let file = http.library.authorized_download(
                 &http.control,
                 &caller,
                 &query(&request, "file_id")?,
+                query(&request, "revision").ok().as_deref(),
             )?;
-            if query(&request, "revision").is_ok_and(|rev| rev != file.revision.to_string()) {
-                return Err(Rejected(409, "source_changed", "引用来源已更新").into());
-            }
             let source = tokio::fs::File::open(&file.path).await?;
             let length = source.metadata().await?.len();
             let name = percent_encoding::utf8_percent_encode(

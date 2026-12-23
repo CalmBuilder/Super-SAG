@@ -8,6 +8,7 @@ pub use maintenance::Maintenance;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tools;
+pub(crate) mod shared_model;
 
 pub use control::Control;
 pub use library::import_manifest;

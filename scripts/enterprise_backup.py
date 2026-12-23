@@ -26,6 +26,7 @@ INTENTS = (
     'action',
     'maintenance',
     'folder_delete',
+    'folder_rename',
     'folder_action',
     'cli_registration',
 )
@@ -245,11 +246,85 @@ def database(work, name):
         yield db, db.execute('PRAGMA user_version').fetchone()[0]
 
 
+def check_control_schema(db, version):
+    require(version in (1, 2, 3, 4, 5, 6), '控制库版本不匹配')
+    # The offline package has no source checkout. Pin the normalized schema of
+    # the three sharing tables and two indexes in control.sql, including constraints.
+    share_ddl = [r[0] for r in db.execute(
+        "SELECT sql FROM sqlite_schema WHERE name='folder_shares' OR name GLOB 'folder_share_*' ORDER BY name"
+    )]
+    if version < 5:
+        require(not share_ddl, '旧库含未知共享记录')
+    else:
+        signature = hashlib.sha256('\n'.join(' '.join(sql.split()) for sql in share_ddl).encode()).hexdigest()
+        expected = ('2500992531d4c89eded7203db2a5b5a72c5ea1aff5b75f5baf28477fc3e5d00c'
+                    if version == 5 else '80df5db21a32bde1ef863b4c3aefc91829936d4ed48b49ad0bd6e07ad4276a5a')
+        require(signature == expected, '目录共享结构不匹配')
+        require(not db.execute("""SELECT 1 FROM folder_shares s WHERE s.state!='revoked' AND (
+            NOT EXISTS (SELECT 1 FROM organization_tenant_members m WHERE m.id=s.source_membership_id
+                AND m.tenant_id=s.source_tenant_id AND m.organization_id=s.organization_id
+                AND m.role IN ('editor','admin')) OR
+            NOT EXISTS (SELECT 1 FROM folders f WHERE f.id=s.folder_id AND f.tenant_id=s.source_tenant_id
+                AND f.state='active') OR
+            (s.state='active' AND NOT EXISTS (SELECT 1 FROM folder_share_scope r
+                WHERE r.share_id=s.id AND r.folder_id=s.folder_id))) LIMIT 1""").fetchone(),
+            '共享的来源关系或目录范围无效')
+        require(not db.execute("""WITH RECURSIVE approved(share_id, tenant_id, folder_id) AS (
+                SELECT id, source_tenant_id, folder_id FROM folder_shares WHERE state='active'
+                UNION
+                SELECT a.share_id, a.tenant_id, f.id FROM approved a
+                JOIN folders f ON f.tenant_id=a.tenant_id AND f.parent_id=a.folder_id
+                JOIN folder_share_scope r ON r.share_id=a.share_id AND r.folder_id=f.id
+                WHERE f.state='active' AND f.permission_mode='inherit'
+            ) SELECT 1 FROM folder_share_scope r WHERE NOT EXISTS (
+                SELECT 1 FROM approved a WHERE a.share_id=r.share_id
+                AND a.tenant_id=r.source_tenant_id AND a.folder_id=r.folder_id) LIMIT 1""").fetchone(),
+                '共享含未确认或不再继承的目录')
+    policy = 'restrict_original_downloads'
+    fields = {row[1] for row in db.execute('PRAGMA table_info(tenants)')}
+    require((policy in fields) == (version >= 4), '控制库原件下载策略与版本不匹配')
+    if version >= 4:
+        table = db.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name='tenants'").fetchone()
+        require(table and 'restrict_original_downloads INTEGER NOT NULL DEFAULT 0 '
+                'CHECK(restrict_original_downloads IN (0,1))' in ' '.join(table[0].split())
+                and not db.execute("SELECT 1 FROM tenants WHERE restrict_original_downloads IS NULL "
+                                   "OR restrict_original_downloads NOT IN (0,1) LIMIT 1").fetchone(),
+                '控制库原件下载策略无效')
+
+    names = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_schema WHERE name='organizations' OR name GLOB 'organization_*'"
+    )}
+    if version in (1, 2):
+        require(not names, '旧控制库含未知组织记录')
+        return
+    require(names == {
+        'organizations', 'organization_tenant_members', 'organization_join_requests',
+        'organization_pending', 'organization_members_by_tenant',
+    }, '控制库组织结构不匹配')
+    pending = db.execute("SELECT sql FROM sqlite_schema WHERE type='index' AND name='organization_pending'").fetchone()
+    require(pending and ' '.join(pending[0].split()) ==
+            "CREATE UNIQUE INDEX organization_pending ON organization_join_requests(organization_id,tenant_id) WHERE status='pending'",
+            '控制库组织待审约束不匹配')
+    db.execute("SELECT id,name,owner_tenant_id,owner_id,require_approval,invite_code_digest,"
+               "invite_code_expires_at,version,created_at,updated_at FROM organizations LIMIT 0")
+    db.execute("SELECT id,organization_id,tenant_id,role,representative_user_id,joined_at "
+               "FROM organization_tenant_members LIMIT 0")
+    db.execute("SELECT id,organization_id,tenant_id,user_id,requested_role,status,reviewed_by,"
+               "reviewed_at,created_at FROM organization_join_requests LIMIT 0")
+    require(not db.execute("""SELECT 1 FROM organizations o WHERE NOT EXISTS (
+        SELECT 1 FROM organization_tenant_members m WHERE m.organization_id=o.id
+        AND m.tenant_id=o.owner_tenant_id AND m.role='admin') LIMIT 1""").fetchone(),
+        '公司牵头部门缺失或角色异常')
+    require(not db.execute("""SELECT 1 FROM organization_join_requests r
+        JOIN organization_tenant_members m USING(organization_id,tenant_id)
+        WHERE r.status='pending' LIMIT 1""").fetchone(), '已加入组织的部门仍有待审申请')
+
+
 def inspect_databases(work, files, data):
     schemas = {}
     with database(work, 'control.sqlite') as (control, version):
-        require(version in (1, 2), '控制库版本不匹配')
-        if version == 2:
+        check_control_schema(control, version)
+        if version >= 2:
             control.execute('SELECT stage,source FROM audit_logs LIMIT 0')
             control.execute(
                 'SELECT was_active,previous_auto_sync,reason FROM enterprise_job_suspensions JOIN enterprise_job_stop_reasons USING(job_id) LIMIT 0'
@@ -260,6 +335,10 @@ def inspect_databases(work, files, data):
             )
         schemas['control.sqlite'] = version
         for kind in INTENTS:
+            if kind == 'folder_rename' and version < 3 and not control.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='enterprise_folder_rename_intents'"
+            ).fetchone():
+                continue  # Published 0.1.3 and 0.1.4 do not have this table.
             require(
                 not control.execute(f'SELECT 1 FROM enterprise_{kind}_intents LIMIT 1').fetchone(),
                 '存在未完成操作，请在隔离副本用同版程序恢复后重新检查',

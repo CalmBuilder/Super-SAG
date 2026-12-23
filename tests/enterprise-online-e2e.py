@@ -63,7 +63,10 @@ class Source(http.server.BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--binary', required=True)
-    binary = str(Path(parser.parse_args().binary).resolve())
+    parser.add_argument('--with-organization', action='store_true',
+                        help='Check the same isolation rules after department admission')
+    options = parser.parse_args()
+    binary = str(Path(options.binary).resolve())
     with tempfile.TemporaryDirectory(prefix='sag-enterprise-online-') as temp:
         root = Path(temp)
         data = root / 'data'
@@ -144,7 +147,14 @@ def main():
                 status, manager.state = manager.call('accept', {'member_id': member}, False)
                 assert status == 200
                 manager.select(tenant)
-                assert owner.call('member', {'member_id': member, 'action': 'admin'})[0] == 200
+
+                def set_role(role):
+                    status, rows = owner.call('members')
+                    assert status == 200
+                    version = next(row['acl_version'] for row in rows if row['id'] == member)
+                    assert owner.call('member', dict(member_id=member, action=role, acl_version=version))[0] == 200
+
+                set_role('admin')
                 writer, peer = Session('writer'), Session('peer')
                 for login, user in [('writer', writer), ('peer', peer)]:
                     status, invitation = owner.call('invite', {'login': login})
@@ -160,7 +170,11 @@ def main():
                     return value['folder_id']
 
                 target, foreign = folder(owner, '受控目录'), folder(beta, '另一个租户')
-                assert owner.call('folder/permissions', {'folder_id': target, 'custom': True, 'grants': [
+                if options.with_organization:
+                    from enterprise_organization_fixture import connect_departments
+                    connect_departments(owner, beta)
+                access = owner.call('folder/permissions?folder_id=' + target)[1]
+                assert owner.call('folder/permissions', {'folder_id': target, 'acl_version': access['acl_version'], 'custom': True, 'grants': [
                     {'member_id': owner.state['member_id'], 'level': 3}, {'member_id': member, 'level': 2},
                     {'member_id': writer.state['member_id'], 'level': 2}, {'member_id': peer.state['member_id'], 'level': 2}]})[0] == 200
 
@@ -300,12 +314,20 @@ def main():
                 assert status == 200, slow
                 assert manager.call('online', {'action': 'run', 'id': slow['id'], 'retry': False})[0] == 200
                 assert Source.entered.wait(20)
-                assert owner.call('member', {'member_id': member, 'action': 'member'})[0] == 200
+                revoke_start_ns = time.time_ns()
+                set_role('member')
+                revoke_ack_ns = time.time_ns()
+                if options.with_organization:
+                    assert beta.call('folders')[0] == 200
+                    assert target not in json.dumps(beta.call('folders')[1])
                 Source.release.set()
                 Source.hold = False
                 wait_for(lambda: (r if (r := completed(owner, slow['id'])) and r['result']['status'] != 'running' else None))
                 with sqlite3.connect(data / 'control.sqlite') as db:
                     assert db.execute('SELECT state FROM enterprise_online_jobs WHERE id=?', (slow['id'],)).fetchone() == ('disabled',)
+                print('Job owner demotion, acknowledgement, observed disabled job (ns):',
+                      revoke_start_ns, revoke_ack_ns, time.time_ns())
+
                 def resume_ticket(s, job):
                     rows=s.call('online', {'action':'list','platform':'api'})[1]['sources']
                     return next(r for r in rows if r['source']['id']==job).get('_resume')
@@ -313,7 +335,7 @@ def main():
                 assert ticket and not resume_ticket(owner,slow['id'])
                 assert manager.call('jobs/resume',ticket)[0]==403
                 assert owner.call('jobs/resume',ticket)[0]==404
-                assert owner.call('member', {'member_id': member, 'action': 'admin'})[0] == 200
+                set_role('admin')
                 assert manager.call('online', {'action': 'run', 'id': slow['id'], 'retry': False})[0] != 200
                 rows = owner.call('online', {'action': 'list', 'platform': 'api'})[1]['sources']
                 row = next(row for row in rows if row['source']['id'] == slow['id'])
@@ -372,8 +394,9 @@ def main():
                 with sqlite3.connect(data/'control.sqlite') as db:
                     db.execute('DROP TRIGGER fail_resume')
                 assert manager.call('jobs/resume',ticket)[0]==200
-                assert owner.call('member',dict(member_id=member,action='member'))[0]==200
-                assert owner.call('member',dict(member_id=member,action='remove'))[0]==200
+                set_role('member')
+                version=owner.call('member/handover?member_id='+member)[1]['acl_version']
+                assert owner.call('member',dict(member_id=member,action='remove',acl_version=version))[0]==200
                 with sqlite3.connect(data/'control.sqlite') as db:
                     assert set(db.execute('SELECT reason FROM enterprise_job_stop_reasons WHERE job_id=?',[pending['id']]))=={('role',),('ended',)}
                     assert db.execute('SELECT scope_version FROM enterprise_online_jobs WHERE id=?',[pending['id']]).fetchone()==(ticket['scope_version']+3,)

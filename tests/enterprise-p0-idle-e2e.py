@@ -95,6 +95,7 @@ def prepare_tenant(origin, ca, owner_password, tenant, suffix, documents_per_fol
         })["folder_id"]
         owner.call("folder/permissions", {
             "folder_id": folder_id, "custom": True,
+            "acl_version": owner.call("folder/permissions?folder_id=" + folder_id)["acl_version"],
             "grants": [{"member_id": None, "level": 1}, {"member_id": owner.state["member_id"], "level": 3}],
         })
         folders.append({"id": folder_id, "name": name})

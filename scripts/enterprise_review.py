@@ -54,7 +54,10 @@ def decide(path, created):
             )
         )
         require(type(row['at']) is int and created <= row['at'] <= int(time.time()), '复核时间无效')
-        require(key not in result and row['decision'] in (*CHECK, 'replace'), '决定重复或无效')
+        choices = (*CHECK, 'replace')
+        if row['type'] == 'organization_tenant_member':
+            choices = ('retain', 'revoke', 'editor', 'viewer')
+        require(key not in result and row['decision'] in choices, '决定重复或无效')
         result[key] = row
     return result
 
@@ -92,6 +95,32 @@ def catalog(db, data, operation):
         items[key] = dict(type=kind, id=ident, choices=choices, **context)
 
     add('restore', operation, KEEP)
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    b.check_control_schema(db, version)
+    if version >= 5:
+        for sid, org, tenant, relation, folder, state, revision in db.execute("""
+                SELECT id,organization_id,source_tenant_id,source_membership_id,folder_id,state,version
+                FROM folder_shares WHERE state!='revoked'"""):
+            scope = [r[0] for r in db.execute(
+                'SELECT folder_id FROM folder_share_scope WHERE share_id=? ORDER BY folder_id', (sid,))]
+            allowed = version >= 6 and db.execute(
+                "SELECT model_policy!='[]' FROM folder_shares WHERE id=?", (sid,)).fetchone()[0]
+            add('folder_share', sid, ('revoke',), organization_id=org, tenant=tenant,
+                source_membership_id=relation, folder_id=folder, folder_ids=scope,
+                permission='viewer', model_allowed=bool(allowed), state=state, version=revision)
+    if version >= 3:
+        for oid, lead, revision in db.execute("SELECT id,owner_tenant_id,version FROM organizations"):
+            add('organization', oid, KEEP, owner_tenant_id=lead, version=revision)
+        for mid, oid, tid, role, lead in db.execute("""SELECT m.id,m.organization_id,m.tenant_id,
+                m.role,o.owner_tenant_id FROM organization_tenant_members m
+                JOIN organizations o ON o.id=m.organization_id"""):
+            downgrades = {'admin': ('editor', 'viewer'), 'editor': ('viewer',), 'viewer': ()}
+            choices = KEEP if tid == lead else ('retain', 'revoke', *downgrades[role])
+            add('organization_tenant_member', mid, choices, organization_id=oid, tenant=tid, role=role)
+        for rid, oid, tid in db.execute("""SELECT id,organization_id,tenant_id
+                FROM organization_join_requests WHERE status='pending'"""):
+            add('organization_join_request', rid, ('revoke',), organization_id=oid, tenant=tid)
+
     tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     require(
         'is_system_admin' in {r[1] for r in db.execute('PRAGMA table_info(users)')},
@@ -104,8 +133,10 @@ def catalog(db, data, operation):
         if admin:
             add('system_admin', uid, CHECK)
     credentials = {}
-    for tid, state in db.execute('SELECT id,state FROM tenants'):
-        add('tenant', tid, ('retain', 'isolate') if state == 'active' else ('isolate',), state=state)
+    policy = 'restrict_original_downloads' if version >= 4 else 'NULL'
+    for tid, state, restricted in db.execute(f'SELECT id,state,{policy} FROM tenants'):
+        details = {} if restricted is None else dict(restrict_original_downloads=bool(restricted))
+        add('tenant', tid, ('retain', 'isolate') if state == 'active' else ('isolate',), state=state, **details)
         name = f'tenants/{b.uuid(tid)}/credentials.json'
         if (data / name).exists():
             values = read(data / name)
@@ -171,7 +202,7 @@ def replace_admin(old, ticket):
 
 
 def restore_action(db, action):
-    if db.execute('PRAGMA user_version').fetchone() == (2,):
+    if db.execute('PRAGMA user_version').fetchone() in ((2,), (3,), (4,), (5,), (6,)):
         return {'restore_release': 'restore_released', 'restore_review': 'restore_reviewed'}.get(
             action, action
         )
@@ -188,6 +219,34 @@ def apply(db, decisions, tables, operation, decision_hash):
                       VALUES('deployment',?,?,?,?,?)""",
             (actor, operation, restore_action(db, action), target, now),
         )
+
+    if 'folder_shares' in tables:
+        # A backup cannot establish whether a share was withdrawn later.
+        for (kind, ident), row in decisions.items():
+            if kind != 'folder_share':
+                continue
+            require(row['decision'] == 'revoke', '恢复时必须撤回共享')
+            require(db.execute("""UPDATE folder_shares SET state='revoked',version=version+1,updated_at=?
+                    WHERE id=? AND state!='revoked'""", (now, ident)).rowcount == 1)
+            audit('restore_folder_share_revoked', ident)
+        db.execute('DELETE FROM folder_share_scope')
+    if 'organizations' in tables:
+        db.execute("""UPDATE organizations SET invite_code_digest=NULL,invite_code_expires_at=NULL,
+                      version=version+1,updated_at=?""", (now,))
+        db.execute("""UPDATE organization_join_requests SET status='rejected',reviewed_at=?
+                      WHERE status='pending'""", (now,))
+        for (kind, ident), row in decisions.items():
+            if kind in ('organization', 'organization_join_request'):
+                audit('restore_' + kind, ident)
+            if kind != 'organization_tenant_member':
+                continue
+            choice = row['decision']
+            if choice == 'revoke':
+                db.execute('DELETE FROM organization_tenant_members WHERE id=?', (ident,))
+            elif choice in ('viewer', 'editor'):
+                db.execute('UPDATE organization_tenant_members SET role=? WHERE id=?', (choice, ident))
+            audit('restore_organization_member_' + choice, ident)
+        b.check_control_schema(db, db.execute('PRAGMA user_version').fetchone()[0])
 
     db.execute('DELETE FROM sessions')
     db.execute('UPDATE users SET session_version=session_version+1')
@@ -248,6 +307,10 @@ def apply(db, decisions, tables, operation, decision_hash):
                 db.execute('DELETE FROM folder_permissions WHERE folder_id=? AND member_id=?', (fid, member))
     for tid in governance(db):
         pause(tid)
+    if 'organizations' in tables:
+        require(not db.execute("""SELECT 1 FROM organizations o JOIN tenants t
+            ON t.id=o.owner_tenant_id WHERE t.state!='active' LIMIT 1""").fetchone(),
+            '牵头部门尚未恢复，禁止放行')
     audit('restore_review', decision_hash)
     return sorted(r[0] for r in db.execute("SELECT id FROM tenants WHERE state='paused'"))
 
@@ -340,6 +403,12 @@ def prepare(db, work, manifest, items, credentials, tables, decisions, record):
         os.fsync(fd)
     jobs = sorted(key[1] for key in items if key[0] == 'job')
     return dict(
+        organization_members={
+            ident: (item['role'] if decisions[kind, ident]['decision'] == 'retain'
+                    else decisions[kind, ident]['decision'])
+            for (kind, ident), item in items.items()
+            if kind == 'organization_tenant_member' and decisions[kind, ident]['decision'] != 'revoke'
+        },
         record=record,
         decisions_sha256=approval,
         updates=updates,
@@ -506,6 +575,23 @@ def check_access(db, plan, decisions):
     )
     require(sorted(t for (t,) in db.execute("SELECT id FROM tenants WHERE state='paused'")) == plan['paused'])
     tables = {t for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    version = db.execute('PRAGMA user_version').fetchone()[0]
+    b.check_control_schema(db, version)
+    if version >= 5:
+        require(not db.execute("SELECT 1 FROM folder_shares WHERE state!='revoked' LIMIT 1").fetchone()
+                and not db.execute("SELECT 1 FROM folder_share_scope LIMIT 1").fetchone(),
+                '恢复后仍存在未撤回的共享或目录范围')
+    if version >= 3:
+        require(not db.execute("SELECT 1 FROM organizations WHERE invite_code_digest IS NOT NULL "
+                               "OR invite_code_expires_at IS NOT NULL LIMIT 1").fetchone(), '旧组织邀请码仍有效')
+        require(not db.execute("SELECT 1 FROM organization_join_requests WHERE status='pending' LIMIT 1")
+                .fetchone(), '旧组织申请仍待审批')
+        require(dict(db.execute("SELECT id,role FROM organization_tenant_members"))
+                == plan['organization_members'], '组织成员或角色与复核决定不符')
+        for oid, lead, state in db.execute("""SELECT o.id,o.owner_tenant_id,t.state
+                FROM organizations o JOIN tenants t ON t.id=o.owner_tenant_id"""):
+            require(decisions['organization', oid]['decision'] == 'retain' and state == 'active'
+                    and decisions['tenant', lead]['decision'] == 'retain', '牵头部门尚未恢复')
     for table, condition in [
         ('sessions', '1'),
         ('enterprise_api_keys', 'revoked_at IS NULL'),

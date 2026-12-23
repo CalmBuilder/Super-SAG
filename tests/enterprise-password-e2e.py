@@ -321,11 +321,11 @@ def exercise(root, binary):
             ).fetchone() == (0,)
             call(users, dict(login="frozen", password=old), admin)
             state = "/enterprise/platform/user/state"
-            call(state, dict(login="frozen", enabled=False), admin)
+            call(state, dict(login="frozen", enabled=False, session_version=info("frozen")["session_version"]), admin)
             call(reset, resetting("frozen", new), admin)
             assert not info("frozen")["enabled"]
             call(login, dict(login="frozen", password=new), status=401)
-            call(state, dict(login="frozen", enabled=True), admin)
+            call(state, dict(login="frozen", enabled=True, session_version=info("frozen")["session_version"]), admin)
             signin("frozen", new)
             call(login, dict(login="frozen", password=old), status=401)
             audit = str(db.execute("SELECT * FROM audit_logs").fetchall())

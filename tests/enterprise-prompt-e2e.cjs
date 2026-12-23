@@ -20,10 +20,14 @@ const password = randomUUID();
 const marker = 'ParityBeacon97';
 const source = `# 验收样本\n\n${marker} 的数值是 97。\n`;
 const events = [];
+const scoredFiles = [];
 let testCase = '';
 let service;
 let baseUrl;
 const excelPaths={};
+const inspectionOnly=process.argv.includes('--inspection');
+let inspectionRows;
+const inspectionQuestion='巡检记录里处理结果为“已办结”的共有多少条巡检？按巡检编号计数，包含隐藏行。请给出数值并引用原文。';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function freePort() {
@@ -54,20 +58,53 @@ const business = (args,stdin) => cli(candidate,enterprise,['enterprise','--data-
 // no-Jev error. Both products must still return the same source-backed answer.
 const model = createServer(async (request,response) => {
   try {
-    assert(request.url.includes('chat/completions'), `Unexpected endpoint: ${request.url}`);
     const parts=[];
     for await(const part of request)parts.push(part);
     const value=JSON.parse(Buffer.concat(parts));
+    if(value.model==='fixture-jev') {
+      const answers=Object.fromEntries(Object.entries(value.questions).map(([key,q])=>{
+        const match=/lunarvaultqz record (\d+)/.exec(q.instructions.candidate_passage);
+        assert(match,'unexpected decision input');
+        scoredFiles.push(Number(match[1]));
+        return [key,{type:'noul',noul:0.55+Number(match[1])/40}];
+      }));
+      response.writeHead(200,{'Content-Type':'application/json'});
+      response.end(JSON.stringify({answers}));
+      return;
+    }
+    assert(request.url.includes('chat/completions'), `Unexpected endpoint: ${request.url}`);
     const system=value.messages.find(message=>message.role==='system')?.content;
     const toolMessages=value.messages.filter(message=>message.role==='tool');
     events.push({testCase,system,toolCount:toolMessages.length,tools:toolMessages.map(m=>m.content),
-      grepDescription:value.tools?.find(tool=>tool.function?.name==='sag2_grep')?.function.description});
+      definitions:value.tools,request:value});
     response.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});
     const frame=(delta,finish_reason=null)=>response.write('data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n');
-    if(testCase.endsWith('-excel')) {
+    const inspection=testCase.endsWith('-inspection');
+    if(testCase.endsWith('-paged')) {
+      if(toolMessages.length < 2) {
+        const offset=toolMessages.length===0?0:JSON.parse(toolMessages[0].content).next_offset;
+        assert.equal(offset,toolMessages.length*20);
+        frame({role:'assistant',tool_calls:[{index:0,id:'page-'+offset,type:'function',
+          function:{name:'sag2_grep',arguments:JSON.stringify({query:'已办结',offset,length:20})}}]},'tool_calls');
+      } else {
+        const rows=toolMessages.flatMap(m=>JSON.parse(m.content).sources);
+        assert.equal(rows.length,26);
+        frame({role:'assistant',content:'26 条。'+rows.map(r=>r.cite_as).join('')},'stop');
+      }
+    } else if(inspection || testCase.endsWith('-excel')) {
       if(toolMessages.length===0)frame({role:'assistant',tool_calls:[{index:0,id:'table-read',type:'function',
-        function:{name:'sag2_read',arguments:JSON.stringify({path:excelPaths[testCase],offset:0,length:500})}}]},'tool_calls');
-      else {
+        function:{name:'sag2_read',arguments:JSON.stringify({path:excelPaths[testCase],offset:0,length:inspection?15000:500})}}]},'tool_calls');
+      else if(inspection) {
+        // Controlled response tests the evidence and citation path, not live answer quality.
+        const rows=JSON.parse(toolMessages.at(-1).content).sources;
+        const refs=inspectionRows.map(({term})=>{
+          const found=rows.filter(r=>r.cite_as&&r.content.includes(term)&&r.content.includes('已办结'));
+          assert.equal(found.length,1,term);
+          return found[0].cite_as;
+        });
+        assert.equal(new Set(refs).size,26);
+        frame({role:'assistant',content:'26 条。'+refs.join('')},'stop');
+      } else {
         const source=JSON.parse(toolMessages.at(-1).content).sources.find(row=>row.content.includes('CellMarker42')&&row.cite_as);
         assert(source,'missing table evidence');
         frame({role:'assistant',content:`已找到对应记录。${source.cite_as}`},'stop');
@@ -88,6 +125,64 @@ const model = createServer(async (request,response) => {
   }
 });
 
+// One unique score per file makes ordering independent of insertion order.
+// More than ten matches distinguishes the deep search page from the answer tool.
+const rankingDocs=Array.from({length:14},(_,i)=>({
+  name:'record-'+i+'.txt',body:'lunarvaultqz record '+i+'\n'
+}));
+async function compareSearch({web,api,headers,folder,modelUrl}) {
+  const fileIds=[];
+  for (const {name,body} of rankingDocs) {
+    const target={folder_id:folder.folder_id,name,operation_id:randomUUID()};
+    const response=await fetch(baseUrl+'/enterprise/upload?'+new URLSearchParams({target:JSON.stringify(target)}),
+      {method:'POST',headers:headers(),body});
+    assert.equal(response.status,200,await response.clone().text());
+    fileIds.push((await response.json()).id);
+  }
+  await waitFor(async()=>{
+    const files=(await api('workspace')).files;
+    return fileIds.every(id=>files.some(item=>item.id===id&&item.indexed));
+  });
+  const evidence=({content,hash,heading,start_line,end_line,source_spans})=>
+    ({content,hash,heading,start_line,end_line,source_spans});
+  for(const query of [marker,'CellMarker42','xyznomatchqz']) {
+    const direct=await web('search_quick',{id:randomUUID(),query,scope:[],page:1});
+    const guarded=await api('search',{query,mode:'quick',scope:[],page:1});
+    assert.deepEqual(guarded.pagination,direct.pagination);
+    assert.deepEqual(guarded.terms,direct.terms);
+    const passages=result=>result.hits.map(hit=>evidence(hit.candidate));
+    assert.equal(direct.hits.length,query==='xyznomatchqz'?0:1);
+    assert.deepEqual(passages(guarded),passages(direct));
+  }
+  const setJev=settings=>{
+    settings.jev.url=modelUrl;
+    settings.jev.model='fixture-jev';
+    settings.jev.models=['fixture-jev'];
+    return settings;
+  };
+  await web('save_settings',{settings:setJev(await web('get_settings')),answer_key:'',
+    jev_key:'synthetic-only',mcp_credentials:{}});
+  const settings=setJev((await api('workspace')).settings);
+  await api('settings/save',{sections:['models'],revision:settings.tenant_config_revision,
+    settings,jev_key:'synthetic-only'});
+  const query='lunarvaultqz';
+  const personal=await web('run_query',{query:{id:randomUUID(),kind:'deep_search',question:query,
+    scope:[],references:[],model:'fixture-answer',conversation_id:null,replace_from:null,page:null,images:[]}});
+  const deep=scope=>api('search',{query,mode:'deep',scope});
+  const all=await deep([]);
+  assert.equal(personal.results.length,rankingDocs.length);
+  const ranked=c=>({...evidence(c),score:c.score});
+  assert.equal(all.hits.length,personal.results.length);
+  assert.deepEqual(all.hits.map(h=>ranked(h.candidate)),personal.results.map(ranked));
+  assert.deepEqual(all.hits.map(h=>h.file_id),[...fileIds].reverse());
+  scoredFiles.length=0;
+  const one=await deep([fileIds[0]]);
+  assert.deepEqual([...new Set(scoredFiles)],[0],'only the selected file may reach the scorer');
+  assert.deepEqual(one.hits.map(h=>h.file_id),[fileIds[0]]);
+  assert.deepEqual(ranked(one.hits[0].candidate),ranked(personal.results.at(-1)));
+  return {quick_cases:3,ranked_files:all.hits.length,single_file_hits:one.hits.length,scoped_files_scored:new Set(scoredFiles).size};
+}
+
 async function jsonRequest(url, headers, body) {
   const response=await fetch(url,{method:body===undefined?'GET':'POST',headers:{...headers,
     ...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});
@@ -98,10 +193,26 @@ async function jsonRequest(url, headers, body) {
 
 (async()=>{
   fs.mkdirSync(documents,{recursive:true});
-  fs.writeFileSync(path.join(documents,'验收样本.md'),source);
+  const inspectionName='巡检登记.xlsx';
+  const workbook=path.join(documents,inspectionName);
   const excel=path.join(documents,'表格样本.xlsx');
-  execFileSync('python3',['-c',
-    'from openpyxl import Workbook; import sys; w=Workbook(); s=w.active; s.append(["项目","状态"]); s.append(["CellMarker42","已完成"]); s.append(["其他","处理中"]); w.save(sys.argv[1])',excel]);
+  if(inspectionOnly) {
+    inspectionRows=JSON.parse(execFileSync('python3',['-c',`
+import json, runpy, sys
+from pathlib import Path
+make=runpy.run_path(sys.argv[1])['workbook_fixture']
+data, rows=make('HiddenD4AcceptanceMarker')
+Path(sys.argv[2]).write_bytes(data)
+print(json.dumps(rows))
+`,path.join(__dirname,'enterprise-hidden-rows-e2e.py'),workbook],{encoding:'utf8'}));
+    assert.equal(inspectionRows.length,26);
+    assert.equal(inspectionRows.filter(row=>row.hidden).length,14);
+  } else {
+    fs.writeFileSync(path.join(documents,'验收样本.md'),source);
+    for (const {name,body} of rankingDocs) fs.writeFileSync(path.join(documents,name),body);
+    execFileSync('python3',['-c',
+      'from openpyxl import Workbook; import sys; w=Workbook(); s=w.active; s.append(["项目","状态"]); s.append(["CellMarker42","已完成"]); s.append(["其他","处理中"]); w.save(sys.argv[1])',excel]);
+  }
   model.listen(0,'127.0.0.1');
   await once(model,'listening');
   const modelUrl=`http://127.0.0.1:${model.address().port}/v1`;
@@ -140,21 +251,26 @@ async function jsonRequest(url, headers, body) {
     state=await jsonRequest(baseUrl+'/enterprise/switch',headers(false),{tenant_id:tenant,scope_version:state.scope_version});
     const api=(route,body)=>jsonRequest(baseUrl+'/enterprise/'+route,headers(),body);
     const folder=await api('folder/create',{name:'测试资料',parent_id:null,operation_id:randomUUID()});
-    const target={folder_id:folder.folder_id,name:'验收样本.md',operation_id:randomUUID()};
-    const upload=await fetch(baseUrl+'/enterprise/upload?'+new URLSearchParams({target:JSON.stringify(target)}),
-      {method:'POST',headers:headers(),body:source});
-    assert.equal(upload.status,200,await upload.clone().text());
-    const file=await upload.json();
-    await waitFor(async()=> (await api('workspace')).files.some(item=>item.id===file.id&&item.indexed));
-    const excelTarget={folder_id:folder.folder_id,name:'表格样本.xlsx',operation_id:randomUUID()};
-    const excelUpload=await fetch(baseUrl+'/enterprise/upload?'+new URLSearchParams({target:JSON.stringify(excelTarget)}),
-      {method:'POST',headers:headers(),body:fs.readFileSync(excel)});
-    assert.equal(excelUpload.status,200,await excelUpload.clone().text());
-    const excelFile=await excelUpload.json();
-    await waitFor(async()=> (await api('workspace')).files.some(item=>item.id===excelFile.id&&item.indexed));
-    excelPaths['personal-excel']=excel;
-    excelPaths['enterprise-excel']=excelFile.id;
-
+    const uploadDocument=async(name,body)=>{
+      const target={folder_id:folder.folder_id,name,operation_id:randomUUID()};
+      const response=await fetch(baseUrl+'/enterprise/upload?'+new URLSearchParams({target:JSON.stringify(target)}),
+        {method:'POST',headers:headers(),body});
+      assert.equal(response.status,200,await response.clone().text());
+      const file=await response.json();
+      await waitFor(async()=> (await api('workspace')).files.some(item=>item.id===file.id&&item.indexed));
+      return file;
+    };
+    let file,excelFile,inspectionFile;
+    if(inspectionOnly) {
+      inspectionFile=await uploadDocument(inspectionName,fs.readFileSync(workbook));
+      excelPaths['personal-inspection']=workbook;
+      excelPaths['enterprise-inspection']=inspectionFile.id;
+    } else {
+      file=await uploadDocument('验收样本.md',source);
+      excelFile=await uploadDocument('表格样本.xlsx',fs.readFileSync(excel));
+      excelPaths['personal-excel']=excel;
+      excelPaths['enterprise-excel']=excelFile.id;
+    }
     const question=`${marker} 的数值是什么？`;
     async function personalAsk(label,query=question) {
       testCase=label;
@@ -179,66 +295,187 @@ async function jsonRequest(url, headers, body) {
       if(mode==='enterprise')assert(turn.citations.some(citation=>citation.file_id===file.id));
       else assert(result.results.some(item=>item.path.endsWith('验收样本.md')));
     };
-    checkAnswer(await personalAsk('personal-default'),'personal');
-    checkAnswer(await enterpriseAsk('enterprise-default'),'enterprise');
-
-    const custom='这是验收用的自定义系统指令，回答要简洁。';
-    settings=await web('get_settings');
-    settings.model_profiles['fixture-answer']={system_prompt:custom,reasoning_effort:null,sag2_enabled:true,mcp_servers:[],mcp_tools:{}};
-    await web('save_settings',{settings,answer_key:'',jev_key:'',mcp_credentials:{}});
-    const workspace=await api('workspace');
-    workspace.settings.model_profiles['fixture-answer']={system_prompt:custom,reasoning_effort:null,sag2_enabled:true,mcp_servers:[],mcp_tools:{}};
-    await api('settings/save',{sections:['answer'],revision:workspace.settings.tenant_config_revision,settings:workspace.settings});
-    checkAnswer(await personalAsk('personal-custom'),'personal');
-    checkAnswer(await enterpriseAsk('enterprise-custom'),'enterprise');
-
     const first=label=>events.find(event=>event.testCase===label&&event.toolCount===0);
-    for(const label of ['personal-default','enterprise-default','personal-custom','enterprise-custom']) {
-      const calls=events.filter(event=>event.testCase===label);
-      assert(calls.length>=3,`${label} did not fall back from search to grep`);
-      assert(!calls.some(event=>event.error),JSON.stringify(calls));
-      assert(calls.some(event=>event.tools?.some(content=>String(content).includes(marker))),`${label} did not provide evidence`);
+    let search,workbookHash,bookRefs;
+    if(inspectionOnly) {
+      const personalBook=await personalAsk('personal-inspection',inspectionQuestion);
+      const enterpriseBook=await enterpriseAsk('enterprise-inspection',inspectionQuestion);
+      const answer=(personalBook.turn??personalBook.conversation.messages.at(-1)).answer;
+      assert.equal(enterpriseBook.turn.answer,answer);
+      assert.equal(new Set(answer.match(/\[\d+\]/g)).size,26);
+      workbookHash=createHash('sha256').update(fs.readFileSync(workbook)).digest('hex');
+      bookRefs=enterpriseBook.turn.citations;
+      assert.equal(bookRefs.filter(c=>c.table_row).length,26);
+      assert(bookRefs.every(c=>c.file_id===inspectionFile.id&&c.revision===inspectionFile.revision&&c.sha256===workbookHash));
+
+      // Compare paginated hits separately from reading the whole workbook.
+      const direct=(await personalAsk('personal-paged',inspectionQuestion)).conversation.messages.at(-1);
+      const scoped=(await enterpriseAsk('enterprise-paged',inspectionQuestion)).turn;
+      assert.equal(scoped.answer,direct.answer);
+      assert.equal(new Set(scoped.answer.match(/\[\d+\]/g)).size,26);
+      assert.deepEqual(scoped.citations.map(row=>row.content),direct.evidence.map(row=>row.content));
+      assert.equal(scoped.citations.length,26);
+      assert(scoped.citations.every((c,i)=>c.table_row&&c.content.includes(inspectionRows[i].term)&&
+        c.file_id===inspectionFile.id&&c.revision===inspectionFile.revision&&c.sha256===workbookHash));
+      const guidance=JSON.parse(events.find(e=>e.testCase==='personal-inspection'&&e.toolCount===1).tools[0]).table_citation_instruction;
+      assert(guidance?.includes('cite_as'));
+      const p=events.filter(e=>e.testCase==='personal-paged');
+      const e=events.filter(e=>e.testCase==='enterprise-paged');
+      assert.equal(p.length,3);
+      assert.equal(e.length,p.length);
+      for(const [i,event] of p.entries()) {
+        const expected=structuredClone(event.request);
+        assert.deepEqual(event.definitions,first('personal-inspection').definitions);
+        assert.deepEqual(e[i].definitions,first('enterprise-inspection').definitions);
+        expected.tools=e[i].definitions;
+        for(const [j,message] of expected.messages.entries()) {
+          if(message.role!=='tool') continue;
+          const actual=e[i].request.messages[j].content;
+          const body=JSON.parse(message.content);
+          assert.equal(body.table_citation_instruction,guidance);
+          for(const entry of [...body.sources,...body.matches]) {
+            assert.equal(path.basename(entry.path),inspectionName+'.md');
+            entry.path=inspectionFile.id;
+          }
+          for(const source of body.sources) {
+            assert.equal(source.title,inspectionName+'.md');
+            source.title=inspectionName;
+            assert.equal(source.worksheet_row,null);
+            assert(!('spans' in source));
+          }
+          for(const match of body.matches) {
+            assert(!('line' in match));
+            match.name=inspectionName;
+          }
+          assert.deepEqual(JSON.parse(actual),body);
+          message.content=actual;
+        }
+        assert.deepEqual(e[i].request,expected);
+      }
+    } else {
+      checkAnswer(await personalAsk('personal-default'),'personal');
+      checkAnswer(await enterpriseAsk('enterprise-default'),'enterprise');
+
+      const custom='这是验收用的自定义系统指令，回答要简洁。';
+      settings=await web('get_settings');
+      settings.model_profiles['fixture-answer']={system_prompt:custom,reasoning_effort:null,sag2_enabled:true,mcp_servers:[],mcp_tools:{}};
+      await web('save_settings',{settings,answer_key:'',jev_key:'',mcp_credentials:{}});
+      const workspace=await api('workspace');
+      workspace.settings.model_profiles['fixture-answer']={system_prompt:custom,reasoning_effort:null,sag2_enabled:true,mcp_servers:[],mcp_tools:{}};
+      await api('settings/save',{sections:['answer'],revision:workspace.settings.tenant_config_revision,settings:workspace.settings});
+      checkAnswer(await personalAsk('personal-custom'),'personal');
+      checkAnswer(await enterpriseAsk('enterprise-custom'),'enterprise');
+
+      for(const label of ['personal-default','enterprise-default','personal-custom','enterprise-custom']) {
+        const calls=events.filter(event=>event.testCase===label);
+        assert(calls.length>=3,`${label} did not fall back from search to grep`);
+        assert(!calls.some(event=>event.error),JSON.stringify(calls));
+        assert(calls.some(event=>event.tools?.some(content=>String(content).includes(marker))),`${label} did not provide evidence`);
+      }
+      assert.equal(first('personal-default').system,first('enterprise-default').system);
+      assert.equal(first('personal-custom').system,first('enterprise-custom').system);
+      assert(first('personal-default').system.startsWith('你是知识库助手。'));
+      assert(first('enterprise-custom').system.startsWith(custom));
+      const tableQuestion='包含 CellMarker42 的记录是什么？';
+      const personalTable=await personalAsk('personal-excel',tableQuestion);
+      const enterpriseTable=await enterpriseAsk('enterprise-excel',tableQuestion);
+      assert.match((personalTable.turn??personalTable.conversation?.messages?.at(-1))?.answer,/^已找到对应记录。\[\d+\]$/);
+      assert.match((enterpriseTable.turn??enterpriseTable.conversation?.messages?.at(-1))?.answer,/^已找到对应记录。\[\d+\]$/);
+      search=await compareSearch({web,api,headers,folder,modelUrl});
     }
-    assert.equal(first('personal-default').system,first('enterprise-default').system);
-    assert.equal(first('personal-custom').system,first('enterprise-custom').system);
-    assert(first('personal-default').system.startsWith('你是知识库助手。'));
-    assert(first('enterprise-custom').system.startsWith(custom));
-    const tableQuestion='包含 CellMarker42 的记录是什么？';
-    const personalTable=await personalAsk('personal-excel',tableQuestion);
-    const enterpriseTable=await enterpriseAsk('enterprise-excel',tableQuestion);
-    assert.match((personalTable.turn??personalTable.conversation?.messages?.at(-1))?.answer,/^已找到对应记录。\[\d+\]$/);
-    assert.match((enterpriseTable.turn??enterpriseTable.conversation?.messages?.at(-1))?.answer,/^已找到对应记录。\[\d+\]$/);
-    const toolResult=label=>JSON.parse(events.find(event=>event.testCase===label&&event.toolCount===1).tools[0]);
-    const personalResult=toolResult('personal-excel'),enterpriseResult=toolResult('enterprise-excel');
-    assert(!Object.hasOwn(personalResult,'table_counts')&&!Object.hasOwn(enterpriseResult,'table_counts'));
-    assert.match(first('enterprise-excel').grepDescription,/不能据此推算工作表原件的行号/);
-    assert.match(first('enterprise-excel').grepDescription,/给参与结论的每条表格记录提供可点击引用/);
-    for (const instruction of [first('enterprise-excel').grepDescription, enterpriseResult.table_citation_instruction]) {
-      assert.match(instruction,/只引用直接支撑回答的资料/);
-      assert.match(instruction,/排除表头、分隔线和同一记录的重复片段/);
-      assert.match(instruction,/引用编号、片段数量和索引行号都不能当作记录数/);
-      assert.match(instruction,/不附加与问题无关的统计/);
+    // Compare exactly what the model sees. Paths become managed IDs, and a
+    // converted workbook is identified by its original name instead of its cache name.
+    for (const label of inspectionOnly?['inspection']:['default','custom','excel']) {
+      const p=events.filter(e=>e.testCase==='personal-'+label);
+      const e=events.filter(e=>e.testCase==='enterprise-'+label);
+      assert.equal(e.length,p.length);
+      for (const [i,event] of p.entries()) {
+        const expected=structuredClone(event.definitions);
+        for (const {function:fn} of expected) {
+          if (fn.parameters.properties.path) fn.parameters.properties.path.description=fn.name==='sag2_read'
+            ?'文件 ID，优先使用 list、grep 或 search 返回的 path 值。'
+            :'可选的文件 ID，只能缩小当前授权范围。省略使用当前范围。';
+        }
+        assert.deepEqual(e[i].definitions,expected);
+        assert.equal(e[i].system,event.system);
+      }
+      const inspection=label==='inspection';
+      const isExcel=inspection||label==='excel';
+      const name=inspection?inspectionName:isExcel?'表格样本.xlsx':'验收样本.md';
+      const id=inspection?inspectionFile.id:isExcel?excelFile.id:file.id;
+      if (!isExcel) {
+        const failure=JSON.parse(e.at(-1).tools[0]);
+        assert.equal(failure.isError,true);
+        assert.deepEqual(failure.content,[{type:'text',text:'检索评分服务不可用。'}]);
+        assert.equal(JSON.parse(p.at(-1).tools[0]).isError,true);
+      }
+      const original=JSON.parse(p.at(-1).tools.at(-1));
+      const scoped=JSON.parse(e.at(-1).tools.at(-1));
+      if (isExcel) {
+        assert(original.table_citation_instruction);
+        assert(original.worksheet_location);
+        assert(original.sources.length && original.sources.every(s=>s.worksheet_row===null && !('spans' in s)));
+      } else {
+        assert(!original.worksheet_location);
+        assert(!original.table_citation_instruction);
+        assert(original.sources.every(s=>s.spans.length));
+        assert(original.matches.every(m=>m.line>0));
+      }
+      const normalizePath=entry=>{
+        assert.equal(path.basename(entry.path),isExcel?name+'.md':name);
+        entry.path=id;
+      };
+      for(const source of original.sources) {
+        normalizePath(source);
+        assert.equal(source.title,isExcel?name+'.md':name);
+        source.title=name;
+      }
+      for(const entry of isExcel?[original]:original.matches) {
+        normalizePath(entry);
+        entry.name=name;
+      }
+      assert.deepEqual(scoped,original);
+      if(inspection) {
+        assert.equal(p.length,2);
+        assert(bookRefs.every(c=>c.indexed_sha256===original.version));
+        for(const [i,event] of p.entries()) {
+          // Check the entire request. Tool definitions and returned sources were verified above.
+          const expected=structuredClone(event.request);
+          expected.tools=e[i].definitions;
+          for(const message of expected.messages) {
+            if(message.role==='tool') {
+              assert.deepEqual(JSON.parse(message.content),JSON.parse(event.tools[0]));
+              message.content=e[i].tools[0];
+            }
+            for(const call of message.tool_calls??[]) {
+              assert.equal(call.function.name,'sag2_read');
+              const args=JSON.parse(call.function.arguments);
+              assert.equal(args.path,workbook);
+              call.function.arguments=JSON.stringify({...args,path:id});
+            }
+          }
+          assert.deepEqual(e[i].request,expected);
+        }
+      }
     }
-    assert.equal(enterpriseResult.source_positions?.basis,'indexed_text');
-    assert.match(enterpriseResult.source_positions.explanation,/记录标识和原文引用/);
-    assert(enterpriseResult.table_citation_instruction.startsWith(personalResult.table_citation_instruction+' '));
-    assert.match(enterpriseResult.table_citation_instruction,/\[2\]\[3\]\[4\]/);
-    const clean=value=>Array.isArray(value)?value.map(clean):value&&typeof value==='object'
-      ?Object.fromEntries(Object.entries(value).filter(([key])=>!['path','name','title','version','source_positions','table_citation_instruction'].includes(key)).map(([key,item])=>[key,clean(item)])):value;
-    assert.deepEqual(clean(enterpriseResult),clean(personalResult));
     if(process.env.SAG_TEST_REPORT) {
       const hash=value=>createHash('sha256').update(value).digest('hex');
       const report={baseline:process.env.SAG_BASELINE_BINARY ? 'explicit binary' : '669b4b29d3806b3087e4a3fa9cc4833e727a8701',
         baseline_binary_sha256:hash(fs.readFileSync(baseline)),candidate_binary_sha256:hash(fs.readFileSync(candidate)),
-        model:'local fixture',jev:'not configured',source:'synthetic',
+        model:'local fixture',jev:'disabled for answers, local fixture for deep search',source:'synthetic',search,
+        inspection:inspectionOnly?{original_sha256:workbookHash,indexed_sha256:bookRefs[0].indexed_sha256,
+          rows:inspectionRows.length,hidden:inspectionRows.filter(r=>r.hidden).length,
+          controlled_inline_citations:26,grep_pages:[20,6],full_requests_match_after_identity_mapping:true}:undefined,
         table_tool_result_matches_personal:true,
-        enterprise_table_total_citation_guidance:true,
-        cases:Object.fromEntries(['personal-default','enterprise-default','personal-custom','enterprise-custom'].map(label=>
+        tool_definitions_match_except_file_id:true,table_citation_instruction_matches_personal:true,
+        cases:inspectionOnly?undefined:Object.fromEntries(['personal-default','enterprise-default','personal-custom','enterprise-custom'].map(label=>
           [label,{system_sha256:hash(first(label).system),model_calls:events.filter(event=>event.testCase===label).length,
             search_error_then_grep_with_citation:true}]))};
       fs.writeFileSync(process.env.SAG_TEST_REPORT,JSON.stringify(report,null,2)+'\n');
     }
-    console.log('PASS: 默认和自定义提示、Excel 表格数据与个人基线一致。企业版提供逐条汇总引用说明，无 Jev 时可回退并引用合成原文。');
+    if(inspectionOnly){console.log('PASS 26 indexed rows, 14 hidden, read and paged grep requests, 26 controlled inline citations');return;}
+    console.log('PASS',search);
+    console.log('PASS: 默认和自定义系统提示、工具说明、原文、版本与引用规则对齐个人版。文件 ID 和脱敏错误单独核对。');
   } finally {
     if(service?.exitCode===null){service.kill('SIGTERM');await once(service,'close').catch(()=>{});}
     try{cli(baseline,personal,['service','stop']);}catch{}

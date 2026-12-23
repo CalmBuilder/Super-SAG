@@ -58,7 +58,8 @@ async function main(){
   const firstInOther=await login('first');
   firstInOther.state=await request(firstInOther,'accept',{member_id:otherMember},false);
   firstInOther.state=await request(firstInOther,'switch',{tenant_id:otherTenant,scope_version:firstInOther.state.scope_version},false);
-  await request(owner,'folder/permissions',{folder_id:folder,custom:true,grants:[
+  const {acl_version}=await request(owner,'folder/permissions?folder_id='+folder);
+  await request(owner,'folder/permissions',{folder_id:folder,custom:true,acl_version,grants:[
    {member_id:owner.state.member_id,level:3},...people.map(p=>({member_id:p.id,level:2}))]});
   const workspace=await request(people[0],'workspace');
   assert.equal(workspace.configurable,false);assert.equal(workspace.settings.answer.url,'');

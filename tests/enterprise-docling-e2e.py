@@ -123,7 +123,8 @@ def main():
                 reader.select(tenant)
                 folder=owner.call('folder/create',{'name':'保留原件','parent_id':None,
                     'operation_id':str(uuid.uuid4())})['folder_id']
-                owner.call('folder/permissions',{'folder_id':folder,'custom':True,'grants':[
+                access = owner.call('folder/permissions?folder_id=' + folder)
+                owner.call('folder/permissions',{'folder_id':folder, 'acl_version': access['acl_version'],'custom':True,'grants':[
                     {'member_id':owner.state['member_id'],'level':3},{'member_id':reader_id,'level':1}]})
                 status=reader.call('settings/operation',{'operation':'docling_status'})
                 assert status['installed'] and status['message']==''

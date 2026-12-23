@@ -99,7 +99,8 @@ def main():
                     sessions[login]=session
                 folder=owner.call('folder/create',{'name':'资料','parent_id':None,
                     'operation_id':str(uuid.uuid4())})['folder_id']
-                owner.call('folder/permissions',{'folder_id':folder,'custom':True,'grants':[
+                access = owner.call('folder/permissions?folder_id=' + folder)
+                owner.call('folder/permissions',{'folder_id':folder, 'acl_version': access['acl_version'],'custom':True,'grants':[
                     {'member_id':owner.state['member_id'],'level':3},{'member_id':members['reader'],'level':1},
                     {'member_id':members['writer'],'level':2}]})
                 raw=fixtures.docx('原始文档标记 OriginalMarker376。')
@@ -137,7 +138,8 @@ def main():
                     'revision':latest['revision']}))
                 assert latest_preview['hash']==final['hash'] and 'ConvertedMarker852' in latest_preview['body']
 
-                owner.call('folder/permissions',{'folder_id':folder,'custom':True,'grants':[
+                access = owner.call('folder/permissions?folder_id=' + folder)
+                owner.call('folder/permissions',{'folder_id':folder, 'acl_version': access['acl_version'],'custom':True,'grants':[
                     {'member_id':owner.state['member_id'],'level':3},{'member_id':members['reader'],'level':1}]})
                 sessions['writer'].call('file/converted',{'file_id':file['id'],'revision':latest['revision'],
                     'expected_hash':final['hash'],'body':'不应写入'},expected=404)

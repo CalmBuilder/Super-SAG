@@ -154,6 +154,24 @@ impl NetworkProxy {
     }
 }
 
+/// Bind the approved, credential-free route to the same proxy snapshot as
+/// the transport. Shared requests must not follow redirects to another service.
+pub fn shared_transport(proxy: &ModelProxy, target: &str) -> Result<(String, Client)> {
+    let settings = ProxySettings::read(proxy)?;
+    let target = Url::parse(target)?;
+    let route = match settings.route(&target)? {
+        Route::Direct => "direct".to_string(),
+        Route::Proxy(address) => {
+            let raw = if target.scheme() == "https" { &settings.https } else { &settings.http };
+            let url = proxy_url(raw.as_deref())?.context("代理地址不可用")?;
+            format!("{}://{}", url.scheme(), address)
+        }
+    };
+    let client = settings.transport()?.apply(Client::builder())
+        .redirect(reqwest::redirect::Policy::none()).build()?;
+    Ok((route, client))
+}
+
 pub fn apply_proxy(builder: reqwest::ClientBuilder, proxy: &ModelProxy) -> Result<reqwest::ClientBuilder> {
     Ok(NetworkProxy::new(proxy)?.apply(builder))
 }

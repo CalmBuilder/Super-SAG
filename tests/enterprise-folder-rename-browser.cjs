@@ -162,7 +162,8 @@ async function main(){
   const from=path.join(library,'旧资料','夜班','流程.md');
   assert.equal(sha256(fs.readFileSync(from)),sha256(original));
   const session=await ok(owner,'session');
-  await ok(owner,'folder/permissions',{folder_id:top.folder_id,custom:true,grants:[
+  const {acl_version}=await ok(owner,'folder/permissions',undefined,{folder_id:top.folder_id});
+  await ok(owner,'folder/permissions',{folder_id:top.folder_id,custom:true,acl_version,grants:[
    {member_id:session.member_id,level:3},{member_id:member.member_id,level:1},
   ]});
   await reader.close();

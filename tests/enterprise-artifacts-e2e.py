@@ -108,7 +108,7 @@ def main():
                 grants=[{'member_id':owner.state['member_id'],'level':3}]
                 if writer_level: grants.append({'member_id':writer.state['member_id'],'level':writer_level})
                 if peer_level: grants.append({'member_id':peer.state['member_id'],'level':peer_level})
-                status,value=owner.call('folder/permissions',{'folder_id':folder_id,'custom':True,'grants':grants})
+                status,value=owner.call('folder/permissions',{'folder_id':folder_id, 'acl_version': owner.call('folder/permissions?folder_id='+folder_id)[1]['acl_version'],'custom':True,'grants':grants})
                 assert status == 200,value
 
             grant(source,1,1)

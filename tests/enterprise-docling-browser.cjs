@@ -39,7 +39,8 @@ async function main(){
   const managerId=(await request(owner,'invite',{login:'manager'})).member_id;
   const manager=await login('manager');manager.state=await request(manager,'accept',{member_id:managerId},false);
   manager.state=await request(manager,'switch',{tenant_id:tenant,scope_version:manager.state.scope_version},false);
-  await request(owner,'folder/permissions',{folder_id:folder,custom:true,grants:[
+  const {acl_version}=await request(owner,'folder/permissions?folder_id='+folder);
+  await request(owner,'folder/permissions',{folder_id:folder,custom:true,acl_version,grants:[
     {member_id:owner.state.member_id,level:3},{member_id:managerId,level:3}]});
   browser=await chromium.launch({...(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {}),args:['--no-sandbox','--no-proxy-server']});
   const context=await browser.newContext({locale:'zh-CN',viewport:{width:1280,height:900},reducedMotion:'reduce'});

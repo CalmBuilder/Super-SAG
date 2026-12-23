@@ -44,7 +44,7 @@ fn scoped(http: &Http, caller: &Scope, folder: &str) -> Result<(Arc<Service>, Se
     let mut paths = HashSet::new();
     for (path, file) in &access.files {
         let Some(hash) = access.document_hashes.get(&file.id) else { continue };
-        let source = SourceRevision {file_id:file.id.clone(),revision:file.revision,
+        let source = SourceRevision {shared:None,file_id:file.id.clone(),revision:file.revision,
             sha256:file.sha256.clone(),indexed_sha256:hash.clone()};
         if access.has_source(&source) { paths.insert(path.clone()); sources.push(source); }
     }

@@ -274,6 +274,9 @@ async fn request_with_runtime_status(
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() { bail!("模型请求超过总时间限制") }
+        // Check each actual destination, including retries of a shared request.
+        let authorized = crate::enterprise::shared_model::before_send(url, payload)?;
+        let client = authorized.as_ref().unwrap_or(client);
         let request = client.post(url).timeout(std::time::Duration::from_secs(timeout).min(remaining)).json(payload);
         let request = if key.is_empty() { request } else { request.bearer_auth(key) };
         let response = tokio::select! {_ = cancel.cancelled()=>return Err(cancelled()),result=request.send()=>result};

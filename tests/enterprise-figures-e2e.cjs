@@ -59,21 +59,33 @@ async function good(promise){const result=await promise;assert.equal(result.stat
   const tenant=cli(['init','--login','owner','--tenant','合成租户甲','--password-stdin'],password+'\n').split(' ').at(-1);
   const otherTenant=randomUUID();
   cli(['add-user','--login','reader','--password-stdin'],password+'\n');
+  cli(['add-user','--login','manager','--password-stdin'],password+'\n');
   cli(['add-tenant','--tenant-id',otherTenant,'--tenant','合成租户乙','--owner','owner']);
   model.listen(0,'127.0.0.1');await once(model,'listening');
   cli(['configure-model','--tenant-id',tenant,'--kind','answer','--url',`http://127.0.0.1:${model.address().port}/v1`,'--model','fixture-answer','--key-stdin'],'fixture-key\n');
   const port=await freePort();origin=`http://127.0.0.1:${port}`;
-  const log=fs.openSync(path.join(stage,'server.log'),'w',0o600);
-  server=spawn(binary,['enterprise','--data-dir',data,'serve','--port',String(port)],{stdio:['ignore',log,log],env:process.env});fs.closeSync(log);
-  await waitFor(()=>fetch(origin).then(response=>response.ok));
+  const gates=process.env.SAG_TEST_DOWNLOAD_REVOCATION==='1'?path.join(stage,'gates'):undefined;
+  if(gates)fs.mkdirSync(gates);
+  async function startServer(){
+    const log=fs.openSync(path.join(stage,'server.log'),'a',0o600);
+    server=spawn(binary,['enterprise','--data-dir',data,'serve','--port',String(port)],{stdio:['ignore',log,log],env:{...process.env,...(gates?{SAG_TEST_DOWNLOAD_GATE_DIR:gates}:{})}});fs.closeSync(log);
+    await waitFor(()=>fetch(origin).then(response=>response.ok));
+  }
+  await startServer();
+  const restart=async()=>{
+    server.kill('SIGTERM');
+    await once(server,'close');
+    await startServer();
+  };
   const owner=await sign('owner');await owner.select(tenant);
   const reader=await sign('reader');
   const member=(await good(owner.request('invite',{login:'reader'}))).member_id;
   reader.state=await good(reader.request('accept',{member_id:member},false));await reader.select(tenant);
   const folder=(await good(owner.request('folder/create',{name:'合成资料',parent_id:null,operation_id:randomUUID()}))).folder_id;
-  await good(owner.request('folder/permissions',{folder_id:folder,custom:true,grants:[{member_id:owner.state.member_id,level:3},{member_id:member,level:1}]}));
+  await good(owner.request('folder/permissions',{folder_id:folder,custom:true,
+    acl_version:(await good(owner.request('folder/permissions?folder_id='+folder))).acl_version,grants:[{member_id:owner.state.member_id,level:3},{member_id:member,level:1}]}));
   const source=await owner.upload(folder,'report.md',`# 合成报告\n\n${marker} 逐步增长。 ![趋势图](chart.png)\n`);
-  await owner.upload(folder,'chart.png',png);
+  const picture=await owner.upload(folder,'chart.png',png);
   await waitFor(async()=> (await good(owner.request('workspace'))).files.some(file=>file.id===source.id&&file.indexed));
   const response=await fetch(origin+'/enterprise/ask',{method:'POST',headers:{...owner.headers(),'Content-Type':'application/json'},body:JSON.stringify({question})});
   assert.equal(response.status,200,await response.clone().text());
@@ -105,7 +117,12 @@ async function good(promise){const result=await promise;assert.equal(result.stat
   assert.deepEqual(errors,[]);
   if(process.env.SAG_TEST_REPORT_DIR)await page.screenshot({path:path.join(process.env.SAG_TEST_REPORT_DIR,'enterprise-figure.png')});
   await context.close();
-  await good(owner.request('folder/permissions',{folder_id:folder,custom:true,grants:[{member_id:owner.state.member_id,level:3}]}));
+  await require('./enterprise-download-policy.cjs')({
+    browser,origin,password,owner,reader,other,member,tenant,folder,picture,source,png,
+    marker,route,sign,good,waitFor,gates,data,restart,
+  });
+  await good(owner.request('folder/permissions',{folder_id:folder,custom:true,
+    acl_version:(await good(owner.request('folder/permissions?folder_id='+folder))).acl_version,grants:[{member_id:owner.state.member_id,level:3}]}));
   assert.notEqual((await reader.request(route)).status,200,'revoked reader can still load a figure');
   assert.equal((await owner.request(route)).status,200);
   if(process.env.SAG_TEST_REPORT_DIR)fs.writeFileSync(path.join(process.env.SAG_TEST_REPORT_DIR,'enterprise-figure.json'),JSON.stringify({

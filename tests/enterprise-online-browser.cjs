@@ -35,11 +35,14 @@ async function main(){
   browser=await chromium.launch({...(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {}),args:['--no-sandbox']});
   const context=await browser.newContext({locale:'zh-CN',viewport:{width:1280,height:900},reducedMotion:'reduce'});
   const [name,value]=cookie.split('=');await context.addCookies([{name,value,url}]);const page=await context.newPage();await page.goto(url);
-  await page.getByRole('button',{name:'设置',exact:true}).click();const settings=page.getByRole('dialog',{name:'设置'});
-  await settings.getByRole('button',{name:'数据源网络',exact:true}).click();
-  const network=settings.getByRole('switch',{name:'允许租户数据源访问内网 API'});
+  await page.getByRole('button',{name:'企业管理',exact:true}).click();
+  const management=page.getByRole('main',{name:'企业管理'});
+  await management.getByRole('button',{name:'数据源网络',exact:true}).click();
+  const network=management.getByRole('switch',{name:'允许租户数据源访问内网 API'});
   await wait(async()=>!(await network.isDisabled()));assert.equal(await network.getAttribute('aria-checked'),'false');
   await network.click();await wait(async()=>(await network.getAttribute('aria-checked'))==='true');
+  await management.getByRole('button',{name:'返回上一层'}).click();
+  await page.getByRole('button',{name:'设置',exact:true}).click();const settings=page.getByRole('dialog',{name:'设置'});
   await settings.getByRole('button',{name:'数据源',exact:true}).click();
   for(const name of ['飞书','Lark']){
    const row=settings.locator('.data-import-row').filter({hasText:name});

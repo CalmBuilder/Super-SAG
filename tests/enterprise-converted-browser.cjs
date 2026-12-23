@@ -45,7 +45,8 @@ async function main(){
   const readerId=(await request(owner,'invite',{login:'reader'})).member_id;
   const reader=await login('reader');reader.state=await request(reader,'accept',{member_id:readerId},false);
   reader.state=await request(reader,'switch',{tenant_id:tenant,scope_version:reader.state.scope_version},false);
-  await request(owner,'folder/permissions',{folder_id:folder,custom:true,grants:[
+  const {acl_version}=await request(owner,'folder/permissions?folder_id='+folder);
+  await request(owner,'folder/permissions',{folder_id:folder,custom:true,acl_version,grants:[
     {member_id:owner.state.member_id,level:3},{member_id:readerId,level:1}]});
   const original=docx('这是合成的原始内容。'),target={folder_id:folder,name:'原件.docx',operation_id:randomUUID()};
   const upload=await fetch(url+'/enterprise/upload?'+new URLSearchParams({target:JSON.stringify(target)}),{method:'POST',

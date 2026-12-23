@@ -53,11 +53,12 @@ def main():
      member=owner.call('invite',{'login':name})['member_id'];person=Session(name)
      person.state=person.call('accept',{'member_id':member},False);person.select();people[name]=(member,person)
     def grants(writer_level):
-     owner.call('folder/permissions',{'folder_id':project,'custom':True,'grants':[
+     access = owner.call('folder/permissions?folder_id=' + project)
+     owner.call('folder/permissions',{'folder_id':project, 'acl_version': access['acl_version'],'custom':True,'grants':[
       {'member_id':owner.state['member_id'],'level':3},{'member_id':people['writer'][0],'level':writer_level},
       {'member_id':people['reader'][0],'level':1}]})
     grants(2)
-    owner.call('folder/permissions',{'folder_id':secret,'custom':True,'grants':[{'member_id':owner.state['member_id'],'level':3}]})
+    owner.call('folder/permissions',{'folder_id':secret, 'acl_version': owner.call('folder/permissions?folder_id='+secret)['acl_version'],'custom':True,'grants':[{'member_id':owner.state['member_id'],'level':3}]})
     def idle():
      workspace=owner.call('workspace')
      return all(r['status'] not in ('pending','indexing') for r in workspace['roots']) and not workspace['status']['tasks']

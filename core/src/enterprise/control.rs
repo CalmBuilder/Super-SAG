@@ -22,7 +22,10 @@ pub(crate) mod attempts;
 pub(crate) mod events;
 pub(crate) mod audit;
 mod platform;
+mod handover;
+mod recovery;
 pub(crate) mod jobs;
+pub(crate) mod organizations;
 pub(crate) mod passwords;
 pub(super) mod schema;
 
@@ -53,6 +56,22 @@ pub(crate) fn invalid() -> anyhow::Error {
 }
 pub(crate) fn conflict() -> anyhow::Error {
     Rejected(409, "conflict", "资料已存在或版本已更新").into()
+}
+
+// Missing versions are accepted only for legacy, non-handover writes.
+// An explicit null must never be treated as an omitted legacy field.
+pub(crate) fn supplied_version<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<i64>, D::Error> {
+    <i64 as serde::Deserialize>::deserialize(deserializer).map(Some)
+}
+
+pub(crate) fn check_version(actual: i64, expected: Option<i64>) -> Result<()> {
+    match expected {
+        Some(version) if version > 0 && version == actual => Ok(()),
+        Some(version) if version > 0 => Err(conflict()),
+        _ => Err(invalid()),
+    }
 }
 
 pub struct Control {
@@ -102,7 +121,7 @@ impl Scope {
         }
     }
 
-    fn administer_members(&self) -> Result<()> {
+    pub(super) fn administer_members(&self) -> Result<()> {
         if matches!(self.role.as_str(), "owner" | "admin") {
             Ok(())
         } else {
@@ -117,6 +136,7 @@ pub(crate) struct Member {
     login: String,
     role: String,
     state: String,
+    acl_version: i64,
 }
 
 pub(super) fn token() -> String {
@@ -265,6 +285,11 @@ fn scope_for_file_operation(
     db: &Connection, digest: &str, tenant: &str, version: i64, operation: Option<&str>,
 ) -> Result<Scope> {
     let actual = scope_identity(db, digest, tenant, version)?;
+    file_operations_ready(db,tenant,&actual.member_id,operation)?;
+    Ok(actual)
+}
+
+pub(super) fn file_operations_ready(db:&Connection,tenant:&str,member:&str,operation:Option<&str>)->Result<()> {
     let blocked: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM enterprise_file_intents WHERE tenant_id=?1
          AND NOT (member_id=?2 AND operation_id=?3)
@@ -284,15 +309,15 @@ fn scope_for_file_operation(
          AND NOT (member_id=?2 AND operation_id=?3)
          UNION ALL SELECT 1 FROM enterprise_cli_registration_intents WHERE tenant_id=?1
          AND NOT (member_id=?2 AND operation_id=?3))",
-        params![tenant, actual.member_id, operation.unwrap_or("")], |row| row.get(0),
+        params![tenant, member, operation.unwrap_or("")], |row| row.get(0),
     )?;
     if blocked {
         return Err(Rejected(503, "file_recovery_required", "该知识库有未完成的文件或维护操作，请联系部署者检查并重启服务以完成恢复").into());
     }
-    Ok(actual)
+    Ok(())
 }
 
-fn scope(db: &Connection, digest: &str, tenant: &str, version: i64) -> Result<Scope> {
+pub(super) fn scope(db: &Connection, digest: &str, tenant: &str, version: i64) -> Result<Scope> {
     scope_for_file_operation(db, digest, tenant, version, None)
 }
 
@@ -319,12 +344,7 @@ pub(crate) fn require_governance(db: &Connection, tenant: &str) -> Result<()> {
     if !owner {
         return Err(Rejected(409, "owner_required", "须先交接租户 Owner").into());
     }
-    let orphan: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM folders f
-        WHERE f.tenant_id=? AND f.state IN ('active','pending') AND f.permission_mode='custom'
-        AND NOT EXISTS(SELECT 1 FROM folder_permissions p JOIN tenant_members m
-        ON m.tenant_id=p.tenant_id AND m.id=p.member_id JOIN users u ON u.id=m.user_id
-        WHERE p.folder_id=f.id AND p.tenant_id=f.tenant_id AND p.level=3 AND m.state='active' AND u.enabled=1))",
-        [tenant], |r| r.get(0))?;
+    let orphan = db.prepare(recovery::MISSING_MANAGERS)?.exists([tenant])?;
     if orphan {
         return Err(Rejected(409, "manager_required", "须先交接目录管理权限").into());
     }
@@ -357,7 +377,7 @@ impl Control {
             tx.pragma_update(None, "user_version", schema::VERSION)?;
             tx.commit()?;
         } else {
-            ensure!(version != 1, "企业控制库版本为 1，请停服备份后执行 ./app.sh migrate");
+            ensure!(!(1..schema::VERSION).contains(&version), "企业控制库版本为 {version}，请停服备份后执行 ./app.sh migrate");
             ensure!(version == schema::VERSION, "企业控制库版本不兼容");
             schema::check(&db)?;
             db.execute_batch("PRAGMA journal_mode=WAL;")?;
@@ -549,97 +569,6 @@ impl Control {
             Self::new_tenant(db, &tenant, label, &uid)
         })?;
         self.provision(&tenant)
-    }
-
-    pub fn set_user_enabled(&self, login: &str, enabled: bool) -> Result<Vec<String>> {
-        self.write(|db| {
-            let user: String=db.query_row("SELECT id FROM users WHERE login_key=?", [name(login)?.to_lowercase()], |r| r.get(0)).optional()?.ok_or_else(missing)?;
-            if !enabled { platform::protect_last_admin(db, &user)?; }
-            if db.execute("UPDATE users SET enabled=?,session_version=session_version+1 WHERE id=? AND enabled<>?",
-                params![enabled,user,enabled])? == 0 {return Ok(Vec::new());}
-            db.execute("DELETE FROM sessions WHERE user_id=?", [&user])?;
-            if !enabled {
-                passwords::secure(db,&user)?;
-            }
-            let mut paused = Vec::new();
-            let tenants = db.prepare("SELECT DISTINCT t.id FROM tenants t JOIN tenant_members m
-                ON m.tenant_id=t.id WHERE m.user_id=? AND t.state='active'")?
-                .query_map([&user],|r| r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            for tid in tenants {
-                bump_acl(db, &tid)?;
-                if let Err(error)=require_governance(db,&tid) {
-                    if error.downcast_ref::<Rejected>().is_none() { return Err(error); }
-                    db.execute("UPDATE tenants SET state='paused' WHERE id=?", [&tid])?;
-                    jobs::stop_for(db,&tid,None,"tenant")?;
-                    clear_tenant_sessions(db,&tid)?;
-                    audit(db,Some(&tid),None,&id(),"tenant_paused",&tid)?;
-                    paused.push(tid);
-                }
-            }
-            audit(db,None,None,&id(),if enabled {"user_unfrozen"} else {"user_frozen"},&user)?;
-            Ok(paused)
-        })
-    }
-
-    pub fn recover_tenant(
-        &self,
-        tenant: Uuid,
-        owner: &str,
-        managers: &[(Uuid, String)],
-    ) -> Result<()> {
-        let tid = tenant.to_string();
-        self.write(|db| {
-            let state = db
-                .query_row("SELECT state FROM tenants WHERE id=?", [&tid], |r| {
-                    r.get::<_, String>(0)
-                })
-                .optional()?
-                .ok_or_else(missing)?;
-            ensure!(state == "paused", "只有暂停的租户可以恢复");
-            let member = active_member_for(db, &tid, owner)?;
-            db.execute(
-                "UPDATE tenant_members SET role='admin' WHERE tenant_id=? AND state='active'
-                AND role='owner' AND id<>?",
-                params![tid, member],
-            )?;
-            db.execute(
-                "UPDATE tenant_members SET role='owner' WHERE id=?",
-                [&member],
-            )?;
-            for (folder, manager) in managers {
-                let folder = folder.to_string();
-                let member = active_member_for(db, &tid, manager)?;
-                let valid = db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM folders WHERE tenant_id=? AND id=?
-                    AND state IN ('pending','active') AND permission_mode='custom')",
-                    params![tid, folder],
-                    |r| r.get::<_, bool>(0),
-                )?;
-                if !valid {
-                    return Err(missing());
-                }
-                db.execute(
-                    "INSERT INTO folder_permissions(tenant_id,folder_id,principal,member_id,level)
-                    VALUES(?,?,'user',?,3) ON CONFLICT DO UPDATE SET level=3",
-                    params![tid, folder, member],
-                )?;
-                audit(
-                    db,
-                    Some(&tid),
-                    None,
-                    &id(),
-                    "directory_manager_recovered",
-                    &folder,
-                )?;
-            }
-            require_governance(db, &tid)?;
-            clear_tenant_sessions(db, &tid)?;
-            db.execute(
-                "UPDATE tenants SET state='active',acl_version=acl_version+1 WHERE id=?",
-                [&tid],
-            )?;
-            audit(db, Some(&tid), None, &id(), "tenant_recovered", &member)
-        })
     }
 
     pub fn configure_model(
@@ -1034,27 +963,48 @@ impl Control {
         caller: &Scope,
         f: impl FnOnce(&Connection, &Scope) -> Result<T>,
     ) -> Result<T> {
+        self.read(|db| Self::with_read_scope(db, caller, f))
+    }
+
+    // A browser-only review reads grants, candidates and versions together,
+    // even when an operator changes access through a second connection.
+    pub(crate) fn read_browser_snapshot<T>(
+        &self,
+        caller: &Scope,
+        f: impl FnOnce(&Connection, &Scope) -> Result<T>,
+    ) -> Result<T> {
+        if caller.api_key_id.is_some() || caller.session.digest.starts_with("online:") {
+            return Err(denied());
+        }
         self.read(|db| {
-            let actual = scope(
-                db,
-                &caller.session.digest,
-                &caller.tenant_id,
-                caller.session.scope_version,
-            )?;
-            if actual.acl_version != caller.acl_version {
-                return Err(stale());
-            }
-            f(db, &actual)
+            let tx = db.unchecked_transaction()?;
+            Self::with_read_scope(&tx, caller, f)
         })
     }
 
+    fn with_read_scope<T>(
+        db: &Connection,
+        caller: &Scope,
+        f: impl FnOnce(&Connection, &Scope) -> Result<T>,
+    ) -> Result<T> {
+        let actual = scope(
+            db,
+            &caller.session.digest,
+            &caller.tenant_id,
+            caller.session.scope_version,
+        )?;
+        if actual.acl_version != caller.acl_version {
+            return Err(stale());
+        }
+        f(db, &actual)
+    }
+
     pub(crate) fn members(&self, caller: &Scope) -> Result<Vec<Member>> {
-        self.read(|db| {
-            let active=scope(db,&caller.session.digest,&caller.tenant_id,caller.session.scope_version)?;
+        self.read_browser_snapshot(caller, |db, active| {
             active.administer_members()?;
             let mut stmt=db.prepare("SELECT m.id,u.login,m.role,m.state FROM tenant_members m
                 JOIN users u ON u.id=m.user_id WHERE m.tenant_id=? AND m.state<>'ended' ORDER BY u.login")?;
-            let rows=stmt.query_map([&active.tenant_id],|r|Ok(Member {id:r.get(0)?,login:r.get(1)?,role:r.get(2)?,state:r.get(3)?}))?
+            let rows=stmt.query_map([&active.tenant_id],|r|Ok(Member {id:r.get(0)?,login:r.get(1)?,role:r.get(2)?,state:r.get(3)?,acl_version:active.acl_version}))?
                 .collect::<rusqlite::Result<_>>()?;
             Ok(rows)
         })
@@ -1079,15 +1029,26 @@ impl Control {
         caller: &Scope,
         target: &str,
         action: &str,
+        acl_version: Option<i64>,
         request: &str,
     ) -> Result<()> {
+        if caller.session.digest.starts_with("online:") { return Err(denied()); }
         self.write_scoped(caller,|db,auth| {
             let (role,state,enabled):(String,String,bool)=db.query_row("SELECT m.role,m.state,u.enabled
                 FROM tenant_members m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=? AND m.id=? AND m.state<>'ended'",
                 params![auth.tenant_id,target],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?.ok_or_else(missing)?;
             match action {
+                "admin" | "member" | "owner" => auth.owner()?,
+                "remove" if target == auth.member_id => {}
+                "remove" => {
+                    auth.administer_members()?;
+                    if auth.role=="admin" && role!="member" { return Err(denied()); }
+                }
+                _ => return Err(invalid()),
+            }
+            check_version(auth.acl_version, acl_version)?;
+            match action {
                 "admin" | "member" => {
-                    auth.owner()?;
                     if state!="active" || !enabled || role=="owner" { return Err(denied()); }
                     db.execute("UPDATE tenant_members SET role=? WHERE id=?",params![action,target])?;
                     if action == "member" && role!="member" {
@@ -1097,17 +1058,12 @@ impl Control {
                     }
                 }
                 "owner" => {
-                    auth.owner()?;
                     if target==auth.member_id || state!="active" || !enabled { return Err(denied()); }
                     db.execute("UPDATE tenant_members SET role='admin' WHERE id=?",[&auth.member_id])?;
                     db.execute("UPDATE tenant_members SET role='owner' WHERE id=?",[target])?;
                     db.execute("UPDATE enterprise_online_jobs SET scope_version=scope_version+1 WHERE tenant_id=? AND member_id IN (?,?)", params![auth.tenant_id,auth.member_id,target])?;
                 }
                 "remove" => {
-                    if target!=auth.member_id {
-                        auth.administer_members()?;
-                        if auth.role=="admin" && role!="member" { return Err(denied()); }
-                    }
                     if role=="owner" { return Err(Rejected(409,"owner_required","须先交接租户 Owner").into()); }
                     db.execute("UPDATE tenant_members SET state='ended',left_at=? WHERE id=?",params![now(),target])?;
                     db.execute("UPDATE enterprise_api_keys SET revoked_at=? WHERE tenant_id=? AND member_id=? AND revoked_at IS NULL",params![now(),auth.tenant_id,target])?;

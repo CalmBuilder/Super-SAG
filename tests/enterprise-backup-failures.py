@@ -227,12 +227,22 @@ def exercise(root, cli):
             'action',
             'maintenance',
             'folder_delete',
+            'folder_rename',
             'folder_action',
             'cli_registration',
         }
         assert set(backup.INTENTS) == kinds
         db.execute('PRAGMA journal_mode=WAL')
         run('backup', '--output', 'wal-control.tar')
+        sql = db.execute("SELECT sql FROM sqlite_schema WHERE name='organization_pending'").fetchone()[0]
+        db.execute("DROP INDEX organization_pending")
+        db.execute("CREATE INDEX organization_pending ON organization_join_requests(tenant_id)")
+        db.commit()
+        run('backup', '--output', bad, ok=False, reason='待审约束不匹配')
+        assert not bad.exists()
+        db.execute("DROP INDEX organization_pending")
+        db.execute(sql)
+        db.commit()
         for kind in sorted(kinds):
             table = f'enterprise_{kind}_intents'
             cols = [row[1] for row in db.execute('PRAGMA table_info(' + table + ')')]
@@ -245,7 +255,7 @@ def exercise(root, cli):
             db.commit()
     assert json.loads(run('diagnose', '--phase-only'))['phase'] == 'ready'
     run('backup', '--output', 'clean.tar')
-    print('PASS all eight unfinished operation classes, including committed WAL rows')
+    print('PASS all nine unfinished operation classes, including committed WAL rows')
 
     restore_args = ('restore', '--archive', archive, '--sha256', result['sha256'])
     run(*restore_args, ok=False)
@@ -363,6 +373,13 @@ def exercise(root, cli):
     api.certificate(data, '127.0.0.1')
     for login in ('former', 'frozen', 'invitee'):
         run('enterprise', '--data-dir', data, 'add-user', '--login', login, '--password-stdin')
+    other = str(uuid4())
+    run('enterprise', '--data-dir', data, 'add-tenant', '--tenant-id', other, '--tenant', '财务', '--owner', 'owner')
+    third = str(uuid4())
+    run('enterprise', '--data-dir', data, 'add-tenant', '--tenant-id', third, '--tenant', '技术', '--owner', 'owner')
+    fourth = str(uuid4())
+    run('enterprise', '--data-dir', data, 'add-tenant', '--tenant-id', fourth, '--tenant', '采购', '--owner', 'owner')
+    org, lead, former, reduced, pending = [str(uuid4()) for _ in range(5)]
     folder, sub, mid, inv, key, job = [str(uuid4()) for _ in range(6)]
     base = data / 'tenants' / tenant
     (base / 'web-library/root/sub').mkdir(parents=True)
@@ -372,7 +389,7 @@ def exercise(root, cli):
         db.execute('PRAGMA foreign_keys=ON')
         users = dict(db.execute('SELECT login,id FROM users'))
         owner = users['owner']
-        boss = db.execute('SELECT id FROM tenant_members WHERE user_id=?', (owner,)).fetchone()[0]
+        boss = db.execute('SELECT id FROM tenant_members WHERE user_id=? AND tenant_id=?', (owner, tenant)).fetchone()[0]
         db.execute("UPDATE users SET enabled=0 WHERE login='frozen'")
         db.executemany(
             "INSERT INTO tenant_members(id,tenant_id,user_id,role,state) VALUES(?,?,?,'member',?)",
@@ -407,9 +424,36 @@ def exercise(root, cli):
         )
         db.commit()
         versions = dict(db.execute('SELECT id,session_version FROM users'))
+        db.execute('UPDATE tenants SET restrict_original_downloads=1 WHERE id=?', (tenant,))
+        policies = {tenant: True, other: False, third: False, fourth: False}
+        # Distinct IDs for the department relationship and the employee invitation.
+        db.execute("""INSERT INTO organizations VALUES(?,?,?, ?,1,?,9999999999,7,1,1)""",
+                   (org, '公司', tenant, owner, 'private-invite-digest'))
+        db.executemany("INSERT INTO organization_tenant_members VALUES(?,?,?,?,?,1)",
+                       [(lead, org, tenant, 'admin', owner), (former, org, other, 'editor', owner),
+                        (reduced, org, third, 'admin', owner)])
+        db.execute("""INSERT INTO organization_join_requests VALUES(?,?,?,?, 'admin','pending',NULL,NULL,1)""",
+                   (pending, org, fourth, owner))
+        db.commit()
+        shared, waiting = str(uuid4()), str(uuid4())
+        db.executemany("""INSERT INTO folder_shares(id,organization_id,source_tenant_id,
+            source_membership_id,folder_id,requested_by,confirmed_by,state,version,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,1,1)""", [(shared, org, tenant, lead, folder, boss, boss, 'active', 2),
+                                               (waiting, org, tenant, lead, sub, boss, None, 'pending', 1)])
+        db.execute("INSERT INTO folder_share_scope VALUES(?,?,?)", (shared, tenant, folder))
+        db.commit()
+        db.execute("INSERT INTO folder_share_scope VALUES(?,?,?)", (waiting, tenant, sub))
+        db.commit()
+        run('backup', '--output', 'pending-scope.tar', ok=False, reason='共享含未确认或不再继承的目录')
+        db.execute("DELETE FROM folder_share_scope WHERE share_id=?", (waiting,))
+        db.commit()
         # Capture committed WAL bytes, then revoke independently after the snapshot.
         snapshot = json.loads(run('backup', '--output', 'review.tar'))
+        db.execute("UPDATE folder_shares SET state='revoked',version=version+1")
+        db.execute('DELETE FROM folder_share_scope')
         db.execute("UPDATE tenant_members SET state='ended' WHERE id=?", (mid,))
+        db.execute('DELETE FROM organization_tenant_members WHERE id=?', (former,))
+        db.execute("UPDATE organization_tenant_members SET role='viewer' WHERE id=?", (reduced,))
         db.execute('UPDATE enterprise_api_keys SET revoked_at=2')
         db.commit()
     data.rename(root / 'after-revocation')
@@ -417,7 +461,16 @@ def exercise(root, cli):
     review = ('restore-review', '--operation', op)
     listing = run(*review, '--list')
     assert 'synthetic-secret' not in listing and '$argon' not in listing
+    assert 'private-invite-digest' not in listing
     items = json.loads(listing)['items']
+    assert {r['id']: r['restrict_original_downloads'] for r in items if r['type']=='tenant'} == policies
+    assert {i['id']: (i['state'], i['choices']) for i in items if i['type']=='folder_share'} == {
+        shared: ('active', ['revoke']), waiting: ('pending', ['revoke'])}
+    assert {i['id']: i['folder_ids'] for i in items if i['type']=='folder_share'} == {
+        shared: [folder], waiting: []}
+    assert {org, lead, former, reduced, pending} == {
+        i['id'] for i in items if i['type'].startswith('organization')
+    }
     assert {'invite', 'job', 'key', 'grant', 'membership', 'credential'} <= {item['type'] for item in items}
     assert any(i.get('mode') == 'inherit' for i in items)
     decisions = []
@@ -426,6 +479,10 @@ def exercise(root, cli):
         action = 'retain'
         if ident in (mid, inv, key, folder + '/' + mid, users['former']):
             action = 'revoke'
+        if ident in (former, pending, shared, waiting):
+            action = 'revoke'
+        if ident == reduced:
+            action = 'viewer'
         if ident in (job, users['frozen']) or item['type'] == 'credential':
             action = 'isolate'
         decisions.append(
@@ -441,6 +498,12 @@ def exercise(root, cli):
     decision_path = root / 'review.json'
     command = (*review, '--decisions', decision_path)
     before = backup.inventory(data)
+    for ident, choice in [(shared, 'retain'), (waiting, 'retain'), (lead, 'revoke'), (tenant, 'isolate'), (pending, 'retain'), (former, 'admin')]:
+        decision_path.write_text(json.dumps([
+            dict(row, decision=choice) if row['id'] == ident else row for row in decisions
+        ]))
+        run(*command, ok=False)
+        assert backup.inventory(data) == before
     for change in (mid, job, key, users['frozen']):
         decision_path.write_text(
             json.dumps([dict(row, decision='retain') if row['id'] == change else row for row in decisions])
@@ -514,6 +577,19 @@ def exercise(root, cli):
             assert db.execute('SELECT state FROM enterprise_online_jobs').fetchone() == ('disabled',)
             assert db.execute('SELECT auto_sync FROM enterprise_artifact_jobs').fetchone() == (0,)
             assert not db.execute('SELECT 1 FROM enterprise_api_keys WHERE revoked_at IS NULL').fetchone()
+            assert dict(db.execute('SELECT id,restrict_original_downloads FROM tenants')) == policies
+            print('PASS v6 review lists and preserves distinct department download policies after restart')
+            assert dict(db.execute("SELECT id,version FROM folder_shares WHERE state='revoked'")) == {shared:3,waiting:2}
+            assert not db.execute('SELECT 1 FROM folder_share_scope').fetchone()
+            assert {r[0] for r in db.execute("SELECT resource_id FROM audit_logs WHERE action='restore_folder_share_revoked'")} == {shared,waiting}
+            print('PASS restore revoked active and pending shares, no surviving scope, versions and audits')
+            assert dict(db.execute("SELECT id,role FROM organization_tenant_members")) == {
+                lead: 'admin', reduced: 'viewer'
+            }
+            assert db.execute('SELECT invite_code_digest,invite_code_expires_at,version FROM organizations').fetchall() == [(None, None, 8)]
+            assert db.execute("SELECT id,status,reviewed_at IS NOT NULL FROM organization_join_requests").fetchall() == [(pending, 'rejected', 1)]
+            assert {r[0] for r in db.execute("SELECT resource_id FROM audit_logs WHERE action LIKE 'restore_organization%'")} == {org, lead, former, reduced, pending}
+            print('PASS organization review: lead protected, code invalidated, pending rejected, departed removed, admin downgraded, version and audit')
     finally:
         run('stop')
     print('PASS C2 TLS address mismatch, WAL release and disabled jobs after service restart')

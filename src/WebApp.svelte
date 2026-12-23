@@ -3,26 +3,33 @@
  import {Button} from 'bits-ui';
  import {connectWeb,disconnectWeb,onWebAccessCodeRequired,onWebSignOut,savedWebCode} from './lib/web-connection';
  import {enterprise, enterpriseListen, enterpriseRequest, enterEnterprise, EnterpriseError,
-   refreshEnterpriseAccess, type EnterpriseSession} from './lib/enterprise-connection';
+   refreshSharedAccess,refreshEnterpriseAccess, handoverError, type EnterpriseSession} from './lib/enterprise-connection';
  import {icon,logo} from './lib/icons';
  import {t,setLanguage,resolveBrowserLanguage} from './lib/i18n';
  import Modal from './components/ui/Modal.svelte';
- import Select from './components/ui/Select.svelte';
- import TenantMembers from './components/TenantMembers.svelte';
+ import Handover from './components/Handover.svelte';
+ import EnterpriseManagement from './components/EnterpriseManagement.svelte';
  import AccountSecurity from './components/AccountSecurity.svelte';
  import AuditLog from './components/AuditLog.svelte';
  let auditView:'tenant'|'platform'|undefined;
  let securityOpen=false;
- import PlatformUsers from './components/PlatformUsers.svelte';
- import PlatformTenants from './components/PlatformTenants.svelte';
- import PlatformNetwork from './components/PlatformNetwork.svelte';
  import App from './App.svelte';
 
  let connected=false,checking=true,busy=false,requiresCode=true,code='',error='';
  let login='',password='',session:EnterpriseSession|undefined,generation=0;
- let accountOpen=false,showMembers=false;
- let platformOpen=false,platformPage:'users'|'tenants'|'network'='users';
- let confirmMember:{id:string;login:string;action:string}|undefined;
+ let accountOpen=false;
+ let management:''|'users'|'members'|'organizations'='';
+ function openManagement(start:'users'|'members'|'organizations'){
+  closeAccount();
+  management=start;
+  history.pushState({sagManagement:true},'');
+ }
+ function closeManagement(){
+  if(!management)return;
+  management='';
+  if(history.state?.sagManagement)history.back();
+ }
+ let confirmMember:string|undefined,exitVersion:number|undefined;
  let refreshing=false,disposed=false;
  const roles={owner:'所有者',admin:'管理员',member:'成员'};
  $:selected=session?.memberships.find(member=>member.member_id===session?.member_id);
@@ -43,8 +50,7 @@
   session=next;
   enterEnterprise(next);
   generation++;
-  showMembers=false;
-  platformOpen=false;
+  closeManagement();
  }
  async function enterpriseAction(action:()=>Promise<void>){
   if(busy)return;
@@ -80,15 +86,20 @@
    closeAccount();useSession();
   });
  }
- function closeAccount(){accountOpen=false;showMembers=false;confirmMember=undefined;error='';}
+ function closeAccount(){accountOpen=false;confirmMember=undefined;exitVersion=undefined;error='';}
  function openAccount(){error='';accountOpen=true;}
- function editMember(id:string,action:string){
+ function leave(){
+  if(!confirmMember||!exitVersion)return;
+  const body={member_id:confirmMember,action:'remove',acl_version:exitVersion};
+  confirmMember=undefined;
   return enterpriseAction(async()=>{
-   const next=await enterpriseRequest<EnterpriseSession>('member',{member_id:id,action},session);
-   confirmMember=undefined;
-   if(next.tenant_id!==session?.tenant_id||next.scope_version!==session?.scope_version){closeAccount();useSession(next);return;}
-   session=next;
-   if(!next.memberships.some(member=>member.member_id===next.member_id&&member.role!=='member'))showMembers=false;
+   try{
+    const next=await enterpriseRequest<EnterpriseSession>('member',body,session);
+    closeAccount();useSession(next);
+   }catch(reason){
+    if(reason instanceof EnterpriseError&&reason.status===401)throw reason;
+    error=handoverError(reason);
+   }
   });
  }
 
@@ -116,6 +127,7 @@
    }else{
     session=previous.tenant_id?next:{...next,tenant_id:null,member_id:null,acl_version:null};
    }
+   if(previous.tenant_id&&generation===version)await refreshSharedAccess();
   }catch(e){
    if(e instanceof EnterpriseError&&e.status===401&&generation===version){
     closeAccount();useSession();error='会话已过期，请重新登录。';
@@ -127,6 +139,7 @@
   setLanguage(resolveBrowserLanguage(navigator.language));
   if(enterprise){
    const abort=new AbortController();
+   window.addEventListener('popstate',()=>{management='';},{signal:abort.signal});
    void enterpriseRequest<EnterpriseSession>('session',undefined,undefined,abort.signal)
     .then(next=>{if(!disposed)useSession(next)})
     .catch(e=>{if(!disposed&&!(e instanceof EnterpriseError&&e.status===401))error='无法连接网页服务'})
@@ -160,7 +173,8 @@
  <App onWebSignOut={requiresCode?signOut:undefined}/>
 {:else if enterprise&&session?.tenant_id}
  {#key generation}
-  <App onWebSignOut={()=>void signOutEnterprise()}>
+  <App onWebSignOut={()=>void signOutEnterprise()} managementOpen={!!management}
+   onManageEnterprise={()=>openManagement('organizations')}>
    <svelte:fragment slot="workspace-controls" let:canLeave>
     <Button.Root type="button" class="outline tenant-switch" aria-label={$t('切换租户')} title={selected?.name} onclick={async()=>{if(await canLeave())openAccount()}}>
      {@html icon('globe')}<span>{selected?.name}</span>{@html icon('down')}
@@ -170,19 +184,19 @@
  {/key}
 {:else if checking}
  <main class="web-login" role="status">{$t('正在连接…')}</main>
-{:else if enterprise&&session}
+{:else if enterprise&&session&&!management}
  <main class="web-login">
   <section class="login-card">
    <div class="web-brand">{@html logo}<h1>Super-SAG</h1></div>
    {@render tenantChoices()}
    {#if session.is_system_admin}<Button.Root type="button" class="outline" onclick={()=>auditView='platform'} disabled={busy}>{$t('平台审计')}</Button.Root>{/if}
-   {#if session.is_system_admin}<Button.Root type="button" class="outline" onclick={()=>platformOpen=true} disabled={busy}>{$t('系统管理')}</Button.Root>{/if}
+   {#if session.is_system_admin}<Button.Root type="button" class="outline" onclick={()=>openManagement('users')} disabled={busy}>{$t('系统管理')}</Button.Root>{/if}
    {#if error}<p class="form-error" role="alert">{$t(error)}</p>{/if}
    <Button.Root type="button" class="outline" onclick={()=>securityOpen=true} disabled={busy}>{$t('账号安全')}</Button.Root>
    <Button.Root type="button" class="outline" onclick={signOutEnterprise} disabled={busy}>{$t('退出登录')}</Button.Root>
   </section>
  </main>
-{:else}
+{:else if !management}
  <main class="web-login">
   <form class="login-card" onsubmit={event=>{event.preventDefault();void (enterprise?loginEnterprise():signIn(code))}}>
    <div class="web-brand">{@html logo}<h1>Super-SAG</h1></div>
@@ -201,28 +215,10 @@
  </main>
 {/if}
 
-{#if platformOpen&&enterprise&&session?.is_system_admin&&!session.tenant_id}
- <Modal label={$t('设置')} class="settings-dialog settings-window" overlayClass="settings-backdrop" onClose={()=>platformOpen=false}>
-  <div class="dialog-head"><h2>{$t('设置')}</h2><Button.Root class="icon-button settings-close" aria-label={$t('关闭设置')} onclick={()=>platformOpen=false}>{@html icon('close')}</Button.Root><Button.Root class="icon-button settings-back" aria-label={$t('返回上一层')} onclick={()=>platformOpen=false}>{@html icon('back')}</Button.Root></div>
-  <div class="settings-form">
-   <nav class="settings-nav" aria-label={$t('设置分类')}>
-    <div class="settings-nav-group" role="group" aria-label={$t('系统管理')}>
-     <p class="settings-nav-heading" aria-hidden="true">{$t('系统管理')}</p>
-     <Button.Root type="button" aria-current={platformPage==='users'?'page':undefined} class={platformPage==='users'?'active':''} onclick={()=>platformPage='users'}>{@html icon('chat')}<span>{$t('用户管理')}</span></Button.Root>
-     <Button.Root type="button" aria-current={platformPage==='tenants'?'page':undefined} class={platformPage==='tenants'?'active':''} onclick={()=>platformPage='tenants'}>{@html icon('folder')}<span>{$t('租户管理')}</span></Button.Root>
-     <Button.Root type="button" aria-current={platformPage==='network'?'page':undefined} class={platformPage==='network'?'active':''} onclick={()=>platformPage='network'}>{@html icon('network')}<span>{$t('数据源网络')}</span></Button.Root>
-    </div>
-   </nav>
-   <div class="settings-category-picker platform-category-picker">
-    <Select label={$t('设置分类')} value={platformPage} items={[{value:'users',label:$t('用户管理')},{value:'tenants',label:$t('租户管理')},{value:'network',label:$t('数据源网络')}]} onValueChange={value=>platformPage=value as 'users'|'tenants'|'network'}/>
-   </div>
-   <div class="settings-content">
-    <header class="settings-page-heading"><h2>{$t(platformPage==='users'?'用户管理':platformPage==='tenants'?'租户管理':'数据源网络')}</h2></header>
-    {#if platformPage==='users'}<PlatformUsers/>{:else if platformPage==='tenants'}<PlatformTenants/>{:else}<PlatformNetwork/>{/if}
-   </div>
-   <div class="settings-footer"><Button.Root type="button" class="primary" onclick={()=>platformOpen=false}>{$t('完成')}</Button.Root></div>
-  </div>
- </Modal>
+{#if enterprise&&session&&management}
+ {#key [generation,session.member_id,selected?.role,session.is_system_admin].join('/')}
+  <EnterpriseManagement {session} initial={management} onBack={closeManagement}/>
+ {/key}
 {/if}
 
 {#if securityOpen&&enterprise&&session}
@@ -237,21 +233,21 @@
    {#if error}<p class="form-error" role="alert">{$t(error)}</p>{/if}
    {#if session.is_system_admin}<Button.Root type="button" class="outline" onclick={()=>auditView='platform'} disabled={busy}>{$t('平台审计')}</Button.Root>{/if}
    {#if canManage}<Button.Root type="button" class="outline" onclick={()=>auditView='tenant'} disabled={busy}>{$t('租户审计')}</Button.Root>{/if}
-   {#if canManage&&!showMembers}
-    <Button.Root type="button" class="outline" onclick={()=>showMembers=true} disabled={busy}>{$t('成员管理')}</Button.Root>
+   {#if canManage}
+    <Button.Root type="button" class="outline" onclick={()=>openManagement('members')} disabled={busy}>{$t('成员管理')}</Button.Root>
    {/if}
-   {#if showMembers&&canManage}<TenantMembers/>{/if}
    {#if confirmMember}
+    <Handover target={{member_id:confirmMember}} onMember={row=>exitVersion=row.acl_version}/>
     <div class="access-row" role="group" aria-label={$t('确认成员操作')}>
-     <span>{confirmMember.login} · {$t(confirmMember.action==='owner'?'交接所有权':'移除成员')}</span>
+     <span>{$t('将撤销本部门的直接授权和 Key，停止任务。')}</span>
      <Button.Root type="button" onclick={()=>confirmMember=undefined}>{$t('取消')}</Button.Root>
-     <Button.Root type="button" class="primary" onclick={()=>editMember(confirmMember!.id,confirmMember!.action)} disabled={busy}>{$t('确认')}</Button.Root>
+     <Button.Root type="button" class="primary" onclick={leave} disabled={busy||!exitVersion}>{$t('确认')}</Button.Root>
     </div>
    {/if}
   </div>
   <div class="dialog-footer">
-   {#if selected&&selected.role!=='owner'}
-    <Button.Root type="button" class="outline" onclick={()=>confirmMember={id:selected!.member_id,login:session!.login,action:'remove'}} disabled={busy}>{$t('退出知识库')}</Button.Root>
+   {#if selected&&selected.role!=='owner'&&!confirmMember}
+    <Button.Root type="button" class="outline" onclick={()=>{error='';exitVersion=undefined;confirmMember=selected!.member_id}} disabled={busy}>{$t('退出知识库')}</Button.Root>
    {/if}
    <Button.Root type="button" class="outline" onclick={()=>securityOpen=true} disabled={busy}>{$t('账号安全')}</Button.Root>
    <Button.Root type="button" class="outline" onclick={signOutEnterprise} disabled={busy}>{$t('退出登录')}</Button.Root>
@@ -271,6 +267,5 @@
  label{font-size:13px}input,select{min-width:0;width:100%;padding:9px 12px}.primary{margin-top:4px;min-height:36px}
  .tenant-dialog{display:grid;gap:12px}.tenant-dialog p{margin:0}.tenant-field{font-weight:600}
  .access-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding-block:8px}
- .platform-category-picker{display:none}
- @media(max-width:680px){.platform-category-picker{display:block}}
+
 </style>

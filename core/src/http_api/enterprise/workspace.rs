@@ -134,16 +134,24 @@ pub(super) fn candidate(access: &SearchAccess, source: &Candidate) -> Result<Can
     public.source_path = converted.then(|| file.id.clone());
     public.title = file.name.clone();
     public.figures.retain_mut(|figure| {
-        let Some(path) = access.figure_path(&file.id, file.revision, &figure.id) else { return false };
-        if Path::new(&figure.path).canonicalize().ok().as_ref() != Some(&path) { return false; }
+        let Some(asset) = access.figure_asset(&file.id, file.revision, &figure.id) else { return false };
+        if Path::new(&figure.path).canonicalize().ok().as_ref() != Some(&asset.path) { return false; }
         figure.path = format!("figure:{}/{}/{}", file.id, file.revision, figure.id);
         true
     });
     Ok(public)
 }
 
-pub(super) fn conversation(access: &SearchAccess, source: &Conversation) -> Result<Conversation> {
-    let mut public = source.clone();
+#[derive(Serialize)]
+pub(super) struct BrowserConversation {
+    #[serde(flatten)]
+    conversation: Conversation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shared: Option<bool>,
+}
+
+pub(super) fn conversation(access: &SearchAccess, chat: &StoredChat) -> Result<BrowserConversation> {
+    let mut public = chat.conversation.clone();
     for message in &mut public.messages {
         message.evidence = message
             .evidence
@@ -161,7 +169,9 @@ pub(super) fn conversation(access: &SearchAccess, source: &Conversation) -> Resu
             call.error = call.error.as_ref().map(|_| "工具执行未完成".into());
         }
     }
-    Ok(public)
+    // Uncited and previous sources are covered by the same restriction as note saving.
+    let shared = chat.sources.iter().flatten().any(|s| s.shared.is_some());
+    Ok(BrowserConversation { conversation: public, shared: shared.then_some(true) })
 }
 
 pub(super) struct ChatUndo {
@@ -218,7 +228,7 @@ pub(super) fn undo_chat(
         }
         undo.remove(&input.undo).unwrap()
     };
-    let (service, access) = http.library.search_access(&http.control, caller)?;
+    let (service, access) = http.library.browser_access(&http.control, caller)?;
     let current = http.library.chat(
         &http.control,
         caller,
@@ -239,7 +249,7 @@ pub(super) fn undo_chat(
         &entry.chat,
         request,
     )?;
-    Ok(json!(conversation(&access, &entry.chat.conversation)?))
+    Ok(json!(conversation(&access, &entry.chat)?))
 }
 
 #[derive(Deserialize)]
@@ -258,7 +268,7 @@ pub(super) fn edit_chat(
     input: EditChat,
     request: &str,
 ) -> Result<Value> {
-    let (service, access) = http.library.search_access(&http.control, caller)?;
+    let (service, access) = http.library.browser_access(&http.control, caller)?;
     let mut chat = http.library.chat_record(
         &http.control,
         caller,
@@ -292,22 +302,22 @@ pub(super) fn edit_chat(
     http.library
         .save_chat(&http.control, caller, &service, &access, &chat, request)?;
     Ok(
-        json!({"conversation":conversation(&access,&chat.conversation)?,
+        json!({"conversation":conversation(&access,&chat)?,
         "undo":prior.map(|chat| remember_chat(http, caller, chat))}),
     )
 }
 
 pub(super) fn chats(http: &Http, caller: &Scope) -> Result<Value> {
-    let (service, access) = http.library.search_access(&http.control, caller)?;
+    let (service, access) = http.library.browser_access(&http.control, caller)?;
     let items = http.library.chats(&http.control, caller)?;
     let mut conversations = Vec::new();
     for (id, _) in items {
         let chat = http
             .library
             .chat(&http.control, caller, &service, &access, &id)?;
-        conversations.push(conversation(&access, &chat.conversation)?);
+        conversations.push(conversation(&access, &chat)?);
     }
-    http.control.read_scoped(caller, |_, _| Ok(()))?;
+    access.check(&http.control,caller)?;
     Ok(json!(conversations))
 }
 
@@ -645,7 +655,7 @@ mod figure_access_tests {
         let output_path = output.to_string_lossy().into_owned();
         let file = ManagedFile { id:"file-1".into(), folder_id:"folder-1".into(), name:"report.pdf".into(),
             path:original.clone(), sha256:crate::store::hash(b"synthetic source"), revision:7 };
-        let mut access = SearchAccess { names:HashMap::new(), files:[(source_path.clone(),file)].into(),
+        let mut access = SearchAccess { shared:HashMap::new(), restricted_folders:["folder-1".to_owned()].into(), names:HashMap::new(), files:[(source_path.clone(),file)].into(),
             folders:HashMap::new(), indexed:vec![output_path.clone()],
             documents:[(output_path.clone(),source_path.clone())].into(), document_hashes:[("file-1".into(),"index-hash".into())].into() };
         let foreign = root.join("other-tenant.png");
@@ -660,10 +670,30 @@ mod figure_access_tests {
         assert_eq!(projected.figures.len(), 1);
         assert_eq!(projected.figures[0].path, format!("figure:file-1/7/{id}"));
         assert!(!serde_json::to_string(&projected).unwrap().contains(root.to_str().unwrap()));
-        assert!(access.figure_path("file-1", 7, &id).is_some());
-        assert!(access.figure_path("file-1", 8, &id).is_none());
-        assert!(access.figure_path("other-tenant", 7, &id).is_none());
+        assert!(access.figure_asset("file-1", 7, &id).is_some());
+        assert!(access.figure_asset("file-1", 8, &id).is_none());
+        assert!(access.figure_asset("other-tenant", 7, &id).is_none());
+        // A linked original follows the image folder. A conversion figure follows the source.
+        let linked = root.join("linked.png");
+        fs::write(&linked, crate::figures::test_png(300,200,3)).unwrap();
+        let key = linked.to_string_lossy().into_owned();
+        let image_id = crate::store::hash(key.as_bytes())[..16].to_owned();
+        access.files.insert(key.clone(), ManagedFile { id:"image".into(), folder_id:"images".into(),
+            name:"linked.png".into(), path:linked.clone(), revision:2,
+            sha256:crate::enterprise::library::checksum(&linked).unwrap() });
+        candidate.figures.push(sag_protocol::types::FigureRef { id:image_id.clone(), path:key,
+            caption:"linked".into(), page:None });
+        assert_eq!(access.figure_asset("file-1", 7, &image_id).unwrap().path, linked);
+        assert_eq!(super::candidate(&access, &candidate).unwrap().figures.len(), 2);
+        access.restricted_folders = ["images".to_owned()].into();
+        assert!(access.figure_asset("file-1", 7, &image_id).is_none());
+        let restricted = super::candidate(&access, &candidate).unwrap();
+        assert_eq!(restricted.figures.len(), 1);
+        assert_eq!(restricted.figures[0].path, format!("figure:file-1/7/{id}"));
+        access.restricted_folders.clear();
+        fs::write(&linked, crate::figures::test_png(300,200,4)).unwrap();
+        assert!(access.figure_asset("file-1", 7, &image_id).is_none());
         access.files.remove(&source_path);
-        assert!(access.figure_path("file-1", 7, &id).is_none());
+        assert!(access.figure_asset("file-1", 7, &id).is_none());
     }
 }
