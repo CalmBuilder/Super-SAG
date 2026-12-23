@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 0.1.6
+
+- **组织与交接** 在侧栏打开「企业管理」，办理成员调岗、离职交接和紧急接管。可查看目录权限来自哪里，并单独限制原件下载。
+- **跨部门只读共享** 目录管理人申请共享，部门所有者确认范围、接收方和模型使用条件。撤回后接收方无法再打开相关共享资料和历史。
+- **表格引用** 汇总时提示模型逐条引用参与统计的记录，避免将转换文本的位置当成原表行号。
+- **升级** 从 0.1.5 升级前先停服，用旧程序备份并验包。切换程序后执行 `./app.sh migrate` 迁移至控制库版本 6，再启动服务。保留升级前的备份和配套程序。
+
+### English
+
+- **Organizations and handover** Open Enterprise management in the sidebar to transfer responsibilities, handle departures and recover from urgent suspensions. Inspect folder grants and restrict original downloads separately.
+- **Read-only sharing** Folder managers can request cross-department sharing. Department owners review the scope, recipients and model use. Withdrawing a share removes recipient access to its content and related history.
+- **Spreadsheet citations** The model receives guidance to cite the records used in a total and avoid reporting intermediate text positions as worksheet rows.
+- **Upgrading** Stop 0.1.5, back up and verify the archive with the old program. Switch to the new program, run `./app.sh migrate` to upgrade the control database to version 6 and start the service. Keep the backup and its matching program.
+
 ## 0.1.5
 
 - **回答引用插图**：回答和来源面板可展示相关插图，支持查看和放大；已保存回答保留图片快照。并非所有文档或既有转换结果都包含可用图片。
