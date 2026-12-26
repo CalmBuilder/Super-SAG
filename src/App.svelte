@@ -20,6 +20,7 @@
  import IndexDetails from './components/IndexDetails.svelte';
  import IndexStatusCard from './components/IndexStatusCard.svelte';
  import DoclingDownload from './components/DoclingDownload.svelte';
+ import ReadingStyle from './components/ReadingStyle.svelte';
  import OpenOriginal from './components/OpenOriginal.svelte';
  import DocumentQuestion from './components/DocumentQuestion.svelte';
  import ScheduledTasks from './components/ScheduledTasks.svelte';
@@ -322,6 +323,11 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
   suspendedPreview=focus;previewDocument=null;previewTrace?.cancel();
  }
  $:if(view==='search'&&focus&&focus===suspendedPreview&&!previewDocument&&!previewLoading)void focusResult(focus,true,true);
+ let previewWidth=localStorage.getItem('sag.markdownPreviewWidth')??'standard';
+ function changePreviewWidth(value:string){
+  previewWidth=value;
+  localStorage.setItem('sag.markdownPreviewWidth',value);
+ }
  $:previewDoc=view==='editor'&&editorViewing?draft:view==='document'?largeDoc??(documentFromSearch||documentFromConversation?null:readOnlyDoc):null;
  $:workspacePage=previewDoc?(taskDocument===previewDoc.path?'tasks':documentFromSearch?'search':documentFromConversation?'ask':'files'):view;
  $:fileView=workspacePage==='files'||workspacePage==='document'||workspacePage==='editor';
@@ -363,7 +369,18 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
  $:mentions=files.filter(f=>!references.includes(f.path)&&(f.name.toLowerCase().includes(mentionTerm.toLowerCase())||f.path.toLowerCase().includes(mentionTerm.toLowerCase()))).slice(0,20);
  $:if(settings){applyTheme(settings.theme);document.documentElement.style.setProperty('--editor-font-size',`${settings.editor_size}px`)}
  onMount(watchSystemTheme);
- async function answerApproval(allow:boolean){if(!toolApproval)return;const id=toolApproval.id;toolApproval=null;try{await api('resolve_tool_approval',{id,allow})}catch(e){notify($t(String(e)))}}
+ async function answerApproval(decision:boolean|'always'){
+  if(!toolApproval)return;
+  const request=toolApproval;
+  toolApproval=null;
+  try{
+   if(decision==='always')await api('always_allow_tool',{id:request.id});
+   else await api('resolve_tool_approval',{id:request.id,allow:decision});
+  }catch(e){
+   if(decision==='always'&&request.query_id===askJob&&!cancellingAsk&&!toolApproval)toolApproval=request;
+   notify($t(String(e)));
+  }
+ }
  function clearConversationState(preserveDraft=enterprise){historyRequest++;closeNotice();conversations=[];historySearchOpen=false;conversation=null;pending=null;renderedAnswers={};if(!preserveDraft){ask='';resetDraftPhotos();references=[];}source=null;helpMode=false;editingMessage=null;retryIndex=null;askJob='';cancellingAsk='';askBusy=false;askStage='';askSearchProgress=null;askSearchCount=0;askHeartbeatCount=0;activeToolId='';error='';toolApproval=null;localStorage.removeItem(enterpriseStorage('sag.history.scroll'));localStorage.removeItem(enterpriseStorage('sag.assistant.history.scroll'));}
  function closeNotice(){clearTimeout(noticeTimer);toast='';undo=null;}
  function clearFoldersState(){nextDocumentReadRequest();refreshGeneration++;refreshPending=false;roots=[];files=[];savedRemovals=new Set();scope=[];references=[];expanded=new Set();scopeExpanded=new Set();cache={};selected='';indexProgress=null;indexTasks=[];conversionStates=[];failedIndexFiles=0;failedIndexRetryError='';failedIndexDocuments=[];retryDocuments=[];retryCycleActive=false;recentIndexedFiles=[];workspaceSnapshotLoaded=false;if(view==='files')view='ask';}
@@ -1543,13 +1560,19 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
  }
  async function chooseHistory(c:Conversation){if(conversation?.id===c.id||askBusy||cancellingAsk||!await protect())return;nextDocumentReadRequest();editingMessage=null;await stop('ask');chatScrollKey++;view='ask';draft=null;conversation=c;helpMode=isAssistantConversation(c);pending=null;references=[];ask='';resetDraftPhotos();mention=false;source=null;error='';}
  function setReasoning(value:ReasoningEffort|null){if(!settings)return;const model=settings.answer.model;const profile=settings.model_profiles?.[model]??{system_prompt:'',sag2_enabled:true,mcp_servers:[],mcp_tools:{}};settings={...settings,model_profiles:{...settings.model_profiles,[model]:{...profile,reasoning_effort:value}}};}
+ async function changeReadingSize(size:number){
+  await api('save_settings',{settings:{...settings,editor_size:size},answerKey:'',jevKey:'',mcpCredentials:{}});
+  settings!.editor_size=size;
+ }
  async function saveReasoning(){if(!settings)return;try{await api('save_settings',{settings:{...settings,index_hidden_excel_rows:undefined},answerKey:'',jevKey:'',mcpCredentials:{}})}catch(e){notify($t('思考强度保存失败：{value0}',{value0:$t(String(e))}))}}
  async function saveSettings(value:Settings,a:string,j:string,credentials:Record<string,McpCredentials>={},mineruKey='',sections:string[]=[]){
   const moving=!web&&JSON.stringify(value.conversion_storage??{mode:'library'})!==JSON.stringify(settings?.conversion_storage??{mode:'library'});
+  const visibilityChanged=value.show_hidden!==settings?.show_hidden;
   if(moving&&dirty&&draft?.source_path&&!await save())throw new Error($t('请先保存当前转换文档'));
   await api('save_settings',{settings:value,answerKey:a,jevKey:j,mcpCredentials:credentials,mineruKey,...(enterprise?{sections}:{})});
   settings=await api<Settings>('get_settings');setLanguage(settings.language);
-  if(settings.search_summary_enabled===false)await stopSummary();cache={};await refresh();
+  if(settings.search_summary_enabled===false)await stopSummary();
+  if(moving||visibilityChanged)await refresh();
   if(moving){
    const byOriginal=new Map(files.filter(file=>file.source_path).map(file=>[file.source_path!,file.path]));
    if(draft?.source_path){
@@ -1590,6 +1613,9 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
    {#if readOnlyDoc&&!enterprise}
     <Button.Root class="icon-button" title={mac?$t("在 Finder 中打开"):$t("在文件资源管理器中打开")} aria-label={mac?$t("在 Finder 中打开"):$t("在文件资源管理器中打开")} onclick={()=>api('reveal_path',{path:doc.path}).catch(e=>notify($t(String(e))))}>{@html icon('folder')}</Button.Root>
    {:else if !readOnlyDoc&&canManage&&(!enterprise||enterpriseLevel(doc.path)>=2)}<Button.Root class="outline small edit-document" disabled={!!loadingDocument} onclick={()=>{if(largeDoc)void editLarge();else void showEditor(()=>editorMode='edit-from-view')}}>{$t(doc.source_path?'编辑转换稿':'编辑')}</Button.Root>{/if}
+   {#if settings&&canManage&&isMarkdown(doc.path)}
+    <ReadingStyle width={previewWidth} onWidth={changePreviewWidth} size={settings.editor_size} onSize={changeReadingSize} onManage={()=>{settingsPage='appearance';settingsOpen=true}} onError={notify}/>
+   {/if}
    {#if enterprise}
     {@const original=enterpriseOriginal(doc.path)}
     {#if original}<Button.Root class="outline" onclick={()=>downloadManagedFile(original)}>{$t("下载原件")}</Button.Root>{/if}
@@ -1619,7 +1645,8 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
    if(await protect()&&!appDisposed)onManageEnterprise?.();
   }}>{@html icon('network')}<span>{$t('企业管理')}</span></Button.Root>
  {/if}
- <div class="sidebar-tools"><Button.Root class="sidebar-settings" aria-label={$t("设置")} title={$t("设置")} onclick={()=>{settingsPage='general';settingsOpen=true}}>{@html icon('settings')}<span>{$t("设置")}</span></Button.Root>{#if !enterprise}<DoclingDownload/>{/if}{#if onWebSignOut}<Button.Root title={$t("退出网页")} aria-label={$t("退出网页")} onclick={async()=>{if(await protect())onWebSignOut?.()}}>{$t("退出")}</Button.Root>{/if}<Button.Root class="sidebar-help" aria-label={$t("打开帮助文档")} title={$t("打开帮助文档")} onclick={()=>{void api('open_external_link',{url:'https://github.com/CalmBuilder/Super-SAG/tree/main/docs-site/content/docs'}).catch(e=>notify($t(String(e))));}}>{@html icon('help')}</Button.Root><Button.Root aria-label={$t("切换明暗主题")} onclick={()=>{if(settings)saveSettings({...settings,theme:settings.theme==='dark'?'light':'dark'},'','').then(()=>notify($t('设置已保存'))).catch(e=>notify($t(String(e))))}}>{@html icon(settings?.theme==='dark'?'sun':'moon')}</Button.Root></div></div></aside>
+ <div class="sidebar-tools"><Button.Root class="sidebar-settings" aria-label={$t("设置")} title={$t("设置")} onclick={()=>{settingsPage='general';settingsOpen=true}}>{@html icon('settings')}<span>{$t("设置")}</span></Button.Root>{#if !enterprise}<DoclingDownload/>{/if}{#if onWebSignOut}<Button.Root title={$t("退出网页")} aria-label={$t("退出网页")} onclick={async()=>{if(await protect())onWebSignOut?.()}}>{$t("退出")}</Button.Root>{/if} {#if settings&&!web}<UpdateNotification config={updateSettingsForLanguage(settings.updates,settings.language)} onBeforeInstall={()=>leave?Promise.resolve(false):protect()}/>{/if}
+ <Button.Root class="sidebar-help" aria-label={$t("打开帮助文档")} title={$t("打开帮助文档")} onclick={()=>{void api('open_external_link',{url:'https://github.com/CalmBuilder/Super-SAG/tree/main/docs-site/content/docs'}).catch(e=>notify($t(String(e))));}}>{@html icon('help')}</Button.Root><Button.Root aria-label={$t("切换明暗主题")} onclick={()=>{if(settings)saveSettings({...settings,theme:settings.theme==='dark'?'light':'dark'},'','').then(()=>notify($t('设置已保存'))).catch(e=>notify($t(String(e))))}}>{@html icon(settings?.theme==='dark'?'sun':'moon')}</Button.Root></div></div></aside>
  {#if !collapsed&&!narrowLayout}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div class="sidebar-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-label={$t("调整侧边栏宽度")} aria-controls="workspace-sidebar"
@@ -1781,7 +1808,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
      onOpenAutoFocus={event=>{event.preventDefault();workspaceContent.querySelector<HTMLElement>('.markdown-preview')?.focus({preventScroll:true})}}>
      {#snippet child({props})}
      <!-- Selection tools use viewport coordinates, so the dialog must not contain fixed positioning. -->
-     <div {...(previewDoc?props:{})} style:contain={previewDoc?'style':undefined} class={previewDoc?'dialog-panel markdown-preview':'document-inline'} transition:previewTransition|global={'dialog'}>
+     <div {...(previewDoc?props:{})} data-preview-width={previewDoc&&isMarkdown(previewDoc.path)?previewWidth:undefined} style:contain={previewDoc?'style':undefined} class={previewDoc?'dialog-panel markdown-preview':'document-inline'} transition:previewTransition|global={'dialog'}>
      {#if view==='document'&&(readOnlyDoc||largeDoc)}
       {@const shown=readOnlyDoc??largeDoc!}
       <section class="readonly-document">
@@ -1794,7 +1821,10 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
        {#if editorViewing}{@render previewHeader(draft)}{:else}
        <div class="editor-head"><div class="editor-location"><Button.Root class="icon-button" title={$t(taskDocument===draft.path?'返回任务':documentFromConversation?"返回会话":documentFromSearch?"返回搜索":"返回文件夹")} onclick={returnToFiles}>{@html icon('back')}</Button.Root>{#if selected}<Popover.Root><Popover.Trigger type="button" class="scope-info" title={displayPath(selected)} aria-label={$t("文件夹路径")}>{@html icon('folder')}<span>{basename(selected)}</span></Popover.Trigger><Popover.Portal><Popover.Content class="document-folder-path" aria-label={$t("文件夹路径")} side="bottom" align="start" sideOffset={8} collisionPadding={12}>{displayPath(selected)}</Popover.Content></Popover.Portal></Popover.Root>{/if}</div><div class="document-name-wrap"><Input class="document-name" aria-label={$t("文件名")} title={draft.name} bind:value={draft.name} readonly={!draft.is_new} oninput={()=>dirty=true}/></div><div class="editor-save-actions">{#if draft.source_path}<OpenOriginal path={draft.source_path} onError={notify}/>{/if}{#if canManage}<span class="document-status">{dirty?$t("未保存"):draft.is_new?'':$t("已保存")}</span><Button.Root class="primary small" disabled={saving} onclick={save}>{$t("保存")}</Button.Root>{/if}</div></div>
        {/if}
-       {#if noteDetail&&noteDetail.summary.path===draft.path}<NoteStatus bind:this={noteStatus} note={noteDetail} checking={noteChecking} onRecheck={recheckNote} onOpenSource={openNoteSource} onReask={noteDetail.summary.question?reaskNote:undefined}/>{/if}{#if EditorComponent}{#key draft.source_path??draft.path}<svelte:component this={EditorComponent} editable={!editorViewing} {files} {recentDocuments} onReference={rememberDocument} noteSources={noteDetail?.summary.path===draft.path?noteDetail.sources:[]} onCitation={(status:NoteSourceStatus)=>openReference(status)} body={draft.body} path={draft.path} searchTerms={documentSearchTerms} initialMatch={documentInitialMatch} performanceTrace={documentTrace} onChange={changed}/>{/key}{/if}{#key draft.path}{#if canManage&&editorViewing&&view==='editor'&&EditorComponent}<ReadingActions doc={draft} onAsk={askDocument} onOpen={openNote} onError={notify}/>{/if}<DocumentQuestion name={draft.name} onAsk={askDocument}/>{/key}{#if !editorViewing}<div class="editor-footer">{draft.is_new?$t("保存后才创建文件并加入知识库。"):$t("修改后点击保存。")}</div>{/if}</section>
+       {#if noteDetail&&noteDetail.summary.path===draft.path}<NoteStatus bind:this={noteStatus} note={noteDetail} checking={noteChecking} onRecheck={recheckNote} onOpenSource={openNoteSource} onReask={noteDetail.summary.question?reaskNote:undefined}/>{/if}{#if EditorComponent}
+       <!-- Reload original HTML on Edit so serializing a preview cannot flatten merged cells. -->
+       {@const tablePreview=editorViewing&&draft.source_path&&/<table(?:\s|>)/i.test(draft.body)}
+       {#key tablePreview?'table-preview:'+draft.path:(draft.source_path??draft.path)}<svelte:component this={EditorComponent} converted={!!draft.source_path} editable={!editorViewing} {files} {recentDocuments} onReference={rememberDocument} noteSources={noteDetail?.summary.path===draft.path?noteDetail.sources:[]} onCitation={(status:NoteSourceStatus)=>openReference(status)} body={draft.body} path={draft.path} searchTerms={documentSearchTerms} initialMatch={documentInitialMatch} performanceTrace={documentTrace} onChange={changed}/>{/key}{/if}{#key draft.path}{#if canManage&&editorViewing&&view==='editor'&&EditorComponent}<ReadingActions doc={draft} onAsk={askDocument} onOpen={openNote} onError={notify}/>{/if}<DocumentQuestion name={draft.name} onAsk={askDocument}/>{/key}{#if !editorViewing}<div class="editor-footer">{draft.is_new?$t("保存后才创建文件并加入知识库。"):$t("修改后点击保存。")}</div>{/if}</section>
      {/if}
      </div>
      {/snippet}
@@ -1848,7 +1878,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
   else if(selected&&!roots.some(root=>inside(selected,root.path)))await libraryBrowse('');
  }}/>
 {/if}
-{#if settingsOpen&&settings}<SettingsPanel onShareReceived={path=>{void sharedReceived(path).catch(e=>notify($t(String(e))))}} onChatImported={refresh} onOpenImportedFolder={openImportedFolder} {narrowLayout} onBeforeUpdate={protect} onIndexHistory={()=>indexDetailsOpen=true} onDataCleared={clearAllDataState} onFoldersRemoved={clearFoldersState} onConversationsCleared={clearConversationState} value={settings} initial={settingsPage} onClose={()=>settingsOpen=false} onSave={saveSettings} {tabPreferences} onSaved={(_,tabs)=>{applyTabs(tabs);notify($t("设置已保存"))}} onShowGuide={()=>{settingsOpen=false;onboardingOpen=true}}/>{/if}
+{#if settingsOpen&&settings}<SettingsPanel {previewWidth} onShareReceived={path=>{void sharedReceived(path).catch(e=>notify($t(String(e))))}} onChatImported={refresh} onOpenImportedFolder={openImportedFolder} {narrowLayout} onBeforeUpdate={protect} onIndexHistory={()=>indexDetailsOpen=true} onDataCleared={clearAllDataState} onFoldersRemoved={clearFoldersState} onConversationsCleared={clearConversationState} value={settings} initial={settingsPage} onClose={()=>settingsOpen=false} onSave={saveSettings} {tabPreferences} onSaved={(_,tabs,width)=>{if(width!==previewWidth)changePreviewWidth(width);applyTabs(tabs);notify($t("设置已保存"))}} onShowGuide={()=>{settingsOpen=false;onboardingOpen=true}}/>{/if}
 {#if renameId}<Modal label={$t("重命名问答")} onClose={()=>renameId=''}><form on:submit|preventDefault={rename}><div class="dialog-head"><h2>{$t("重命名问答")}</h2></div><div class="dialog-body"><Input data-autofocus aria-label={$t("问答名称")} bind:value={renameTitle} required/>{#if renameError}<p class="form-error" role="alert">{renameError}</p>{/if}</div><div class="dialog-footer"><Button.Root type="button" onclick={()=>renameId=''}>{$t("取消")}</Button.Root><Button.Root class="primary" disabled={renaming||!renameTitle.trim()}>{$t("保存")}</Button.Root></div></form></Modal>{/if}
 {#if leave&&!saving}<Modal label={$t("保存文档")} onClose={()=>{void leaveChoice('cancel')}}><div class="dialog-head"><h2>{$t("保存文档？")}</h2></div><div class="dialog-body"><p>{$t("「{value0}」还有未保存内容。",{value0:draft?.name})}</p></div><div class="dialog-footer"><Button.Root onclick={()=>leaveChoice('cancel')}>{$t("取消")}</Button.Root><Button.Root onclick={()=>leaveChoice('discard')}>{$t("不保存")}</Button.Root><Button.Root class="primary" onclick={()=>leaveChoice('save')}>{$t("保存")}</Button.Root></div></Modal>{/if}
 {#if namedPreview}
@@ -1867,7 +1897,21 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
 
 {#if retryIndex!==null}<Modal label={$t("重新生成回答")} onClose={()=>retryIndex=null}><form on:submit|preventDefault={()=>regenerate(retryIndex!,displayedMessages[retryIndex!].question)}><div class="dialog-head"><h2>{$t("重新生成回答")}</h2></div><div class="dialog-body"><p>{$t("此轮及后续 {value0} 轮问答将被替换。完成后可以撤销，恢复原问答。",{value0:displayedMessages.length-retryIndex-1})}</p></div><div class="dialog-actions"><Button.Root type="button" class="outline" onclick={()=>retryIndex=null}>{$t("取消")}</Button.Root><Button.Root type="submit" class="primary">{$t("重新生成")}</Button.Root></div></form></Modal>{/if}
 
-{#if toolApproval}<Modal label={$t("确认 MCP 工具调用")} onClose={()=>answerApproval(false)}><div class="dialog-head"><h2>{$t("确认工具调用")}</h2></div><div class="dialog-body"><p><strong>{toolApproval.server_name}</strong> · {toolApproval.tool_name}</p><pre class="tool-approval-arguments">{JSON.stringify(toolApproval.arguments,null,2)}</pre><p class="small muted">{$t("只有允许后才会执行本次调用。")}</p></div><div class="dialog-footer"><Button.Root onclick={()=>answerApproval(false)}>{$t("拒绝")}</Button.Root><Button.Root class="primary" onclick={()=>answerApproval(true)}>{$t("允许本次")}</Button.Root></div></Modal>{/if}
+{#if toolApproval}
+ <Modal label={$t("确认 MCP 工具调用")} onClose={()=>answerApproval(false)}>
+  <div class="dialog-head"><h2>{$t("确认工具调用")}</h2></div>
+  <div class="dialog-body">
+   <p><strong>{toolApproval.server_name}</strong> · {toolApproval.tool_name}</p>
+   <pre class="tool-approval-arguments">{JSON.stringify(toolApproval.arguments,null,2)}</pre>
+   <p class="small muted">{web?$t("只有允许后才会执行本次调用。"):$t("选择「始终允许」后，所有模型调用此服务的已启用工具时都无需确认。")}</p>
+  </div>
+  <div class="dialog-footer tool-approval-actions">
+   <Button.Root onclick={()=>answerApproval(false)}>{$t("拒绝")}</Button.Root>
+   {#if !web}<Button.Root class="outline" onclick={()=>answerApproval('always')}>{$t("始终允许")}</Button.Root>{/if}
+   <Button.Root class="primary" onclick={()=>answerApproval(true)}>{$t("允许本次")}</Button.Root>
+  </div>
+ </Modal>
+{/if}
 
 {#if historySearchOpen}<HistorySearch conversations={visibleConversations} onClose={()=>historySearchOpen=false} onSelect={async c=>{await chooseHistory(c);if(conversation?.id===c.id)historySearchOpen=false}}/>{/if}
 {#if onboardingOpen}<Onboarding onClose={closeOnboarding} onQuickSetup={!web&&!answerReady?()=>{closeOnboarding();openQuickSetup()}:undefined}/>{/if}
@@ -1894,7 +1938,6 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
 
 {#if folderIndexPath}<FolderIndexSettings path={folderIndexPath} onClose={()=>folderIndexPath=''} onSaved={rebuild=>{void refresh().catch(e=>notify($t(String(e))));notify($t(rebuild?'正在重新索引当前文件夹':'索引设置已保存，正在更新索引'))}}/>{/if}
 
-{#if settings&&!web}<UpdateNotification config={updateSettingsForLanguage(settings.updates,settings.language)} onOpen={()=>{settingsPage='about';settingsOpen=true}}/>{/if}
 
 <style>
  :global(.named-preview-dialog){display:flex;flex-direction:column}
@@ -1905,6 +1948,9 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
  :global(::view-transition-group(document-editor)){animation-duration:220ms;animation-timing-function:cubic-bezier(.22,.72,.16,1)}
  :global(::view-transition-old(document-editor)),:global(::view-transition-new(document-editor)){height:100%;animation-duration:180ms}
  .dialog-panel.markdown-preview,:global(.dialog-panel.named-preview-dialog){width:min(960px,94vw);height:min(920px,85dvh);overflow:hidden;outline:none}
+ .markdown-preview[data-preview-width=narrow]{width:min(760px,78vw)}
+ .markdown-preview[data-preview-width=wide]{width:min(1200px,calc(100vw - 24px))}
+ .markdown-preview[data-preview-width=wide] :global(.rich-document-sheet #rich-editor){max-width:1040px}
  .markdown-preview .readonly-document{position:relative;--document-question-bottom:22px}
  .markdown-preview .editor-head.preview-head{display:flex;align-items:center;justify-content:space-between;padding:16px 20px 16px 24px;flex:none}
  .preview-head h2{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:18px;font-weight:600}

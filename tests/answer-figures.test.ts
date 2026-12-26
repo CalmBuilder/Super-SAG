@@ -3,7 +3,7 @@ import {expect,it} from 'vitest';
 import {renderAnswer} from '../src/lib/markdown';
 import type {Candidate,FigureRef} from '../src/lib/types';
 
-const figure=(id:string):FigureRef=>({id,path:`/library/.sag-figures/${id}.png`,caption:`图 ${id}`});
+const figure=(id:string,caption=`图 ${id}`):FigureRef=>({id,path:`/library/.sag-figures/${id}.png`,caption});
 const base:Candidate={id:1,document_id:1,path:'/library/a.md',title:'a.md',heading:'',content:'原文',start_line:1,end_line:1,source_ranges:[[1,1]],source_spans:[],bm25:0,score:1,order:0,hash:'a'};
 const evidence:Candidate[]=[
  {...base,figures:[figure('one'),figure('two')]},
@@ -32,4 +32,22 @@ it('keeps figures of passages cited before and after a tool call',()=>{
 it('has nothing to show for evidence without figures',()=>{
  const plain:Candidate[]=[{...base}];
  expect(renderAnswer('依据 [1]。',plain).figures).toEqual([]);
+});
+
+it.each([true,false])('hides generated image names without losing citations or real captions (streaming: %s)',streaming=>{
+ const hash='abcdef01'.repeat(8);
+ const caption='图解：GPU 架构';
+ const entry={...base,figures:[figure('snapshot',hash),figure('chart',caption)]};
+ const answer=renderAnswer('发布会 [1]。\n\n',[entry],[],[],'inline',streaming);
+ const container=document.createElement('div');
+ container.innerHTML=answer.html;
+ const pictures=container.querySelectorAll('.inline-figure');
+ expect(pictures).toHaveLength(2);
+ expect(pictures[0].querySelector('figcaption')).toBeNull();
+ expect(pictures[0].querySelector('img')?.alt).toBe('图片');
+ expect(pictures[0].querySelector('button')?.title).toContain('来源 1');
+ expect(pictures[1].querySelector('.inline-figure-caption')?.textContent).toBe(caption);
+ expect(pictures[1].querySelector('.inline-figure-meta')?.textContent).toBe('来源 1');
+ expect(answer.sources).toHaveLength(1);
+ expect(answer.figures[0].figure.caption).toBe(hash);
 });

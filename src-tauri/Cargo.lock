@@ -3818,6 +3818,7 @@ dependencies = [
  "dirs 6.0.0",
  "image",
  "objc2-app-kit",
+ "regex",
  "reqwest",
  "rusqlite",
  "sag-client",

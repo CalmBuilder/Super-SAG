@@ -77,7 +77,7 @@ super-sag uninstall cli
 `super-sag add` 默认添加当前目录，也可指定目录。命令复用同一套添加与索引流程，已添加目录不会重复创建。命令等待本次索引完成，等待上限由 `--timeout`（默认 600 秒）决定，例如 `super-sag add --timeout 3600`；达到上限时目录已加入知识库，索引继续在后台进行，并会提示可用 `super-sag list` 查看进度。用 `super-sag check` 检查就绪情况，无需 sync 参数。`--json` 返回路径、索引状态和当前 CLI 可用状态。添加的目录也会显示在桌面知识库。
 `--types` 支持内置文本、代码（含 RTL/硬件描述语言如 `.sv`、`.v`、`.vhd`、`.rdl`、`.xdc`、`.tcl`，内核/嵌入式如 `.s`、`.asm`、`.dts`、`.ld`、`.mk`，以及 `.proto`、`.tf`、`.nix` 等）、配置文件（含 `.hjson`、`.json5` 等）、自定义纯文本扩展名以及内置文档，例如 `super-sag add --types md,sv,hjson,docx,pdf,xlsx`；二进制文件会通过 NUL 字节嗅探自动跳过。未指定时保留目录已有设置；新目录默认启用 Markdown、文本、RTF、Office、表格、EPUB、CHM 和文本型 PDF。扫描 PDF 可使用已启用的 MinerU，或另外安装 Docling；本地多页混合 PDF 增强仅对缺少文字层的页面执行 OCR 并与原生文字页合并，组件不会自动下载。
 
-`super-sag mcp --stdio` 通过标准输入输出启动本地 MCP 服务，直接提供 `search`、`folders`、`match` 和 `read` 工具，无需开启 HTTP API 或 API Key，可与桌面端及后台服务并行运行。工具只读访问已有索引，每次调用都遵守「CLI 接入」开关。当前连接的数据位置或聊天附件位置记录变更后，按提示重新连接 MCP。
+`super-sag mcp --stdio` 通过标准输入输出启动本地 MCP 服务，直接提供 `search`、`folders`、`match`、`read`、`find-files` 和 `show-image` 工具，无需开启 HTTP API 或 API Key，可与桌面端及后台服务并行运行。工具只读访问已有索引，每次调用都遵守「CLI 接入」开关。当前连接的数据位置或聊天附件位置记录变更后，按提示重新连接 MCP。
 
 `super-sag remove` 默认移除当前目录，也可指定已添加的根目录或其中的子目录、单个文件。根目录会取消接入。移除子目录或文件会清理其索引并持续排除，服务重启、文件变动和重建索引时仍然生效。原文件保留。`--json` 返回移除的路径。根目录已移动或磁盘离线时，仍可按原来登记的完整路径移除记录。
 
@@ -231,3 +231,7 @@ Windows 使用独立控制台 `sag.exe`。应用安装包附带该文件，默�
 创建时可多次传入 `--path` 指定已接入的完整目录路径，例如 `super-sag api key create --name "项目 A" --path "/data/project-a" --path "/data/shared"`。省略路径或显式 `--all` 时仍为全部知识库，旧 Key 与原 MCP 配置升级后保持兼容。
 
 用 `super-sag api key set-scope KEY_ID --path "/data/project-a"` 修改范围，或 `super-sag api key set-scope KEY_ID --all` 恢复全库；必须明确指定其中一种。创建、修改范围及列表均支持 `--json`，列表展示范围但不输出完整 Key。修改立即生效并取消该 Key 的在途和排队请求。为项目导出配置时使用 `super-sag api mcp config --key-id KEY_ID`。详见 [按项目限制文件夹](/zh/docs/api-guide#按项目限制文件夹)。
+
+## 按文件名查找
+
+在已授权的目录中运行 `super-sag find .png . --page 1 --json`。可用文件名、文件夹名的一部分或扩展名，忽略大小写。指定多个目录时可重复使用 `--path`。每页最多返回 20 项，查找不依赖正文索引。

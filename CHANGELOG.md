@@ -1,5 +1,15 @@
 # 更新日志 / Changelog
 
+## 0.1.8
+
+- **阅读外观** 在 Markdown 预览中调整主题、字号和宽度。按账户和目录权限继续访问企业资料。
+- **文档预览** 改进 MinerU 转换稿中 HTML 表格的显示，保留代码块，并隐藏作为图片说明的自动生成哈希名。
+
+### English
+
+- **Reading** Change the theme, text size and width of Markdown previews. Existing tenant and folder grants still apply.
+- **Previews** Render HTML tables from MinerU, preserve code blocks and hide automatically generated hash captions.
+
 ## 0.1.7
 
 - **文件浏览** 在网格和列表间切换，按名称查找文件，在预览窗口阅读文档。长篇 Markdown 可以分段加载和定位。
