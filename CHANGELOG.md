@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 0.1.10
+
+- **阅读外观** 在 Markdown 预览中调整主题、字号和宽度。个人桌面端可导入 Typora CSS 主题，独立管理应用与正文外观。
+- **文件名搜索** 通过 CLI 的 `find` 和 MCP 的 `find-files` 按名称或扩展名查找文件，用 `show-image` 读取获准查看的图片。
+- **文档预览** 改进 MinerU 转换稿中 HTML 表格的显示，保留代码块，并隐藏作为图片说明的自动生成哈希名。
+- **桌面操作** 可对单个外部工具服务选择始终允许，从侧栏查看索引状态及可用更新。
+
+### English
+
+- **Reading** Change the theme, text size and width of Markdown previews. The desktop app can import Typora CSS themes.
+- **Filename search** Find files by name or extension with CLI `find` and MCP `find-files`. Use `show-image` to view authorized images.
+- **Previews** Render HTML tables from MinerU, preserve code blocks and hide automatically generated hash captions.
+- **Desktop controls** Remember tool approval per server and check indexing progress and updates in the sidebar.
+
 ## 0.1.9
 
 - **文件整理** 切换网格和列表，按名称查找，多选后拖动或复制、剪切和粘贴。移除索引时可以选择同时把原件移入回收站。

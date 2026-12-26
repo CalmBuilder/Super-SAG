@@ -58,3 +58,6 @@ dist-bench/
 # Local working material
 /pros/
 /docs/testfiles/
+
+# 本地维护资料
+/docs/

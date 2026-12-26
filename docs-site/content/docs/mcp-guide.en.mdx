@@ -14,7 +14,7 @@ description: "Connect to Super-SAG over Streamable HTTP to search source passage
 
 1. Add the folders you want to search on the computer running Super-SAG. Open **Settings → Remote services**, create an API key, and enable the API. You can also start the service with the standalone CLI; see [Start the service](/en/docs/api-guide#start-the-service).
 2. Choose **Local MCP** on the same computer or **LAN MCP** on another computer on the network. Click the copy icon beside that address. If multiple copyable keys exist, select the key for this project before importing the complete configuration into your client. A single copyable key is used directly.
-3. Save and confirm that the client lists `search`, `folders`, `match`, and `read`. Try asking: “Use Super-SAG to list the indexed folders, then quickly search Project Notes for ‘deployment steps’ and tell me where the matching passages are.”
+3. Save and confirm that the client lists `search`, `folders`, `match`, `read`, `find-files`, and `show-image`. Try asking: “Use Super-SAG to list the indexed folders, then quickly search Project Notes for ‘deployment steps’ and tell me where the matching passages are.”
 
 ### Local stdio transport (no HTTP API or key required)
 
@@ -150,3 +150,7 @@ Create a separate key for each project and select its directories in [API settin
 When exporting through the CLI, specify `super-sag api mcp config --key-id KEY_ID`. The existing command without `--key-id` still uses the most recently created copyable key for script compatibility.
 
 Existing keys and MCP configurations retain full-library access after upgrading. No endpoint, credential or tool-call changes are needed. A key becomes restricted only when you explicitly edit its scope. Unavailable grants return `scope_unavailable`; paths outside the scope return `path_not_allowed`, without searching other folders.
+
+## Find files and view images
+
+Call `find-files` with a partial name or extension such as `.png` in `query`. Restrict directories with `paths` and follow `next_page`. Pass the absolute image path as `path` to `show-image`. Supported images in the authorized folders can be read even without an index entry.

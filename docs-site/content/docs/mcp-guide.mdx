@@ -14,7 +14,7 @@ description: "通过 Streamable HTTP 连接 Super-SAG，搜索原文并浏览文
 
 1. 在运行 Super-SAG 的电脑上添加要搜索的文件夹。打开 **设置 → 远程服务**，创建一个 API Key，然后开启 API。也可以用独立 CLI 启动，见 [开启服务](/zh/docs/api-guide#开启服务)。
 2. 同一台电脑选择 **本机 MCP**，局域网内的其他电脑选择 **局域网 MCP**。点击对应地址右侧的复制图标；有多个可复制 Key 时，先选择此项目的 Key，再将完整配置导入客户端。只有一个可复制 Key 时直接使用该 Key。
-3. 保存后，在客户端确认能看到 `search`、`folders`、`match` 和 `read`。可以先问：“用 Super-SAG 列出已接入的文件夹，再在项目资料里快速搜索‘部署流程’，并给出原文位置。”
+3. 保存后，在客户端确认能看到 `search`、`folders`、`match`、`read`、`find-files` 和 `show-image`。可以先问：“用 Super-SAG 列出已接入的文件夹，再在项目资料里快速搜索‘部署流程’，并给出原文位置。”
 
 ### 本地 stdio 传输（无需 HTTP API / Key）
 
@@ -150,3 +150,7 @@ HTTP 连接按 API Key 授权的文件夹读取。stdio 连接按本机知识库
 通过 CLI 导出时，请明确指定 `super-sag api mcp config --key-id KEY_ID`。不带 `--key-id` 的旧命令继续使用最近创建的可复制 Key，以保持脚本兼容。
 
 升级前已有 Key 和 MCP 配置继续保持全库访问，无需修改地址、凭据或工具调用。只有主动编辑某个 Key 的范围，该 Key 才会开始受限。授权目录失效返回 `scope_unavailable`；请求范围外路径返回 `path_not_allowed`，不会搜索其他目录。
+
+## 查找文件和查看图片
+
+调用 `find-files` 时，将 `query` 设为文件名的一部分或扩展名，例如 `.png`。可用 `paths` 限定目录，按 `next_page` 继续翻页。将命中的图片绝对路径作为 `path` 传给 `show-image`。即使图片尚未建立文字索引，客户端也可读取授权范围内受支持的图片。
