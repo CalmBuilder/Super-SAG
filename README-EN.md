@@ -11,7 +11,7 @@
 
 **Enterprise · Team knowledge**<br />
 Manage members and folder permissions, transfer responsibilities and share read-only knowledge across departments from a browser.<br />
-[Download Enterprise 0.1.7 · Linux x86_64](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.7)
+[Download Enterprise 0.1.8 · Linux x86_64](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.8)
 
 **Personal · Independent use**<br />
 Organize files in the desktop or personal web app; desktop use does not require an enterprise login.<br />
@@ -42,7 +42,7 @@ Both editions use the same workspace and underlying capabilities, with separate 
 
 **New installation**
 
-1. Open the [Enterprise 0.1.7 release](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.7). Download the Linux x86_64 archive, `bundle-info.json`, `SHA256SUMS` and `README.txt` into the same empty directory.
+1. Open the [Enterprise 0.1.8 release](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.8). Download the Linux x86_64 archive, `bundle-info.json`, `SHA256SUMS` and `README.txt` into the same empty directory.
 2. This release has **one archive file**: `.tar.gz.part-0000` is the complete package. The GitHub Source code assets are source snapshots. Follow the release README to verify and extract the archive.
 3. Ensure OpenSSL is installed, the data directory is writable by the service account, and the example IP is replaced with the server's LAN IPv4 address:
 
@@ -57,7 +57,7 @@ export SAG_ENTERPRISE_LAN_IP=192.168.1.20
 
 Set the first system administrator's password during initialization. Open the HTTPS address shown by `status`; a computer or phone must be able to reach the server and trust the local CA shown by `certificate`. The server installs the bundled shared Docling component on first start.
 
-[Enterprise deployment, administration and backup](docs-site/content/docs/enterprise-web.en.mdx) · [Release notes](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.7)
+[Enterprise deployment, administration and backup](docs-site/content/docs/enterprise-web.en.mdx) · [Release notes](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.8)
 
 ### Personal: desktop and web
 
