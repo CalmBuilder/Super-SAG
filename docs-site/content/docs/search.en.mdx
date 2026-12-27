@@ -143,3 +143,7 @@ Restores the six SAG2 values to `50 / 10 / 20 / 1 / 10 / 512`. Save afterward. I
 The implementation permits at most three Jev scoring rounds. Final local ranking makes no additional model calls. Large candidate sets are batched under request budgets while retaining whole candidates. A single candidate plus shared evidence exceeding the budget produces an explicit error rather than truncating the source.
 
 Retrieval rounds therefore do not equal Jev HTTP request counts. More candidates, seeds or larger chunks can increase batching and time.
+
+## Check ranked results
+
+Quick search uses a local model to rank matches. Deep search filters passages further. A high rank does not guarantee a current document. For similarly named spreadsheets, narrow the folder scope and open the source to verify dates, headers and units.

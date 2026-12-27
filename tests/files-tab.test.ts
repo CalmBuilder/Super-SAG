@@ -391,7 +391,7 @@ it('文件列表仅用右键打开菜单，连续右键可以切换文件与文�
   await vi.waitFor(()=>expect(document.querySelectorAll('#context-menu')).toHaveLength(1));
   expect(getComputedStyle(document.body).pointerEvents).not.toBe('none');
  }
- [...document.querySelectorAll<HTMLElement>('#context-menu [role="menuitem"]')].find(item=>item.textContent==='问答')!.click();
+ [...document.querySelectorAll<HTMLElement>('#context-menu [role="menuitem"]')].find(item=>item.textContent==='对话')!.click();
  await vi.waitFor(()=>expect(document.querySelector('.reference-chip')?.textContent).toContain('intro.txt'));
 });
 it('单文件菜单限定问答引用与搜索范围',async()=>{
@@ -402,7 +402,7 @@ it('单文件菜单限定问答引用与搜索范围',async()=>{
   return base(command,args);
  });
  await start();fileTab().click();await vi.waitFor(()=>expect(document.querySelector('.folder-browser')).not.toBeNull());await open('/notes');
- await fileAction('问答');await vi.waitFor(()=>expect(document.querySelector('.reference-chip')?.textContent).toContain('intro.txt'));
+ await fileAction('对话');await vi.waitFor(()=>expect(document.querySelector('.reference-chip')?.textContent).toContain('intro.txt'));
  const ask=document.querySelector<HTMLTextAreaElement>('[aria-label="向你的文件提问"]')!;ask.value='这篇文档讲了什么？';ask.dispatchEvent(new Event('input',{bubbles:true}));await tick();ask.closest('form')!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
  await vi.waitFor(()=>expect(invoke.mock.calls.some(([command])=>command==='run_query')).toBe(true));
  expect(invoke.mock.calls.find(([command])=>command==='run_query')![1].query).toMatchObject({scope:['/notes/intro.txt'],references:['/notes/intro.txt']});

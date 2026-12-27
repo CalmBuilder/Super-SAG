@@ -1,5 +1,21 @@
 # 更新日志 / Changelog
 
+## 0.1.12
+
+- **会话管理** 按日期浏览会话，搜索历史内容，批量删除选中的会话。打开历史会话时恢复上次的查询范围，已失效的目录需要重新选择。
+- **文件检索** 快速搜索根据本地匹配特征调整排序，深入检索在候选片段中进一步筛选。可从回答的引用打开原文核对。
+- **表格问答** 更新工具选择说明，保留按标识去重、统计口径分列、引用原表和冲突值单列的规则。遇到多张相似表格时仍需确认来源与统计单位。
+- **桌面工作区** 从链接批量导入网页，保存为 Markdown。按模型管理技能，排队发送后续问题。定时任务可结合文件、网页和已配置的工具生成报告。
+- **图片处理** 可在解析器和视觉模型之间选择，或由解析器先提取文字和表格，再由模型补充描述。回答插图可选内嵌或图库。
+
+### English
+
+- **History** Browse by date, search conversations and delete selected items together. Reopening a conversation restores the previous scope. Select a new scope if a folder is unavailable.
+- **Search** Quick search uses local match features to rank results. Deep search filters candidate passages. Open citations to verify the source.
+- **Spreadsheets** Updated tool selection guidance retains distinct counts, alternative definitions, source references and separate reporting of conflicting values. Check the source and unit when several tables look alike.
+- **Desktop workspace** Import multiple pages as Markdown, manage skills per model and queue follow-ups. Scheduled reports can use files, web pages and configured tools.
+- **Images** Choose a parser, a vision model or a combined workflow that extracts text and tables before generating descriptions. Display figures inline or in a gallery.
+
 ## 0.1.11
 
 - **表格统计** 支持按条件筛选、分组和去重，核对合计、平均值、极值和并列记录。区分非空行、不同编号和缺失编号。对转换后丢失标签的数字汇总行增加交叉核对，减少重复计入。

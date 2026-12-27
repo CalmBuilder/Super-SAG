@@ -117,9 +117,9 @@ it('large search previews find across the full document and keep the selected ma
  field.form!.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
  await vi.waitFor(()=>expect(document.querySelector('.match-navigation')?.textContent).toContain('1 / 1'));
  openDocument();
- await vi.waitFor(()=>expect(document.querySelector('#rich-editor .search-hit.active')?.textContent).toBe('octx'));
+ await vi.waitFor(()=>expect(document.querySelector('.large-reader-host .search-hit.active')?.textContent).toBe('octx'));
  expect(document.querySelector('[contenteditable=true]')).toBeNull();
- document.querySelector<HTMLButtonElement>('.wysiwyg-editor [title="返回搜索"]')!.click();
+ document.querySelector<HTMLButtonElement>('[title="返回搜索"].icon-button:not(.workspace-back)')!.click();
  await vi.waitFor(()=>expect(document.querySelector('.search-preview .match-navigation')?.textContent).toContain('1 / 1'));
  expect(document.querySelector<HTMLInputElement>('#preview-find')!.value).toBe('formatted octx');
  const restored=document.querySelector<HTMLInputElement>('#preview-find')!;

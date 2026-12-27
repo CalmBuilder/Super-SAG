@@ -43,6 +43,10 @@ To make the file searchable again, open **Settings → File settings → Removed
 
 ## Create a document
 
+### Import links on desktop
+
+Open a destination folder and choose **New document → Import links**. Enter one public page URL per line. Review the Markdown and images after import. Downloaded HTTPS images go in the adjacent `assets` folder. Images that could not be downloaded keep their remote links and may be unavailable offline.
+
 Click **New document** on the **Files** page to open a blank Markdown editor and start writing. When you first click **Save** with the default filename, a filename field opens with that name selected, even if you have changed the interface language since creating the document. The `.md` extension is added automatically if omitted. If you have already changed the name in the editor, saving does not ask for it again. When creating from the **Indexed files** overview, also choose a destination folder; the first added folder is selected by default. The destination picker shows a folder tree with folder names only. Expand folders to select a subfolder. You can also start writing before any folders are added, then add a folder when saving.
 
 ![Setting a name and folder when saving a new document for the first time](/images/product-new-document-en.png)
@@ -170,3 +174,7 @@ In Settings, open **Backup and restore** and export a .sagbackup file. You can i
 ## Table preview
 
 Markdown previews render HTML tables in MinerU output. HTML inside fenced code blocks remains code. Check merged cells against the original when editing a converted document.
+
+## Image parsing on desktop
+
+Choose a document parser, a vision model or both. Combined mode extracts text and tables first, then uses the original image to generate a description. Confirm that you may send the image to the selected provider before using a remote model.

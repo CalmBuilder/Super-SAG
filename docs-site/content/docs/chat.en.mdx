@@ -145,6 +145,8 @@ States update whenever a source file is indexed or removed; **Check again** veri
 
 ## Manage conversations
 
+Conversations are grouped by date. Scroll to load older entries. Check the selection before deleting several conversations. Use Undo while the notification is visible. Queue follow-ups while an answer is being generated, then edit or remove them before sending.
+
 When you reopen a knowledge-base conversation, the composer restores the search scope of the last turn. Files mentioned with `@` are not automatically attached to the next question. You can change the scope before sending. If the saved selection is no longer available, choose a new scope. To search all available material, select **All files** and apply the change.
 
 Open history from the conversation list on the Q&A home. Use its search button to search titles and answers. Inside a conversation, the top back arrow returns to the list and lets you start a new question without removing history. The back button is disabled during generation; stop generation first. The sidebar always displays folders.
@@ -217,3 +219,7 @@ The tool-call limit differs from SAG2 expansion rounds. One `search` call can co
 After saving, send a new question and check the selected model, tool calls and citations. When changing models, verify that model's prompt, reasoning and tools instead of assuming it inherits the previous model's configuration.
 
 If the notice above an answer says the context summary could not be generated and the reason is a timeout, try increasing Request timeout to 300 seconds (up to 600) and retry. This can help when the client deadline is too short; it cannot guarantee recovery from an earlier model-service or proxy disconnection. Each summary batch, including its retries, backoff and response body reads, is bounded by Model request total time limit in advanced runtime settings.
+
+## Skills and figures on desktop
+
+Select skills for each model in chat settings. Review imported instructions and the tools they need. Enable file changes or shell commands only for trusted tasks. A queued question with compatible scope and references can steer a running answer. Choose inline figures to see images in context or the gallery to browse them together.
