@@ -23,9 +23,10 @@ use walkdir::WalkDir;
 
 pub const ID: &str = "builtin:sag";
 const TABLE_CITATIONS: &str = concat!(
-    "核对表名、行名和列名。查单个数值时，引用直接包含该数值的行。",
-    "从明细汇总时，按问题条件筛选并核对各页记录。只问汇总时直接给出结果和引用，不抄录明细。",
-    "在正文中紧跟每个统计结果，逐一复制参与该结果的所有明细行的 cite_as，每行一个标记。",
+    "核对表名、行名和列名。分类名称取自单元格，表头示例不能替代原值。查单个数值时，引用直接包含该数值的行。",
+    "转换表格中的反斜杠可能是 Markdown 转义，竖线等按显示值匹配。备注文字不证明某行是合计。不同单位须分组，不报跨单位合计。",
+    "自行汇总须核对各页明细和范围。重名列不能凭内容或位置选列给出唯一结论。空值不作零，无依据不另算。只问汇总时直接给出结果和引用，不抄录明细。",
+    "自行汇总时在正文中紧跟每个统计结果，逐一复制参与该结果的所有明细行的 cite_as，每行一个标记。",
     "不得用示例、首尾或编号范围代替，也不要引用无关行。若明细不全，说明统计范围和缺口。"
 );
 pub const NAMES: [&str; 6] = ["search", "list", "read", "grep", "getTime", "calculate"];
@@ -66,10 +67,84 @@ fn tool_result(output: Output) -> Value {
     }
     value
 }
+const ROW_COUNT_BASIS: &str = "回答对象数量时先确认每行代表什么。一行对应一个独立对象的名册或清单，按明细记录计数，先用所问单位给出数量并注明按一行一个计。多行可能属于同一对象时才需可靠标识去重。两者都无依据时只报行数。";
+
+const DISTINCT_UNIT: &str = "去重的单位取决于该列。只有确认是唯一标识时才能将不同值数写成对象数。姓名、名称或掩码不能单独识别对象。不同姓名只能写作“个不同姓名”，绝不能写成“人”，也不能并列作另一种人数。未问这些字段的不同值数就省略。";
+
+fn group_count_scope(distinct: bool) -> String {
+    let note = if distinct {
+        "全表分组，未筛选。rows 是明细行数，count 是按 distinct_by 在各非空类别内去重的标识数。blank_rows 单列空类别行数。未做全局去重，counted 和各组 count 之和都不能当作全体对象数。"
+    } else {
+        "全表分组，未筛选。本次只计行，count 和 rows 都是明细行数。blank_rows 单列空类别行数。duplicate_rows 为 0 不证明对象唯一。有可靠标识可用 distinct_by 做组内去重。"
+    };
+    format!("{note}{ROW_COUNT_BASIS}{}", if distinct { DISTINCT_UNIT } else { "" })
+}
+
+// Describe the metrics actually returned. Do not echo user-controlled labels
+// or turn unrequested statistics into implicit calculations.
+fn aggregate_scope(result: &Value) -> String {
+    let mut scope = String::from(
+        "按可读转换正文扫描。all 只受 filters 限定，rows 是行数。核对筛选覆盖所问范围，多个类别合算时用 in 限定该列，先报选定范围的合计。分组不能代替筛选。",
+    );
+    if result["confirmed_total_excluded"] == true {
+        scope.push_str("已核对并排除末行汇总。按明细回答并注明已排除末行，不再计入该行。");
+    }
+    let grouped = result["group_by"].is_string();
+    if grouped {
+        scope.push_str("blank 是类别空白的记录，不能推测其归属。");
+    }
+    let global = result["all"]["distinct"].as_array().is_some_and(|v| !v.is_empty());
+    let per_group = result["metrics"].as_array().is_some_and(|metrics| {
+        metrics.iter().any(|m| m["op"] == "count_distinct" && m["scope"] == "group")
+    });
+    if global {
+        scope.push_str("全局不同值数见 all.distinct 相应列的 count。");
+    } else if per_group {
+        scope.push_str("本次仅组内去重，未算全局。全体对象数需同一可靠标识的 count_distinct，scope 取 all。");
+    } else {
+        scope.push_str("本次未去重。");
+    }
+    scope.push_str(ROW_COUNT_BASIS);
+    if per_group {
+        scope.push_str("组内去重数不能相加求全体。");
+    }
+    if global || per_group {
+        scope.push_str(DISTINCT_UNIT);
+        scope.push_str("每个 column 单独核对。nonempty_rows 是非空行数，known 是已知不同值数，missing 是空行数。仅凭这些数量不能确定哪些标识重复，也不能推断其他列是否重复。");
+    }
+    let buckets = || [&result["all"], &result["blank"]].into_iter()
+        .chain(result["groups"].as_array().into_iter().flatten().map(|g| &g["statistics"]));
+    if buckets().any(|bucket| bucket["distinct"].as_array().into_iter().flatten().any(|d| {
+        d.get("count") == Some(&Value::Null) && d["missing"].as_u64().is_some_and(|n| n > 0)
+    })) {
+        scope.push_str("count 为 null 时，完整去重数未知。该范围必须明确总数未知，只报已知不同值数和缺标识行数，不能把 known 写成总数。其余范围照常报告。");
+    }
+    if result["filters"].as_array().is_some_and(|filters| !filters.is_empty()) {
+        scope.push_str("本次全量结果仅覆盖筛选命中的指标。未命中记录未做分类统计，不能从分页明细、搜索片段或行数之差补出其分布。");
+    }
+    scope.push_str("只报所问指标与依据。未统计的指标、未问的差额和明细均省略。");
+    if result["all"]["measures"].is_array() {
+        scope.push_str("按列的展示单位，单位不明或混合时不给合计或平均。valid 为有效样本，missing 为空，invalid 为异常，缺失不按零另算。");
+    }
+    if result["empty_range_rows"].as_u64().is_some_and(|n| n > 0) {
+        scope.push_str("empty_range_rows 是扫描中区间列为空的行数，不推断合并归属。");
+    }
+    let measures = buckets()
+        .flat_map(|bucket| bucket["measures"].as_array().into_iter().flatten());
+    let mut extremes = measures.filter(|m| m["ties"].is_number()).peekable();
+    if extremes.peek().is_some() {
+        scope.push_str("极值对象引用 locations 对应原行。");
+    }
+    if extremes.any(|m| m["truncated"] == true) {
+        scope.push_str("存在并列明细截断。逐项写明并列总数 ties 和本次仅展示的条数 shown，说明可缩小范围核对其余记录。");
+    }
+    scope
+}
+
 impl Output {
     fn new(mut data: Value, sources: Vec<Candidate>) -> Self {
         // The same row can come from a read, a paginated grep or a ranked search.
-        if sources.iter().any(|source| source.table_row) {
+        if data.get("aggregate").is_none() && sources.iter().any(|source| source.table_row) {
             data["table_citation_instruction"] = json!(TABLE_CITATIONS);
         }
         Self {
@@ -116,6 +191,8 @@ struct ListArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReadArgs {
+    group_by: Option<String>,
+    distinct_by: Option<String>,
     path: String,
     #[serde(default)]
     offset: usize,
@@ -234,11 +311,18 @@ impl SagTools {
             while let Some(entry) = walker.next() {
                 if self.cancel.is_cancelled() { bail!("已停止") }
                 let entry = entry.with_context(|| format!("无法列出目录：{}", root.display()))?;
+                // A converted workbook can live outside the knowledge root.
+                // Match its original path against the project's ignore rules.
+                let ignore_path = if entry.depth() == 0 && !entry.path().starts_with(&project.path) {
+                    source.as_deref().unwrap_or(entry.path())
+                } else {
+                    entry.path()
+                };
                 let skipped = private.iter().any(|path| entry.path().starts_with(path)) || excluded.iter().any(|path| entry.path().starts_with(path))
                     || entry.depth() > 0 && (entry.file_type().is_symlink()
                         || !self.settings.show_hidden && entry.file_name().to_string_lossy().starts_with('.')
                         || entry.file_type().is_dir() && self.settings.excluded.iter().any(|name| entry.file_name() == name.as_str()))
-                    || ignore_rules::is_ignored(&mut ignore, entry.path(), entry.file_type().is_dir())?;
+                    || ignore_rules::is_ignored(&mut ignore, ignore_path, entry.file_type().is_dir())?;
                 if skipped {
                     if entry.file_type().is_dir() { walker.skip_current_dir(); }
                     continue;
@@ -322,8 +406,78 @@ impl SagTools {
         let range = &table.rows[index];
         let mut value = Self::candidate(document, lines, vec![(range.start, range.end)]);
         value.table_row = true;
-        value.content = table.content(&document.body, index..index+1);
+        value.content = if document.source_path.as_deref().is_some_and(|s| crate::anydoc::is_excel(Path::new(s))) {
+            table.excel_row_evidence(&document.body, index)
+        } else {
+            table.content(&document.body, index..index + 1)
+        };
         value
+    }
+    fn read_request(&self, arguments: Value, table_rows: bool) -> Result<Output> {
+        use text::table::aggregate::{Aggregate, Problem, INCOMPLETE, INVALID, STALE};
+        if arguments.get("aggregate").is_none() {
+            return self.read(serde_json::from_value(arguments).context("read 参数无效")?, table_rows);
+        }
+        // Separate shape: even explicit offset=0 and length=2000 are invalid here.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Request {
+            path: String,
+            aggregate: Value,
+        }
+        let Request { path, aggregate } = serde_json::from_value(arguments)
+            .map_err(|_| Problem("统计顶层只传 path 与 aggregate，不可混用分页或顶层分组"))?;
+        // Missing input is repairable. A supplied version still goes through the stale check.
+        if aggregate.is_object() && !aggregate["expected_version"].is_string() {
+            return Err(Problem("aggregate.expected_version 必须填写本轮同文件的完整 version 字符串，缺少时请先读取该文件").into());
+        }
+        // Distinguish nested errors without exposing parser input or cell data.
+        let aggregate: Aggregate = serde_json::from_value(aggregate).map_err(|_| {
+            Problem("请核对 aggregate 内的字段和类型。count 只传 op，只有 count_distinct 传 scope。sum、avg 传 op 和 column，可加 unit_column。min、max 还需 kind。筛选值用字符串")
+        })?;
+        let load = || {
+            let file = self.selected_paths(Some(&path))?.remove(0);
+            self.store.document(&file)
+        };
+        let doc = load().map_err(|_| STALE)?;
+        anyhow::ensure!(doc.hash == aggregate.expected_version, STALE);
+        let started = std::time::Instant::now();
+        let check = || {
+            anyhow::ensure!(!self.cancel.is_cancelled(), "已停止");
+            anyhow::ensure!(started.elapsed().as_secs() < 30, "统计超时，未返回局部结果");
+            Ok(())
+        };
+        let calculate = || -> Result<Output> {
+            check()?;
+            anyhow::ensure!(doc.source_path.as_deref().is_some_and(|s| crate::anydoc::is_excel(Path::new(s))), INCOMPLETE);
+            let path = Path::new(&doc.path);
+            let allowed = text::indexable_ranges(&doc.body, path);
+            let tables = text::table::parse(&doc.body, path);
+            let [table] = tables.as_slice() else { return Err(INCOMPLETE.into()) };
+            anyhow::ensure!(allowed.iter().any(|&(a,b)| a <= table.start && b >= table.end), INCOMPLETE);
+            let result = aggregate.run(&doc.body, table, &check)?;
+            let lines = text::Lines::new(&doc.body);
+            let end = table.start + doc.body[table.start..].lines().next().ok_or(INCOMPLETE)?.len();
+            anyhow::ensure!(end-table.start <= READ_LIMIT, INVALID);
+            let head = Self::candidate(&doc, &lines, vec![(table.start,end)]);
+            let mut sources = vec![head];
+            for index in result.rows {
+                sources.push(Self::table_row(&doc, &lines, table, index));
+            }
+            let mut output = Output::new(json!({"path":doc.path,"version":doc.hash,"aggregate":result.data,"locations":result.locations,
+                "scope":aggregate_scope(&result.data)}), sources);
+            if !self.enabled.iter().any(|name| name == "calculate") {
+                output.data["calculation_instruction"] = json!("若仍需计算，答复中要明确告知用户本轮计算工具已关闭，只列已核实的输入。比例只给分子和分母，不换算百分比。");
+            }
+            Ok(output)
+        };
+        // Revalidate before disclosing a result or a diagnostic about the file.
+        let output = calculate();
+        check()?;
+        let current = load().map_err(|_| STALE)?;
+        anyhow::ensure!(current.path == doc.path && current.hash == doc.hash && current.source_path == doc.source_path, STALE);
+        check()?;
+        output
     }
     fn read(&self, args: ReadArgs, table_rows: bool) -> Result<Output> {
         if args.length == 0 {
@@ -345,6 +499,20 @@ impl SagTools {
             .nth(args.offset)
             .map_or(document.body.len(), |(i, _)| i);
         let allowed = text::indexable_ranges(&document.body, path);
+        if let Some(field) = args.group_by.as_deref() {
+            anyhow::ensure!(args.offset == 0 && document.source_path.as_deref().is_some_and(|s|crate::anydoc::is_excel(Path::new(s))),
+                "按列统计仅适用于从头读取单个已转换的 Excel 文件");
+            let tables = text::table::parse(&document.body, path);
+            let [table] = tables.as_slice() else { bail!("需要一个明确的单表，不能合并多表统计") };
+            anyhow::ensure!(allowed.iter().any(|&(a,b)| a <= table.start && b >= table.end), "无法确认表格的完整可读范围");
+            let counts = text::table::count_groups(&document.body, table, field, args.distinct_by.as_deref(), &self.cancel)?;
+            let lines = text::Lines::new(&document.body);
+            let header_end = table.start + document.body[table.start..].lines().next().unwrap_or_default().len();
+            let head = Self::candidate(&document,&lines,vec![(table.start,header_end)]);
+            return Ok(Output::new(json!({"path":document.path,"version":document.hash,
+                "counts":counts,"scope":group_count_scope(args.distinct_by.is_some())}),vec![head]));
+        }
+        anyhow::ensure!(args.distinct_by.is_none(), "distinct_by 必须配合 group_by");
         let mut ranges = vec![];
         let mut cursor = start;
         let mut length = 0;
@@ -740,7 +908,7 @@ impl SagTools {
         let name = name.to_owned();
         tokio::task::spawn_blocking(move || match name.as_str() {
             "list" => this.list(serde_json::from_value(arguments).context("list 参数无效")?),
-            "read" => this.read(serde_json::from_value(arguments).context("read 参数无效")?,table_rows),
+            "read" => this.read_request(arguments, table_rows),
             "grep" => this.grep(serde_json::from_value(arguments).context("grep 参数无效")?,table_rows),
             "getTime" => crate::utility_tools::get_time(arguments).map(|data| Output::new(data, vec![])),
             "calculate" => crate::utility_tools::calculate(arguments).map(|data| Output::new(data, vec![])),
@@ -785,7 +953,13 @@ impl ServerHandler for SagTools {
             .await;
         Ok(match result {
             Ok(output) => CallToolResult::structured(tool_result(output)),
-            Err(error) => CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]),
+            Err(error) => {
+                let mut failure = CallToolResult::error(vec![ContentBlock::text(format!("{error:#}"))]);
+                if error.downcast_ref::<text::table::aggregate::Problem>().is_some_and(|p| p.0 == text::table::aggregate::STALE.0) {
+                    failure.structured_content = Some(json!({"stale_aggregate":true}));
+                }
+                failure
+            },
         }
         .into())
     }
@@ -1060,6 +1234,194 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn statistics_notes_distinguish_rows_group_and_global_keys() {
+        let mut data = json!({
+            "group_by":"untrusted-label","all":{"rows":0,"distinct":[]},
+            "metrics":[{"op":"count"}],"groups":[],"blank":{"rows":0}
+        });
+        let rows = aggregate_scope(&data);
+        assert!(rows.contains("未去重") && !rows.contains("valid"));
+        assert!(!rows.contains("untrusted-label"));
+        data["metrics"] = json!([{"op":"count_distinct","column":"k","scope":"group"}]);
+        let grouped = aggregate_scope(&data);
+        assert!(grouped.contains("仅组内去重") && grouped.contains("不能相加"));
+        data["all"]["distinct"] = json!([{"column":"k","known":1,"missing":1,"count":null}]);
+        data["metrics"].as_array_mut().unwrap().push(json!({"op":"count_distinct","column":"k","scope":"all"}));
+        let both = aggregate_scope(&data);
+        assert!(both.contains("all.distinct") && both.contains("known") && both.contains("不能相加"));
+        assert!(!both.contains("未算全局"));
+        data["metrics"].as_array_mut().unwrap().remove(0);
+        let global = aggregate_scope(&data);
+        assert!(global.contains("all.distinct") && !global.contains("组内"));
+        assert!(group_count_scope(true).contains("未做全局去重"));
+        assert!(group_count_scope(false).contains("只计行"));
+    }
+
+    #[test]
+    fn summary_scope_discloses_verified_exclusion_only() {
+        assert!(aggregate_scope(&json!({"confirmed_total_excluded":true})).contains("已核对并排除末行汇总"));
+        assert!(!aggregate_scope(&json!({"confirmed_total_excluded":false})).contains("排除末行"));
+    }
+
+    #[test]
+    fn distinct_values_have_column_units_in_both_counting_modes() {
+        let mut data = json!({"all":{"rows":4,"distinct":[]}});
+        assert!(!aggregate_scope(&data).contains(DISTINCT_UNIT));
+        assert!(!group_count_scope(false).contains(DISTINCT_UNIT));
+        data["all"]["distinct"] = json!([{"column":"untrusted","known":3,"count":3}]);
+        let global = aggregate_scope(&data);
+        data["all"]["distinct"] = json!([]);
+        data["metrics"] = json!([{"op":"count_distinct","scope":"group"}]);
+        for note in [global, aggregate_scope(&data), group_count_scope(true)] {
+            assert!(note.contains(DISTINCT_UNIT));
+            assert!(note.contains("唯一标识") && note.contains("个不同姓名"));
+            assert!(!note.contains("untrusted"));
+        }
+    }
+
+    #[test]
+    fn row_count_basis_is_shared_without_assuming_unique_names() {
+        let rows = aggregate_scope(&json!({"all":{"rows":3,"distinct":[]}}));
+        for note in [rows, group_count_scope(false), group_count_scope(true)] {
+            assert!(note.contains(ROW_COUNT_BASIS));
+            assert!(!note.contains("完整去重数未知"));
+        }
+    }
+
+    #[test]
+    fn filtered_metrics_do_not_describe_excluded_rows() {
+        let mut data = json!({"filters":[],"scanned":6,"all":{"rows":5}});
+        assert!(!aggregate_scope(&data).contains("未命中记录"));
+        data["filters"] = json!([{"column":"status","op":"eq","value":"untrusted"}]);
+        let note = aggregate_scope(&data);
+        assert!(note.contains("未命中记录未做分类统计") && note.contains("分页明细"));
+        assert!(!note.contains("untrusted"));
+    }
+
+    #[test]
+    fn missing_identifier_warning_is_local_to_incomplete_statistics() {
+        let report = json!({"all":{"distinct":[{"count":2,"known":2,"missing":0}]},
+            "groups":[{"statistics":{}}], "blank":{}, "metrics":[]});
+        let scope = aggregate_scope(&report);
+        assert!(!scope.contains("完整去重数未知"));
+        assert!(scope.contains("不能确定哪些标识重复"));
+        for path in ["/all", "/groups/0/statistics", "/blank"] {
+            let mut partial = report.clone();
+            *partial.pointer_mut(path).unwrap() = json!({"distinct":[
+                {"column":"untrusted","count":null,"known":2,"missing":1}]});
+            let note = aggregate_scope(&partial);
+            assert!(note.contains("完整去重数未知") && note.contains("其余范围照常报告"));
+            assert!(note.contains("nonempty_rows") && note.contains("不能把 known 写成总数"));
+            assert!(!note.contains("untrusted"));
+        }
+    }
+
+    #[test]
+    fn aggregate_notes_explain_group_overlap_and_per_metric_truncation() {
+        let mut data = json!({"all":{"rows":10},"group_by":null,"groups":[],"blank":null});
+        let plain = aggregate_scope(&data);
+        assert!(!plain.contains("组内") && !plain.contains("截断"));
+        data["group_by"] = json!("kind");
+        data["groups"] = json!([{"statistics":{"measures":[{"ties":1,"shown":1,"truncated":false}]}}]);
+        let grouped = aggregate_scope(&data);
+        assert!(grouped.contains("未去重") && grouped.contains("locations"));
+        assert!(!grouped.contains("截断"));
+        for bucket in ["/all", "/groups/0/statistics", "/blank"] {
+            let mut report = data.clone();
+            *report.pointer_mut(bucket).unwrap() = json!({"measures":[
+                {"op":"avg","value":null},{"op":"max","ties":9,"shown":0,"truncated":true}
+            ]});
+            let note = aggregate_scope(&report);
+            assert!(note.contains("截断") && note.contains("ties") && note.contains("shown"));
+        }
+    }
+
+    #[tokio::test]
+    async fn aggregate_uses_existing_read_authorization_version_and_header() {
+        let (_dir, tools, root) = fixture();
+        let xlsx = root.join("table.xlsx");
+        // Hide the unrelated merged sheet in this fixture. Only Values is indexed.
+        let fixture = include_bytes!("../tests/fixtures/anydoc/xlsx-sheet.xlsx");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(fixture)).unwrap();
+        let mut book = zip::ZipWriter::new(fs::File::create(&xlsx).unwrap());
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i).unwrap();
+            if entry.name() == "xl/workbook.xml" {
+                let mut xml = String::new();
+                std::io::Read::read_to_string(&mut entry, &mut xml).unwrap();
+                let xml = xml.replace(r#"sheetId="2" state="visible""#, r#"sheetId="2" state="hidden""#);
+                book.start_file(entry.name(), zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut book, xml.as_bytes()).unwrap();
+            } else {
+                book.raw_copy_file(entry).unwrap();
+            }
+        }
+        book.finish().unwrap();
+        tools.store.scan(&store::path_text(&root).unwrap(), |_| {}).unwrap();
+        let plain = tools.execute("read", json!({"path":xlsx})).await.unwrap();
+        let v = &plain.data["version"];
+        let args = json!({"path":xlsx,"aggregate":{"expected_version":v,"metrics":[{"op":"count"}]}});
+        let result = tools.execute("read", args.clone()).await.unwrap();
+        assert_eq!(result.sources.len(),1);
+        assert_eq!(result.sources[0].hash,v.as_str().unwrap());
+        assert!(result.sources[0].content.contains("Kind"));
+        assert_eq!(result.data["aggregate"]["all"]["rows"],7);
+        let direct = tools.execute("read", json!({"path":xlsx,"group_by":"Kind"})).await.unwrap();
+        assert_eq!(direct.data["counts"]["counted"], 7);
+        assert_eq!(direct.data["scope"], group_count_scope(false));
+        assert!(result.data["scope"].as_str().unwrap().contains("未去重"));
+        let mut empty = args.clone();
+        empty["aggregate"]["filters"] = json!([{"column":"Kind","op":"eq","value":"absent"}]);
+        let zero = tools.execute("read",empty).await.unwrap();
+        assert_eq!(zero.data["aggregate"]["all"]["rows"], 0);
+        assert_eq!(zero.sources.len(),1);
+        for (name,value) in [("offset",json!(0)),("length",json!(2000)),("group_by",json!("Currency")),("distinct_by",json!(null))] {
+            let mut mixed=args.clone(); mixed[name]=value;
+            let error = tools.execute("read", mixed).await.err().unwrap();
+            assert!(error.to_string().contains("顶层"));
+        }
+        for version in [None, Some(Value::Null), Some(json!(123)), Some(json!({"secret-field":"x"}))] {
+            let mut missing = args.clone();
+            let fields = missing["aggregate"].as_object_mut().unwrap();
+            fields.remove("expected_version");
+            if let Some(value) = version {
+                fields.insert("expected_version".into(), value);
+            }
+            let err = tools.execute("read", missing).await.err().unwrap();
+            let problem = err.downcast_ref::<text::table::aggregate::Problem>().unwrap();
+            assert!(problem.0.contains("aggregate.expected_version"));
+            assert!(!problem.0.contains("secret-field") && !problem.0.contains("table.xlsx"));
+        }
+        for metric in [json!({"op":"sum","column":"secret-field","scope":"all"}),
+                       json!({"op":"count","column":"secret-field"})] {
+            let mut malformed = args.clone();
+            malformed["aggregate"]["metrics"] = json!([metric]);
+            let error = tools.execute("read", malformed).await.err().unwrap().to_string();
+            assert!(error.contains("只有 count_distinct 传 scope"));
+            assert!(!error.contains("顶层") && !error.contains("secret-field"));
+        }
+        let mut stale=args.clone();stale["aggregate"]["expected_version"]=json!("stale");
+        let error = tools.execute("read", stale).await.err().unwrap();
+        assert_eq!(error.downcast_ref::<text::table::aggregate::Problem>().unwrap().0, text::table::aggregate::STALE.0);
+        let mut restricted=tools.clone();
+        restricted.scope=vec![store::path_text(&root.join("src")).unwrap()];
+        let denied = restricted.execute("read",args.clone()).await.err().unwrap();
+        assert_eq!(denied.downcast_ref::<text::table::aggregate::Problem>().unwrap().0, text::table::aggregate::STALE.0);
+        tools.cancel.cancel();
+        assert!(tools.execute("read",args).await.is_err());
+    }
+
+    #[test]
+    fn aggregate_does_not_register_an_additional_tool() {
+        let defs=definitions();
+        assert_eq!(defs.iter().map(|t|t.name.as_ref()).collect::<Vec<_>>(),NAMES);
+        let read=defs.iter().find(|t|t.name=="read").unwrap();
+        assert_eq!(read.input_schema["required"],json!(["path"]));
+        assert_eq!(read.input_schema["properties"]["aggregate"]["required"],json!(["expected_version","metrics"]));
+        assert!(!read.description.as_deref().unwrap().contains("先 read"));
+    }
+
     #[tokio::test]
     async fn excel_grep_cites_the_current_converted_row() {
         let (_dir, tools, root) = fixture();
@@ -1077,6 +1439,16 @@ pub(crate) mod tests {
         assert!(row.table_row && row.content.contains("Currency") && row.content.contains("dollars"));
         assert_eq!(result.data["table_citation_instruction"], TABLE_CITATIONS);
         assert_eq!(row.source_path.as_deref(), Some(workbook.to_str().unwrap()));
+
+        let follow_up = json!({"query":"dollars", "path":row.path});
+        let again = tools.execute_with_scope("grep", follow_up.clone(), false, true).await.unwrap();
+        assert_eq!(again.sources.len(), 1);
+        assert_eq!(again.sources[0].content, row.content);
+        let ignore = Path::new(&root).join(".sagignore");
+        fs::write(&ignore, "report.xlsx\n").unwrap();
+        let ignored = tools.execute_with_scope("grep", follow_up, false, true).await;
+        assert!(ignored.is_err() || ignored.unwrap().sources.is_empty());
+        fs::remove_file(ignore).unwrap();
 
         let read = tools.execute_with_scope("read", json!({"path":workbook}), false, true).await.unwrap();
         assert!(read.sources.iter().any(|source| source.table_row && source.content.contains("dollars")));

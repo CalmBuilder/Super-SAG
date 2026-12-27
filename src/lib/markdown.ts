@@ -382,12 +382,52 @@ export function renderCitations(content:string,text:string,count:number,label:(i
  }
  return doc;
 }
+// Markdown discards cells past the separator width. Only recover a
+// trailing citation column if every body row has that same shape.
+function preserveCitationColumn(text:string,count:number){
+ if(!count||!text.includes('|')||!/\[\d+\]/.test(text))return text;
+ const lines=text.split('\n');
+ const cells=(line:string,body=false)=>{
+  if(!line?.startsWith('|')||line.includes('\\|')||line.includes('`'))return [];
+  const trimmed=line.trimEnd();
+  if(!body&&!trimmed.endsWith('|'))return [];
+  return trimmed.slice(1).replace(/\|$/,'').split('|');
+ };
+ let fence='';
+ for(let i=0;i<lines.length;i++){
+  const marker=/^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i]);
+  if(marker){
+   if(!fence)fence=marker[1];
+   else if(marker[1].startsWith(fence)&&!marker[2].trim())fence='';
+   continue;
+  }
+  if(fence||i===0||!lines[i].startsWith('|')||!lines[i].includes('-'))continue;
+  const div=cells(lines[i]);
+  if(!div.length||!div.every(s=>/^\s*:?-+:?\s*$/.test(s)))continue;
+  const width=cells(lines[i-1]).length;
+  if(!width||(width!==div.length&&width!==div.length+1))continue;
+  let j=i+1;
+  while(j<lines.length&&lines[j].startsWith('|')){
+   const row=cells(lines[j],true);
+   if(row.length!==div.length+1)break;
+   const tail=row[div.length];
+   if(!/^\s*(?:\[\d+\]\s*)+$/.test(tail))break;
+   if([...tail.matchAll(/\[(\d+)\]/g)].some(m=>Number(m[1])<1||Number(m[1])>count))break;
+   j++;
+  }
+  if(j===i+1||lines[j]?.trimStart().startsWith('|'))continue;
+  if(width===div.length)lines[i-1]=lines[i-1].trimEnd()+' |';
+  lines[i]=lines[i].trimEnd()+'---|';
+ }
+ return lines.join('\n');
+}
+
 export function renderAnswer(text:string,evidence:Candidate[],tools:ToolCallRecord[]=[],reasoning:ReasoningBlock[]=[],figureMode:FigureDisplayMode='gallery',streaming=false){
  const sources:{first:Candidate;number:number}[]=[];
  const numbers=new Map<string,number>();
  const cited:number[]=[];
  function parsePart(content:string){
-  return renderCitations(content,text,evidence.length,index=>{
+  return renderCitations(preserveCitationColumn(content,evidence.length),text,evidence.length,index=>{
    if(!cited.includes(index))cited.push(index);
    const candidate=evidence[index];
    const key=isHelpDocument(candidate.path)?candidate.path+'#'+candidate.heading:(candidate.hash||candidate.path);

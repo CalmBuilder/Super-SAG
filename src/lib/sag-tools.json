@@ -73,13 +73,21 @@
   },
   {
     "name": "read",
-    "description": "读取文件原文，补充 search 或 grep 命中位置的上下文。跳过 HTML、Markdown 内嵌的图片、SVG、字体、音视频、附件及 Source Map 数据，默认返回 2000 个字符，每次最多 10000 个字符。offset 使用原文件的 Unicode 字符位置，从 0 开始；请按 next_offset 继续读取，不要自行累加 length。返回行号、原文位置和文件版本。",
+    "description": "读取文件原文，补充 search 或 grep 命中位置的上下文。跳过 HTML、Markdown 内嵌的图片、SVG、字体、音视频、附件及 Source Map 数据，默认返回 2000 个字符，每次最多 10000 个字符。offset 使用原文件的 Unicode 字符位置，从 0 开始；逐页查明细时按 next_offset 续读，不自行累加 length。返回行号、原文位置和文件版本。已知授权文件可直接读取。Excel 整表分类计行用 group_by，组内按标识去重加 distinct_by。限定条件、全局去重、求和、平均或极值用 aggregate，可直接统计整张表，无需逐页读完。复用本轮同文件的可靠表头和版本，缺少时补读。问行数用行作单位。问对象数优先用可靠标识去重，行数有差异时另列。明确一行一个独立对象时可按记录计数并说明。两种依据都缺时只报行数。原始值逐行引用，整表统计引表头并说明条件。重名列可分列说明时直接列出，不要求选一列。汇总不能只看备注或从分页推算。",
     "inputSchema": {
       "type": "object",
       "properties": {
         "path": {
           "type": "string",
-          "description": "文件绝对路径，优先使用 list、grep 或 search 返回的路径。"
+          "description": "本轮可读文件绝对路径。已知可直接使用，否则按需从 list、grep 或 search 定位。"
+        },
+        "group_by": {
+          "type": "string",
+          "description": "Excel 单表中要分组计数的完整列名，适合不带额外筛选条件的全表问题。只传 path 和 group_by 得到行数。统计各组不同对象时，再传可靠标识列 distinct_by。"
+        },
+        "distinct_by": {
+          "type": "string",
+          "description": "整表分组时用来统计各组不同对象的标识列。传入后 rows 为行数，count 为组内去重数。同一标识可跨组出现，组内去重数不可相加求整体。"
         },
         "offset": {
           "type": "integer",
@@ -93,6 +101,135 @@
           "default": 2000,
           "maximum": 10000,
           "description": "本次最多读取的 Unicode 字符数，默认 2000，上限 10000；超过上限按 10000 处理。"
+        },
+        "aggregate": {
+          "type": "object",
+          "description": "单张 Excel 可读明细全表统计。顶层只传 path 和 aggregate，aggregate 内必填 expected_version 和 metrics。filters 同时生效。同列多个可选值用 in 限定，group_by 只分组不筛选。最多 32 个非空组，空类别另列。列名、筛选值按单元格显示文字填写，不带 Markdown 转义。平均只按有效值，不另算空值补零的结果。组间有重复时区分覆盖率与构成比。",
+          "properties": {
+            "expected_version": {
+              "type": "string",
+              "description": "复制本轮同文件转换正文的完整 version。list 不提供版本，缺少时先用 read 读取该文件，不要猜测或填占位符。"
+            },
+            "filters": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "description": "eq 或 prefix 用 value，in 用 values，文本保留前导零。单边比较 gt、gte、lt、lte 只用 kind 和 value，不补另一端。双边 range 必填 kind、lower、upper、include_lower、include_upper，十进制或 YYYY-MM-DD，跳过空值。只填对应字段。",
+                "properties": {
+                  "column": {
+                    "type": "string"
+                  },
+                  "op": {
+                    "type": "string",
+                    "enum": [
+                      "eq",
+                      "in",
+                      "prefix",
+                      "range",
+                      "gt",
+                      "gte",
+                      "lt",
+                      "lte"
+                    ]
+                  },
+                  "value": {
+                    "type": "string"
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "maxItems": 64
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "number",
+                      "date"
+                    ]
+                  },
+                  "lower": {
+                    "type": "string"
+                  },
+                  "upper": {
+                    "type": "string"
+                  },
+                  "include_lower": {
+                    "type": "boolean"
+                  },
+                  "include_upper": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "column",
+                  "op"
+                ],
+                "additionalProperties": false
+              },
+              "minItems": 0,
+              "maxItems": 12
+            },
+            "group_by": {
+              "type": "string",
+              "description": "仅用于分列统计。问指定类别的合计时，以 filters 限定所选类别，取 all 的对应指标。"
+            },
+            "metrics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "description": "count 计行，count_distinct 按列去重。返回的 nonempty_rows 为非空行数，known 为已知不同值数，missing 为缺值行数，count 为 null 表示完整去重数未知。计行只写 {\"op\":\"count\"}。求和示例 {\"op\":\"sum\",\"column\":\"金额\"}，avg 同理。min、max 加 kind。仅 count_distinct 使用 scope，须传 column 和 scope，all 为全体去重，group 为组内去重且需 group_by。两者都要时同一列分别传两个指标。数值按组及总体自动计算，单位独立成列可加 unit_column 并按单位分组，不合并不同单位。日期须明确到年月日。",
+                "properties": {
+                  "op": {
+                    "type": "string",
+                    "enum": [
+                      "count",
+                      "count_distinct",
+                      "sum",
+                      "avg",
+                      "min",
+                      "max"
+                    ]
+                  },
+                  "column": {
+                    "type": "string"
+                  },
+                  "unit_column": {
+                    "type": "string",
+                    "description": "与数值列对应的单位或币种列名。仅用于 sum、avg 和数值 min、max。单位缺失或不一致时该指标不可用。"
+                  },
+                  "scope": {
+                    "type": "string",
+                    "description": "仅 count_distinct 必填，其他指标禁止传入。",
+                    "enum": [
+                      "all",
+                      "group"
+                    ]
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "number",
+                      "date"
+                    ]
+                  }
+                },
+                "required": [
+                  "op"
+                ],
+                "additionalProperties": false
+              },
+              "minItems": 1,
+              "maxItems": 8
+            }
+          },
+          "required": [
+            "expected_version",
+            "metrics"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -163,7 +300,7 @@
   },
   {
     "name": "calculate",
-    "description": "计算数值时必须使用此工具，不要自行估算。支持十进制四则运算、取余、乘方（^ 或 **）、科学计数法、括号；平方根 sqrt(x)、pow(x,y)、abs、round(x[,小数位数])、floor、ceil、trunc/int、sign、min/max；ln、log10、log(x)（以10为底）、log(base,x)、exp；sin/cos/tan（弧度）、radians/degrees，以及 pi、e 常量。结果为十进制字符串，最多28位小数；科学函数为近似值，运算可能舍入。不执行代码或变量赋值。",
+    "description": "纯计算或从已核实的值继续计算比率、差额等时必须使用此工具，不要估算。已有统计结果无需重算。不同来源对同一范围和期间的同一指标提供的冲突值禁止相加或平均，应分来源列值并引用。支持十进制四则运算、取余、乘方（^ 或 **）、科学计数法、括号；平方根 sqrt(x)、pow(x,y)、abs、round(x[,小数位数])、floor、ceil、trunc/int、sign、min/max；ln、log10、log(x)（以10为底）、log(base,x)、exp；sin/cos/tan（弧度）、radians/degrees，以及 pi、e 常量。结果为十进制字符串，最多28位小数；科学函数为近似值，运算可能舍入。不执行代码或变量赋值。",
     "inputSchema": {
       "type": "object",
       "properties": {

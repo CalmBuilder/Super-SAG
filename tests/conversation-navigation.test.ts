@@ -21,6 +21,7 @@ beforeEach(async()=>{
  invoke.mockImplementation(async(command,args)=>{
   if(command==='get_settings')return{theme:'light',start_page:'ask',editor_size:15,answer:{model:'test',models:['test']}};
   if(command==='list_conversations')return structuredClone(history.filter(conversation=>!conversation.deleted));
+  if(command==='list_roots')return[{path:'/notes',name:'notes',status:'ready',count:1,error:null}];
   if(command==='get_index_status')return{paused:false,tasks:[]};
   if(command==='edit_conversation'){
    const conversation=history.find(conversation=>conversation.id===args.id)!;
@@ -105,4 +106,37 @@ it('旧历史刷新不会覆盖已到达的新名称',async()=>{
  const newer=structuredClone(history);newer[1].title='最新名称';responses[1](newer);
  await vi.waitFor(()=>expect(sidebarItem('最新名称')).not.toBeNull());responses[0](structuredClone(history));await tick();await tick();
  expect(sidebarItem('最新名称')).not.toBeNull();expect(sidebarItem('架构讨论')).toBeNull();
+});
+
+it('重开使用最后一轮范围，切换到不限范围的会话会清除旧选择',async()=>{
+ history[0].messages.push({...message,question:'最后一轮',status:'stopped',scope:['/notes'],references:['/notes/a.md']});
+ events.get('history-changed')?.({payload:null});
+ await vi.waitFor(()=>expect(invoke.mock.calls.filter(([cmd])=>cmd==='list_conversations').length).toBeGreaterThan(1));
+ await tick();
+ sidebarItem('文档导入').click();
+ await vi.waitFor(()=>expect(button('.scope-button').textContent).toContain('notes'));
+ await home();sidebarItem('架构讨论').click();
+ await vi.waitFor(()=>expect(button('.scope-button').textContent).toContain('全部文件'));
+ await home();sidebarItem('文档导入').click();
+ await vi.waitFor(()=>expect(button('.scope-button').textContent).toContain('notes'));
+ const input=document.querySelector<HTMLTextAreaElement>('[aria-label="向你的文件提问"]')!;
+ input.value='继续分析';input.dispatchEvent(new Event('input',{bubbles:true}));await tick();
+ button('button.send').click();
+ await vi.waitFor(()=>expect(invoke.mock.calls.some(([cmd])=>cmd==='run_query')).toBe(true));
+ const args=invoke.mock.calls.find(([cmd])=>cmd==='run_query')![1];
+ expect(args.query).toMatchObject({scope:['/notes'],references:[]});
+});
+
+it('历史目录失效时必须重选，不得自动在全部文件发问',async()=>{
+ history[0].messages[0].scope=['/gone'];
+ events.get('history-changed')?.({payload:null});
+ await vi.waitFor(()=>expect(invoke.mock.calls.filter(([cmd])=>cmd==='list_conversations').length).toBeGreaterThan(1));
+ await tick();
+ sidebarItem('文档导入').click();
+ await vi.waitFor(()=>expect(button('.scope-button').textContent).toContain('选择查询范围'));
+ const input=document.querySelector<HTMLTextAreaElement>('[aria-label="向你的文件提问"]')!;
+ input.value='再核对一遍';input.dispatchEvent(new Event('input',{bubbles:true}));await tick();
+ button('button.send').click();
+ await vi.waitFor(()=>expect(document.querySelector('[role="dialog"][aria-label="选择查询范围"]')).not.toBeNull());
+ expect(invoke.mock.calls.some(([cmd])=>cmd==='run_query')).toBe(false);
 });

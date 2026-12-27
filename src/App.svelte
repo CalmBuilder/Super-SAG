@@ -249,7 +249,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
  let saveFolderExpanded=new Set<string>(),saveFolderError='',saveNameNeeded=false;
  let saving=false;
  $:if(chooseSaveFolder&&!newDocumentFolder&&roots.length)newDocumentFolder=roots[0].path;
- let settingsOpen=false,settingsPage='general',scopeOpen=false,scope:string[]=[],scopeDraft:string[]=[],scopeExpanded=new Set<string>();
+ let settingsOpen=false,settingsPage='general',scopeOpen=false,scopeNeedsReview=false,scope:string[]=[],scopeDraft:string[]=[],scopeExpanded=new Set<string>();
  let quickSearchConfiguration:QuickSearchConfiguration|null=null;
  let quickSearchHintDismissed=localStorage.getItem('sag.quick-search-hint.dismissed')==='1';
  $:if(!web&&view==='search'&&!searched&&!settingsOpen&&!quickSearchHintDismissed)void api<QuickSearchConfiguration>('get_quick_search').then(value=>quickSearchConfiguration=value).catch(e=>notify($t(String(e))));
@@ -262,7 +262,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
  let renameId='',renameTitle='',renameError='',renaming=false,leave:((value:boolean)=>void)|null=null,loading=true,error='';
  let editingMessage:number|null=null,editingText='',retryIndex:number|null=null,messageInput:HTMLTextAreaElement;
  const mac=/Mac/i.test(navigator.userAgent);
- $:scopeLabel=scope.length===0?$t("全部文件"):scope.length===1?(basename(scope[0])):$t("{value0} 个文件夹",{value0:scope.length});
+ $:scopeLabel=scopeNeedsReview?$t("选择查询范围"):scope.length===0?$t("全部文件"):scope.length===1?(basename(scope[0])):$t("{value0} 个文件夹",{value0:scope.length});
  // Show subscriptions beside the library without adding another indexed root.
  $:activeCache=removedPaths.size?Object.fromEntries(Object.entries(cache).map(([path,entries])=>[path,entries.filter(entry=>!removedPaths.has(entry.path))])):cache;
  let folderIcons=new Map<string,string>();
@@ -357,7 +357,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
  }
  function clearConversationState(){historyRequest++;closeNotice();conversations=[];historySearchOpen=false;conversation=null;pending=null;renderedAnswers={};ask='';resetDraftPhotos();references=[];source=null;helpMode=false;editingMessage=null;retryIndex=null;askJob='';cancellingAsk='';askBusy=false;askStage='';askSearchProgress=null;askSearchCount=0;askHeartbeatCount=0;activeToolId='';error='';toolApproval=null;localStorage.removeItem('sag.history.scroll');localStorage.removeItem('sag.assistant.history.scroll');}
  function closeNotice(){clearTimeout(noticeTimer);toast='';undo=null;}
- function clearFoldersState(){nextDocumentReadRequest();refreshGeneration++;refreshPending=false;roots=[];files=[];savedRemovals=new Set();scope=[];references=[];expanded=new Set();scopeExpanded=new Set();cache={};selected='';indexProgress=null;indexTasks=[];conversionStates=[];failedIndexFiles=0;failedIndexRetryError='';failedIndexDocuments=[];retryDocuments=[];retryCycleActive=false;recentIndexedFiles=[];workspaceSnapshotLoaded=false;if(view==='files')view='ask';}
+ function clearFoldersState(){nextDocumentReadRequest();refreshGeneration++;refreshPending=false;roots=[];files=[];savedRemovals=new Set();scopeNeedsReview=false;scope=[];references=[];expanded=new Set();scopeExpanded=new Set();cache={};selected='';indexProgress=null;indexTasks=[];conversionStates=[];failedIndexFiles=0;failedIndexRetryError='';failedIndexDocuments=[];retryDocuments=[];retryCycleActive=false;recentIndexedFiles=[];workspaceSnapshotLoaded=false;if(view==='files')view='ask';}
  function scheduleNotice(){clearTimeout(noticeTimer);if(!toast||document.hidden||document.querySelector('#notice:hover, #notice:focus-within'))return;noticeTimer=setTimeout(closeNotice,undo?8000:3000);}
  function notify(message:string,action:(()=>Promise<void>)|null=null){toast=message;undo=action;scheduleNotice();}
  let refreshGeneration=0,refreshPending=false,refreshRunning:Promise<void>|null=null,appDisposed=false;
@@ -444,7 +444,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
     applyIndexStatus(nextStatus);
     if(indexProgress&&!nextStatus.tasks.some(task=>task.path===indexProgress?.path)&&!nextRoots.some(root=>root.path===indexProgress?.path&&root.status==='indexing'))indexProgress=null;
     expanded=new Set([...expanded].filter(path=>included(path)&&nextRoots.some(root=>inside(path,root.path))));scopeExpanded=new Set([...scopeExpanded].filter(included));
-    scope=scope.filter(included);references=references.filter(included);
+    retainScope(included);references=references.filter(included);
     const nextCache=Object.fromEntries(Object.entries(cache).filter(([path])=>included(path)));
     let cacheChanged=Object.keys(nextCache).length!==Object.keys(cache).length;
     for(const [path,rows] of entries){const stable=stableRows(cache[path]??[],rows,entry=>entry.path);if(stable!==cache[path]){nextCache[path]=stable;cacheChanged=true;}}
@@ -717,7 +717,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
   if(!noteDetail||!await protect())return;
   const detail=noteDetail;
   await stop('ask');editingMessage=null;conversation=null;pending=null;draft=null;readOnlyDoc=null;noteDetail=null;
-  resetDraftPhotos();ask=detail.summary.question;scope=normalizeScope(detail.summary.scope??[]);references=[];view='ask';
+  resetDraftPhotos();ask=detail.summary.question;scopeNeedsReview=false;scope=normalizeScope(detail.summary.scope??[]);references=[];view='ask';
   await tick();askInput?.focus({preventScroll:true});
  }
  async function openNote(path:string){await edit(path);}
@@ -803,7 +803,28 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
  }
  function scopeShow(){scopeDraft=[...scope];scopeExpanded=new Set(expanded);scopeOpen=true;menu=null}
  function scopeCheck(path:string){scopeDraft=scopeDraft.some(p=>inside(path,p))?scopeDraft.filter(p=>!inside(path,p)&&!inside(p,path)):normalizeScope([...scopeDraft,path]);}
- async function applyScope(){await stop();scope=normalizeScope(scopeDraft);scopeOpen=false;searched=false;results=[];summaryText='';summaryError='';summaryEvidence=[];summaryContext=null;}
+ // Empty scope means all files. Never turn a lost selection into an implicit broad query.
+ function retainScope(keep:(path:string)=>boolean){
+  const next=scope.filter(keep);
+  if(next.length!==scope.length){scopeNeedsReview=true;scope=next}
+ }
+ function setQueryScope(next:string[],needsReview=false){
+  scope=normalizeScope(next);scopeNeedsReview=needsReview;
+  searched=false;results=[];summaryText='';summaryError='';summaryEvidence=[];summaryContext=null;
+ }
+ async function applyScope(){await stop();setQueryScope(scopeDraft);scopeOpen=false;}
+ function restoreHistoryScope(chat:Conversation){
+  const saved=chat.messages.at(-1)?.scope??[];
+  const available=saved.filter(path=>{
+   if(!path)return false;
+   return roots.some(root=>root.path===path)
+    || files.some(file=>inside(file.source_path??file.path,path))
+    || cache[dirname(path)]?.some(entry=>entry.path===path);
+  });
+  if(available.length!==saved.length || scopeNeedsReview || scope.length!==available.length || available.some((p,i)=>scope[i]!==p)){
+   setQueryScope(available,available.length!==saved.length);
+  }
+ }
  async function beginRename(path:string,file:boolean){
   if(movableFolder(path)&&await protect()){renameFile=file;renamePath=path}
  }
@@ -906,7 +927,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
   const menuHeight=items.length*38+items.filter(item=>item.separatorBefore).length*7+12;
   const trigger=(e.target as Element).closest<HTMLElement>('button')||(e.currentTarget as HTMLElement).querySelector<HTMLElement>('button')!;const rect=trigger.getBoundingClientRect();menu={x:Math.min(e.clientX||rect.left,innerWidth-240),y:Math.max(8,Math.min((e.clientY||rect.bottom)+8,innerHeight-menuHeight)),trigger,items,entryPath:path};
  }
- async function folderQuery(path:string,next:string,file=false){if(!await protect())return false;nextDocumentReadRequest();await stop(next==='ask'?'ask':'search');if(next==='ask'){helpMode=false;editingMessage=null;conversation=null;pending=null;ask='';resetDraftPhotos();references=file?[path]:[];draft=null;error='';}scope=[path];searched=false;view=next;menu=null;await tick();if(next==='ask')askInput?.focus();else searchInput?.focus();return true;}
+ async function folderQuery(path:string,next:string,file=false){if(!await protect())return false;nextDocumentReadRequest();await stop(next==='ask'?'ask':'search');if(next==='ask'){helpMode=false;editingMessage=null;conversation=null;pending=null;ask='';resetDraftPhotos();references=file?[path]:[];draft=null;error='';}scopeNeedsReview=false;scope=[path];searched=false;view=next;menu=null;await tick();if(next==='ask')askInput?.focus();else searchInput?.focus();return true;}
  async function askDocument(question:string){
   let path=(draft??readOnlyDoc??largeDoc)!.path;
   if(draft?.is_new){if(!await save())return;path=draft!.path;}
@@ -1055,7 +1076,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
    }
    files=files.filter(item=>!outputs.has(item.path));
   }
-  scope=scope.filter(p=>!excluded(p));
+  retainScope(p=>!excluded(p));
   references=references.filter(p=>!excluded(p));
   expanded=new Set([...expanded].filter(p=>!affected(p)));
   scopeExpanded=new Set([...scopeExpanded].filter(p=>!affected(p)));
@@ -1279,6 +1300,7 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
   if(composing||performance.now()-compositionEndedAt<100)return;
   if(kind==='ask'&&!retry&&pendingPhotoUploads>0)return;
   const askingHelp=kind==='ask'&&helpMode;
+  if(!askingHelp&&!retry&&scopeNeedsReview){scopeShow();return}
   const attached=kind==='ask'&&!askingHelp?(retry?retry.message.images??[]:askImages):[];
   const queryScope=askingHelp?[]:retry?.message.scope??scope;
   const queryReferences=kind==='ask'&&!askingHelp?(retry?.message.references??references):[];
@@ -1473,7 +1495,9 @@ let previewDocument:Document|null=null,previewInitialMatch=0,previewLoading=fals
   }catch(e){trace.cancel();if(request===previewRequest)previewError=$t(String(e))}
   finally{if(request===previewRequest)previewLoading=false}
  }
- async function chooseHistory(c:Conversation){if(conversation?.id===c.id||askBusy||cancellingAsk||!await protect())return;nextDocumentReadRequest();editingMessage=null;await stop('ask');chatScrollKey++;view='ask';draft=null;conversation=c;helpMode=isAssistantConversation(c);pending=null;references=[];ask='';resetDraftPhotos();mention=false;source=null;error='';}
+ async function chooseHistory(c:Conversation){if(conversation?.id===c.id||askBusy||cancellingAsk||!await protect())return;nextDocumentReadRequest();editingMessage=null;await stop('ask');chatScrollKey++;view='ask';draft=null;conversation=c;helpMode=isAssistantConversation(c);
+  if(!helpMode)restoreHistoryScope(c);
+  pending=null;references=[];ask='';resetDraftPhotos();mention=false;source=null;error='';}
  function setReasoning(value:ReasoningEffort|null){if(!settings)return;const model=settings.answer.model;const profile=settings.model_profiles?.[model]??{system_prompt:'',sag2_enabled:true,mcp_servers:[],mcp_tools:{}};settings={...settings,model_profiles:{...settings.model_profiles,[model]:{...profile,reasoning_effort:value}}};}
  async function changeReadingSize(size:number){
   await api('save_settings',{settings:{...settings,editor_size:size},answerKey:'',jevKey:'',mcpCredentials:{}});
