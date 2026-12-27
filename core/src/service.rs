@@ -1441,12 +1441,8 @@ async fn execute_query(
         Err(e) => {
             if let Some(c) = &mut conversation {
                 let m = c.messages.last_mut().unwrap();
-                m.status = if cancel.is_cancelled() {
-                    "stopped"
-                } else {
-                    "failed"
-                }
-                .into();
+                m.status = if cancel.is_cancelled() { "stopped" } else { "failed" }.into();
+                agent::discard_interrupted_statistics(m);
                 m.error = Some(e.to_string());
                 if let Some(context) = &mut m.context {
                     context.elapsed_ms = Some(started.elapsed().as_millis() as u64);

@@ -178,9 +178,9 @@ impl McpSession {
                 let schema = std::sync::Arc::make_mut(&mut tool.input_schema);
                 if let Some(path) = schema.get_mut("properties").and_then(|properties| properties.get_mut("path")) {
                     path["description"] = if tool.name.as_ref() == "read" {
-                        json!("文件 ID，优先使用 list、grep 或 search 返回的 path 值。")
+                        json!("本轮授权文件 ID。不能使用目录或租户 ID。已知可直接使用，否则按需从 list、grep 或 search 返回的 path 定位。")
                     } else {
-                        json!("可选的文件 ID，只能缩小当前授权范围。省略使用当前范围。")
+                        json!("当前选择的目录范围已自动生效，查询该范围时省略 path。只能用已确认的文件 ID 进一步缩小范围，不能传目录或租户 ID。")
                     };
                 }
                 tool
@@ -209,6 +209,7 @@ impl McpSession {
             .get(name)
             .context("模型请求了未绑定的 MCP 工具")?;
         if let Some(scoped) = self.tenant_tools.as_ref().filter(|_| tool.builtin) {
+            let aggregate = tool.name == "read" && arguments.get("aggregate").is_some();
             let result = tokio::select! {
                 _ = cancel.cancelled() => bail!("已停止"),
                 result = tokio::time::timeout(Duration::from_secs(self.timeout), scoped.call(&tool.name, arguments)) => result.context("MCP 工具调用超时")?,
@@ -216,7 +217,17 @@ impl McpSession {
             let output = match result {
                 Ok(value) => CallToolResult::structured(crate::sag_mcp::tool_result(value)),
                 Err(error) => {
-                    let message = if error.is::<crate::models::DecisionRequestError>() {
+                    let message = if let Some(problem) = error.downcast_ref::<crate::text::table::aggregate::Problem>() {
+                        if problem.0 == crate::text::table::aggregate::STALE.0 {
+                            return Err(error);
+                        }
+                        problem.0
+                    } else if aggregate {
+                        // Only a revalidated, typed statistics diagnostic may go
+                        // back to the model. Lost access, a missing file, or an
+                        // unverified revision must end this turn identically.
+                        return Err(crate::enterprise::control::stale());
+                    } else if error.is::<crate::models::DecisionRequestError>() {
                         "检索评分服务不可用。"
                     } else {
                         "当前范围内无法完成本次工具调用。"

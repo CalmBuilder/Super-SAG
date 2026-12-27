@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import {expect,it} from 'vitest';
-import {renderAnswer} from '../src/lib/markdown';
+import {renderAnswer,renderCitations} from '../src/lib/markdown';
 import type {Candidate} from '../src/lib/types';
 
 const source:Candidate={id:1,document_id:1,path:'/notes/a.md',title:'a.md',heading:'',content:'原文',start_line:1,end_line:1,source_ranges:[[1,1]],source_spans:[],bm25:0,score:1,order:0,hash:'a'};
@@ -51,4 +51,31 @@ it('resolves Markdown links defined after a tool call',()=>{
  const doc=new DOMParser().parseFromString(result.events[0].html,'text/html');
  expect(doc.querySelector('a')?.getAttribute('href')).toBe('https://example.com/guide');
  expect(doc.querySelector('a')?.textContent).toBe('资料');
+});
+
+it('keeps the final citation column when the answer omits its separator cell',()=>{
+ const table='| item | value | ref |\n|---|---:|\n| A | 10 | [1] |\n| B | 20 | [2][3] |';
+ const doc=new DOMParser().parseFromString(renderAnswer(table,evidence).html,'text/html');
+ expect(renderAnswer(table,evidence).html).toBe(renderAnswer(table.replace('|---|---:|','|---|---:|---|'),evidence).html);
+ expect([...doc.querySelectorAll('.citation')].map(b=>b.getAttribute('data-citation'))).toEqual(['0','1','2']);
+ const code=renderAnswer('```text\n'+table+'\n```',evidence);
+ expect(code.html).toContain('|---|---:|');
+ expect(code.sources).toEqual([]);
+});
+
+it('keeps row references outside an otherwise complete table without changing its values',()=>{
+ const table='| row | amount |\n|---|---:|\n| R1 | 10 |[1]\n| R2 | 20 | [2][3] |';
+ const normalized=table.replace('amount |','amount | |').replace('---:|','---:|---|');
+ const result=renderAnswer(table,evidence);
+ expect(result.html).toBe(renderAnswer(normalized,evidence).html);
+ const doc=new DOMParser().parseFromString(result.html,'text/html');
+ expect([...doc.querySelectorAll('.citation')].map(el=>el.getAttribute('data-citation'))).toEqual(['0','1','2']);
+ expect(renderAnswer('```\n'+table+'\n```',evidence).sources).toEqual([]);
+});
+
+it('does not invent a citation column for mixed, escaped, or out-of-range cells',()=>{
+ for(const row of ['| R2 | 20 |','| R2 | 20 | [2] note','| R2 | 20 | [0]','| R2 | 20 | [99]','| R2 | 20 | `[2]`','| R2 | A\\|B | [2]']){
+  const input='| row | amount |\n|---|---:|\n| R1 | 10 |[1]\n'+row;
+  expect(renderAnswer(input,evidence).html).toBe(renderCitations(input,input,evidence.length,i=>i+1).body.innerHTML);
+ }
 });

@@ -440,6 +440,17 @@ fn api_error(error: anyhow::Error) -> ApiError {
             message,
         );
     }
+    // Only the fixed stale-revision diagnostic may cross this boundary.
+    // Authorization failures above must keep their original classification.
+    if error.downcast_ref::<crate::text::table::aggregate::Problem>()
+        .is_some_and(|p| p.0 == crate::text::table::aggregate::STALE.0)
+    {
+        return ApiError::new(
+            StatusCode::CONFLICT,
+            "statistics_source_changed",
+            crate::text::table::aggregate::STALE.0,
+        );
+    }
     if error.is::<crate::models::DecisionRequestError>() {
         eprintln!("企业检索模型请求失败：{error:#}");
         return ApiError::new(
@@ -450,6 +461,24 @@ fn api_error(error: anyhow::Error) -> ApiError {
     }
     eprintln!("企业请求失败：{error:#}");
     ApiError::internal("企业操作失败")
+}
+
+#[cfg(test)]
+mod statistics_error_tests {
+    use super::*;
+
+    #[test]
+    fn only_typed_stale_statistics_report_a_source_change() {
+        use crate::text::table::aggregate::STALE;
+        let error = api_error(anyhow::Error::new(STALE).context("private path"));
+        assert_eq!(error.status, StatusCode::CONFLICT);
+        assert_eq!(error.code, "statistics_source_changed");
+        assert_eq!(error.message, STALE.0);
+        let unrelated = api_error(anyhow::anyhow!("{}", STALE.0));
+        assert_eq!(unrelated.code, "internal_error");
+        assert_eq!(api_error(control::stale()).code, "scope_changed");
+        assert_eq!(api_error(control::denied()).code, "forbidden");
+    }
 }
 
 fn https_authority(http: &Http, host: &str) -> bool {

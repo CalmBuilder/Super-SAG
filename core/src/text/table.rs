@@ -3,6 +3,9 @@ use regex::Regex;
 use std::{ops::Range, sync::LazyLock};
 
 mod html;
+mod counts;
+pub(crate) mod aggregate;
+pub(crate) use counts::count_groups;
 
 pub(crate) struct Table {
     pub start: usize,
@@ -30,6 +33,15 @@ impl Table {
         let index = self.rows.partition_point(|row| row.end <= start);
         let row = self.rows.get(index)?;
         (row.start <= start && end <= row.end).then_some(index)
+    }
+
+    /// Group labels inferred for retrieval are not evidence of a value in a
+    /// converted workbook cell. Keep its actual text and its original row span.
+    pub(crate) fn excel_row_evidence(&self, source: &str, index: usize) -> String {
+        if self.group_labels.get(index).is_some_and(Option::is_some) {
+            return format!("{}\n{}", self.header, &source[self.rows[index].clone()]);
+        }
+        self.content(source, index..index + 1)
     }
 
     pub fn content(&self, source: &str, rows: Range<usize>) -> String {
@@ -219,4 +231,17 @@ pub(super) fn parse_in_ranges(source: &str, path: &std::path::Path, allowed: &[(
     tables.append(&mut html_tables);
     tables.sort_unstable_by_key(|table| table.start);
     tables
+}
+
+#[cfg(test)]
+mod row_evidence_tests {
+    #[test]
+    fn converted_excel_row_keeps_empty_label_while_search_retains_its_context() {
+        let source = "| Category | n |\n| --- | --- |\n| A | 10 |\n|  | 20 |\n";
+        let tables = super::parse(source, std::path::Path::new("sample.xlsx.md"));
+        let table = &tables[0];
+        assert!(table.content(source, 1..2).ends_with("|A| 20 |"));
+        assert!(table.excel_row_evidence(source, 1).ends_with("|  | 20 |"));
+        assert_eq!(table.excel_row_evidence(source, 0), table.content(source, 0..1));
+    }
 }

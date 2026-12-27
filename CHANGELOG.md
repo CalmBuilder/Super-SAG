@@ -1,5 +1,17 @@
 # 更新日志 / Changelog
 
+## 0.1.9
+
+- **表格统计** 支持按条件筛选、分组和去重，核对合计、平均值、极值和并列记录。区分非空行、不同编号和缺失编号。对转换后丢失标签的数字汇总行增加交叉核对，减少重复计入。
+- **问答与引用** 分开呈现不同口径和冲突来源，提醒助手避免将同一指标的冲突值相加。改进表格引用的显示、追问依据和版本校验。
+- **范围限制** 统计以当前可读的转换正文为准。多层表头、缺少单位或无法区分明细和汇总时，仍需核对原表。
+
+### English
+
+- **Spreadsheet statistics** Filter, group and deduplicate rows. Check totals, averages, extremes and ties. Distinguish filled rows, distinct identifiers and missing values. Cross-check numeric totals that lost their labels during conversion.
+- **Answers and citations** Separate conflicting reports and different definitions. Instruct the assistant to avoid adding conflicting figures for one measure. Improve table citations, follow-up evidence and revision checks.
+- **Scope** Statistics use the readable indexed conversion. Check the original for ambiguous headers, units and totals.
+
 ## 0.1.8
 
 - **阅读外观** 在 Markdown 预览中调整主题、字号和宽度。按账户和目录权限继续访问企业资料。

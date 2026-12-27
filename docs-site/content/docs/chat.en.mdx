@@ -53,7 +53,7 @@ Expand the processing summary to inspect grouped searches, document reads and to
 
 While content is being generated, the page follows the latest output, including the transition from retrieval to the answer. Scrolling up with a mouse wheel or trackpad pauses following and preserves your reading position. Scrolling back to the bottom resumes following.
 
-Answers display Markdown headings, tables, block quotes, ordered and unordered lists, task lists, links and code blocks. Wide tables and code blocks scroll horizontally, and citation numbers remain clickable.
+Answers display Markdown headings, tables, block quotes, ordered and unordered lists, task lists, links and code blocks. Wide tables and code blocks scroll horizontally, and citation numbers remain clickable. If the separator row is missing its final cell and every data row ends with a column of citation numbers, the answer keeps those citations clickable.
 
 ![Markdown tables, quotes and lists in answers](/images/product-answer-markdown-en.png)
 
@@ -87,7 +87,33 @@ Click a citation number to open the full document in the side panel, automatical
 
 To check an Excel answer, open a citation and use the column labels and a value such as a record ID to find the entry in the workbook. Each citation number opens its supporting evidence.
 
-For totals or grouped results calculated from individual rows, the app asks the model to cite each contributing row beside the result. For a single value, check the row containing that value. Models can omit citations, so compare the filters and cited records with the workbook.
+For one Excel table, the assistant can count rows by category and count distinct identifiers within each category. It can read or group a known file directly and look up the file or its headers when needed.
+
+One order can span several rows. When you ask how many orders there are, the assistant tries to count distinct order IDs and report the row count separately if it differs. If you ask only for rows, it counts rows. If the source or question makes clear that each row represents a separate item, the assistant can count rows and explain that basis. People can share a name, so names alone cannot establish a headcount.
+
+Check how many rows contain an ID and how many distinct IDs appear. For example, suppose three of four rows contain IDs and two of those rows share one ID. There are two known distinct IDs and one row with a missing ID. The full distinct count remains unknown.
+
+You can ask for a combined total, a breakdown by group, or both. For example, “How many completed rows are in groups A and B combined?” and “How many completed rows are in each of groups A and B?” use the same filters. Grouping alone can leave other categories in the total. Check which groups the filter includes. The same ID can appear in more than one group. Count distinct IDs across the selected rows to find the overall number of orders. Adding the group counts can count an order twice. Check whether the answer gives row counts, distinct IDs within each group, or distinct IDs across the entire selection. A blank category leaves the group unknown.
+
+When detail rows are identifiable, you can filter by an exact value, a set of values, a text prefix, or a numeric or date range before counting, grouping or deduplicating. For example, ask “How many completed order lines were there this month, and how many unique order IDs?” An ID in several channels counts once overall. A blank category is separate from the limit of 32 nonblank categories. If IDs are missing, the known count is partial. A missing ID could belong to an existing item or a new one. Check the known ID count and the number of rows with missing IDs for each group. Subtracting distinct IDs from rows cannot tell you how many IDs repeat.
+
+When a separate column specifies a unit or currency, say which column applies to the values. Full-table statistics check a specified unit column and recognize common headings such as “Unit” and “Currency”. Totals, averages and numeric extremes across different units are unavailable. You can still request separate results by unit. Check the original table if the unit is unclear.
+
+Use the displayed cell text for an exact match, including literal characters such as the vertical bar in <code>A|B</code>. When the assistant reads an Excel row directly, its citation preserves a blank first cell in the converted text, even if the previous row has a category. A note saying “Total” alone does not establish a summary row. A recalculation checks the final total against the detail rows and withholds full-table statistics if their boundaries are uncertain.
+
+You can also total or average numbers in one unit and compare numeric or date extremes. Calculations use the displayed values in the converted table. Averages exclude blanks and include zeros. An unrecognized nonblank value makes the affected measure unavailable. Only some of the tied records may be shown.
+
+A conversion may lose a total label. Conditional statistics can exclude a numeric last row when a text field populated in every detail row is blank there, every remaining value equals its column sum, and at least two different nonzero totals agree. If only some totals can be verified, check the detail range before using the result.
+
+You can also give a single comparison such as “amount greater than 10”. The assistant can present different supported counting methods side by side. When reports disagree on the same measure for the same scope and period, the assistant is instructed to show each figure with its source and flag the conflict. Do not add or average those figures. Blank values cannot recover merged-cell relationships lost in conversion.
+
+If several records share an extreme value, check the total number of ties and how many records the result shows. Narrow the range to inspect other records. If two sources disagree and you need a single approved figure, the assistant may ask which approval applies.
+
+Full-table results use the readable converted text in the current index. If a table has multiple header rows, the conversion may leave a subheading in the data. If the total or blank group seems one row too high, compare the subheadings and the first data row with the original file. The citation opens the header. Check the conditions, units and identifier used. Further arithmetic, such as a percentage or difference, uses the calculator when enabled. A file listing does not include the version needed for statistics. If the assistant supplies a malformed placeholder before receiving a version, the app asks it to read the file and retry. No calculation runs with the placeholder. If a statistics request reports that the file version or readable scope changed, check your selected folders and ask again after indexing finishes. Check the scope if there are multiple tables, ambiguous fields or unclear totals.
+
+For a supported Excel table, the assistant can check the entire table without reading every page. If an answer covers only some records, treat its earliest date or highest value as local to that selection. When you ask how a result was obtained, the assistant can refer to the previous tool outcomes. Use the current citations to check the original columns, filters and denominator.
+
+If you ask only for totals or counts by group, the assistant can omit the list of records. Statistics returned by a tool can cite the table header. When the assistant calculates a total from individual rows, the app asks it to cite each contributing row. For a single value or a record tied for a minimum or maximum, check the corresponding row. Models can omit citations, so compare the filters and cited records with the workbook.
 
 The file path appears in gray below the file name. Long paths are truncated; hover over the path to see it in full. If the cited passage has pictures, the side panel lists **Figures in this passage** at the top; select one to enlarge it.
 
@@ -118,6 +144,8 @@ When you open a note, the editor shows its status above the text. Each citation 
 States update whenever a source file is indexed or removed; **Check again** verifies immediately against the files on disk. Expanding the citation list lets you open the source, view the comparison or the saved text, and **Ask again** starts a new conversation with the note's question and scope. In the file list, notes carry a status dot, folders show how many notes need attention, and the filter can show only notes to review. Verification never calls a model.
 
 ## Manage conversations
+
+When you reopen a knowledge-base conversation, the composer restores the search scope of the last turn. Files mentioned with `@` are not automatically attached to the next question. You can change the scope before sending. If the saved selection is no longer available, choose a new scope. To search all available material, select **All files** and apply the change.
 
 Open history from the conversation list on the Q&A home. Use its search button to search titles and answers. Inside a conversation, the top back arrow returns to the list and lets you start a new question without removing history. The back button is disabled during generation; stop generation first. The sidebar always displays folders.
 
