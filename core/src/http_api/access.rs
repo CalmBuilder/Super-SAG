@@ -363,6 +363,22 @@ impl KeyScope {
         Ok((files, true))
     }
 
+    // A cached rank or indexed pathname is never evidence of current permission.
+    pub(super) fn allows_hit(
+        &self, store: &Store, selected: &[String], path: &Path, source: Option<&Path>,
+    ) -> bool {
+        let original = source.unwrap_or(path);
+        if !selected.iter().any(|dir| original.starts_with(dir))
+            || !store.indexed_path(original).is_ok_and(|actual| actual == original)
+            || self.check_document(store, original).is_err()
+        {
+            return false;
+        }
+        source.is_none() || (original.is_file() && path.is_file()
+            && store.indexed_path(path).is_ok_and(|actual| actual == path)
+            && store.conversion_source(path).is_ok_and(|current| current.as_deref() == Some(original)))
+    }
+
     pub(super) fn check_document(
         &self,
         store: &Store,

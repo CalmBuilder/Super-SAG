@@ -12,6 +12,7 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use sag_protocol::ApiAction;
+use crate::types::QuickSearchHit;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1034,7 +1035,7 @@ struct SearchExecution {
     original_paths: bool,
 }
 
-async fn search_with_store(
+async fn search_with_enterprise_scope(
     store: Arc<Store>,
     model_http: Arc<crate::model_http::ModelHttp>,
     data_dir: PathBuf,
@@ -1096,6 +1097,7 @@ async fn search_with_store(
         .map_err(ApiError::internal)?
     } else {
         let tools = SagTools {
+            created_files: None,
             store: store.clone(),
             http: model_http,
             data_dir,
@@ -1159,6 +1161,177 @@ async fn search_with_store(
             }
         }
         Ok((results,false))
+    }).await.map_err(ApiError::internal)??;
+    let output = json!({"request_id":id,"mode":input.mode,"elapsed_ms":started.elapsed().as_millis() as u64,"results":results,"truncated":truncated});
+    Ok(output)
+}
+
+async fn search_with_store(
+    store: Arc<Store>,
+    model_http: Arc<crate::model_http::ModelHttp>,
+    data_dir: PathBuf,
+    input: SearchRequest,
+    access: KeyScope,
+    cancel: CancellationToken,
+    started: Instant,
+    id: String,
+    execution: SearchExecution,
+) -> std::result::Result<Value, ApiError> {
+    if matches!(access, KeyScope::Enterprise { .. }) {
+        return search_with_enterprise_scope(store, model_http, data_dir, input, access, cancel, started, id, execution).await;
+    }
+    if input.query.trim().is_empty()
+        || input.query.chars().count() > 2000
+        || !(1..=100).contains(&input.limit)
+        || !matches!(input.mode.as_str(), "deep" | "fast")
+    {
+        return Err(ApiError::bad("query 需为 1–2000 个字符，mode 为 deep 或 fast，limit 范围 1–100"));
+    }
+    let scope_store = store.clone();
+    let paths = input.paths.clone();
+    let exclude = input.exclude.clone();
+    let selection = access.clone();
+    let fast = input.mode == "fast";
+    let (directories, scope, files_only) = tokio::task::spawn_blocking(move || {
+        let directories = selection.resolve(&scope_store, &paths)?;
+        if fast { return Ok::<_, ApiError>((directories, Vec::new(), false)); }
+        let (scope, files_only) = selection.search_scope(&scope_store, &directories, &exclude)?;
+        Ok::<_, ApiError>((directories, scope, files_only))
+    }).await.map_err(ApiError::internal)??;
+    let settings = store.settings().map_err(ApiError::internal)?;
+    let jev_configured = !settings.jev.model.trim().is_empty()
+        && (settings.jev.auth_mode == crate::types::ModelAuthMode::None
+            || crate::models::has_secret(&data_dir, "jev").map_err(ApiError::internal)?);
+    if input.mode == "deep" && !jev_configured {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "decision_not_configured",
+            "请先配置决策模型",
+        ));
+    }
+    let hits = if directories.is_empty() {
+        vec![]
+    } else if input.mode == "fast" {
+        let store = store.clone();
+        let access = access.clone();
+        let directories = directories.clone();
+        let cancel = cancel.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut hits = Vec::new();
+            for page in 1.. {
+                let (ranked, more) = store.quick_search_checked(
+                    &input.query, &directories, &input.exclude, page, input.limit, &cancel,
+                    |path, source| access.allows_hit(&store, &directories, path, source),
+                )?;
+                hits.extend(ranked.hits.into_iter().take(input.limit - hits.len()));
+                if hits.len() == input.limit || !more { break; }
+            }
+            Ok::<_, anyhow::Error>(hits)
+        }).await.map_err(ApiError::internal)?.map_err(ApiError::internal)?
+    } else if scope.is_empty() {
+        vec![]
+    } else {
+        let tools = SagTools {
+            created_files: None,
+            store: store.clone(),
+            http: model_http,
+            data_dir,
+            settings,
+            scope: scope.clone(),
+            references: vec![],
+            enabled: vec!["search".into()],
+            cancel: cancel.clone(),
+            progress: Arc::new(|_, _, _| {}),
+        };
+        let allowed = |c: &crate::types::Candidate| {
+            access.allows_hit(&store, &directories, Path::new(&c.path), c.source_path.as_deref().map(Path::new))
+        };
+        let operation = tools.search_files(&input.query, files_only, Some(&allowed));
+        let output = tokio::select! {
+            _ = cancel.cancelled() => return Err(ApiError::stopped()),
+            result = operation => result.map_err(|e| {
+                if e.downcast_ref::<crate::models::DecisionRequestError>().is_some() {
+                    ApiError::new(StatusCode::BAD_GATEWAY, "decision_request_failed", e)
+                } else { ApiError::internal(e) }
+            })?
+        };
+        output.results.into_iter().filter(allowed).map(QuickSearchHit::Candidate).collect()
+    };
+    if cancel.is_cancelled() {
+        return Err(ApiError::stopped());
+    }
+    let (results, truncated) = tokio::task::spawn_blocking(move || {
+        access.validate(&store)?;
+        let canonical_dirs = directories.iter().map(|path| Path::new(path).canonicalize())
+            .collect::<std::io::Result<Vec<_>>>().map_err(ApiError::internal)?;
+        // Preserve the desktop's first-hit order. A file consumes one slot even
+        // when multiple passages or disjoint spans within a passage match.
+        let mut groups = indexmap::IndexMap::<String, Vec<_>>::new();
+        let mut names = vec![];
+        for hit in hits {
+            match hit {
+                QuickSearchHit::Candidate(c) => groups.entry(c.path.clone()).or_default().push(c),
+                QuickSearchHit::Entry(entry) => names.push(entry),
+            }
+        }
+        let mut results = vec![];
+        let mut bytes = 0;
+        let budget = sag_protocol::MAX_RESPONSE as usize - 1024;
+        for (path, candidates) in groups.into_iter().take(input.limit) {
+            if cancel.is_cancelled() { return Err(ApiError::stopped()); }
+            let document = store.document(Path::new(&path)).map_err(ApiError::internal)?;
+            let canonical = store.authorize(Path::new(&path)).map_err(ApiError::internal)?;
+            let source = document.source_path.as_deref()
+                .map(|path| store.authorize(Path::new(path))).transpose().map_err(ApiError::internal)?;
+            access.check_document(&store, source.as_deref().unwrap_or(&canonical))?;
+            if !canonical_dirs.iter().any(|dir| canonical.starts_with(dir) || source.as_ref().is_some_and(|p| p.starts_with(dir)))
+                || (files_only && !scope.contains(&path)) {
+                return Err(ApiError::internal("结果超出搜索范围"));
+            }
+            let lines = crate::text::Lines::new(&document.body);
+            let mut passages = vec![];
+            for candidate in candidates {
+                if document.hash != candidate.hash { return Err(ApiError::internal("文件已修改，请重新搜索")); }
+                let mut ranges: Vec<(usize, usize)> = vec![];
+                for span in candidate.source_spans {
+                    let (start, end) = (span.start_byte, span.end_byte);
+                    if let Some((_, previous_end)) = ranges.last_mut() {
+                        if start <= *previous_end || document.body[*previous_end..start].trim().is_empty() {
+                            *previous_end = (*previous_end).max(end);
+                            continue;
+                        }
+                    }
+                    ranges.push((start, end));
+                }
+                for (start, end) in ranges {
+                    let span = lines.span(&document.body, start, end);
+                    passages.push(json!({"heading":candidate.heading,"start_line":span.start_line,
+                        "end_line":span.end_line,"content":document.body[start..end]}));
+                }
+            }
+            let mut passages = passages.into_iter();
+            let Some(mut result) = passages.next() else { continue };
+            result["path"] = json!(path);
+            if passages.len() > 0 {
+                result["additional_matches"] = Value::Array(passages.collect());
+            }
+            bytes += serde_json::to_vec(&result).map_err(ApiError::internal)?.len() + 1;
+            if bytes > budget { return Ok((results, true)); }
+            results.push(result);
+        }
+        for entry in names {
+            let path = Path::new(&entry.path);
+            let indexed = store.indexed_path(path).map_err(ApiError::internal)?;
+            if !directories.iter().any(|dir| indexed.starts_with(dir)) {
+                return Err(ApiError::internal("结果超出搜索范围"));
+            }
+            access.check_document(&store, path)?;
+            let result = json!({"path":entry.path,"name":entry.name,"directory":entry.directory,"match_type":"name"});
+            bytes += serde_json::to_vec(&result).map_err(ApiError::internal)?.len() + 1;
+            if bytes > budget { return Ok((results, true)); }
+            results.push(result);
+        }
+        Ok((results, false))
     }).await.map_err(ApiError::internal)??;
     let output = json!({"request_id":id,"mode":input.mode,"elapsed_ms":started.elapsed().as_millis() as u64,"results":results,"truncated":truncated});
     Ok(output)

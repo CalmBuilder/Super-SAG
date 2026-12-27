@@ -1105,10 +1105,30 @@ export async function enterpriseOperation<T>(command: string, args: Record<strin
       }
       break
     }
+    case 'get_conversation':
     case 'list_conversations': {
       const chats = await scoped<Conversation[]>(scope, 'conversations')
       if(chats.some(chat=>chat.shared)&&!scope.shared.version)await loadShared(scope)
-      value = chats.map(chat => projectedChat(view,chat))
+      const visible=chats.map(chat => projectedChat(view,chat))
+      if(command==='get_conversation'){
+        const chat=visible.find(c=>c.id===args.id)
+        if(!chat)throw new Error('会话不存在或已失效')
+        value=chat
+      }else{
+        const query=String(args.query??'').toLowerCase().trim()
+        const offset=Number(args.offset??0)
+        value=visible.filter(c=>(args.help==null||c.messages.some(m=>m.help===true)===args.help)
+          && (!query||[c.title,...c.messages.flatMap(m=>[m.question,m.answer])].some(v=>v?.toLowerCase().includes(query))))
+          .slice(offset,args.limit==null?undefined:offset+Number(args.limit))
+      }
+      break
+    }
+    case 'set_conversations_deleted': {
+      if(!Array.isArray(args.ids)||typeof args.deleted!=='boolean')throw new Error('无效会话选择')
+      try{
+        for(const id of new Set(args.ids))await scoped(scope,'conversation/edit',{id,deleted:args.deleted})
+        value=null
+      }finally{emit('history-changed')}
       break
     }
     case 'clear_conversations':

@@ -980,6 +980,7 @@ async fn deep(
         return Err(Rejected(409, "decision_not_configured", "请先配置租户检索模型").into());
     }
     let tools = crate::sag_mcp::SagTools {
+            created_files: None,
         store: source_store,
         http: service.model_http(),
         data_dir: service.data_dir.clone(),
@@ -1577,6 +1578,7 @@ async fn answer(
     let access = Arc::new(access);
     let tools = crate::enterprise::tools::TenantTools::new(
         crate::sag_mcp::SagTools {
+            created_files: None,
             store: service.store.clone(),
             http: service.model_http(),
             data_dir: service.data_dir.clone(),
@@ -1620,6 +1622,7 @@ async fn answer(
             settings.timeout_secs,
             cancel,
             AgentOptions {
+                steering: None, spill_dir: None,
                 runtime: Some(&settings.runtime),
                 max_tool_calls: settings.max_tool_calls,
                 sag2_enabled: false,

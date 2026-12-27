@@ -613,7 +613,7 @@ pub fn content_figures_in_ranges(document: &Path, source: &str, ranges: &[(usize
     content_figures(document, &selected)
 }
 
-fn local_image_path(parent: &Path, raw: &str) -> Option<PathBuf> {
+pub(crate) fn local_image_path(parent: &Path, raw: &str) -> Option<PathBuf> {
     let raw = raw.trim().trim_matches(['<', '>']);
     let lowered = raw.to_ascii_lowercase();
     if raw.is_empty()

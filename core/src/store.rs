@@ -1,3 +1,5 @@
+#[path = "store_quick.rs"]
+mod quick;
 #[path = "store_scoped.rs"]
 mod scoped;
 pub(crate) use scoped::{ScopedRank, ScopedStatistics};
@@ -11,6 +13,8 @@ mod reindex_files;
 mod progressive;
 #[path = "store_conversion_storage.rs"]
 mod conversion_storage;
+#[path = "store_names.rs"]
+mod file_names;
 #[path = "store_folder_times.rs"]
 mod folder_times;
 #[path = "store_move.rs"]
@@ -38,6 +42,7 @@ use std::{
 // Leave room for source/decoded strings, chunk metadata, tokenization and vocabulary.
 const TEXT_PREPARATION_BUDGET: usize = 512 * 1024 * 1024;
 const SEARCH_PAGE_SIZE: usize = 20;
+const QUICK_RERANK_LIMIT: usize = 100;
 // Persisted by walk_entry so file-only recovery can distinguish directory errors.
 const DIRECTORY_READ_ERROR_PREFIX: &str = "无法读取目录：";
 const WATCH_LIMIT_ERROR: &str = "max_files_watch";
@@ -174,6 +179,7 @@ pub struct Store {
     query_path: PathBuf,
     runtime: Arc<RwLock<sag_protocol::runtime::RuntimeSettings>>,
     query_cache: Arc<Mutex<QueryCache>>,
+    names: Arc<Mutex<HashMap<PathBuf, Arc<file_names::Snapshot>>>>,
     folder_times: Arc<Mutex<folder_times::Cache>>,
     text_preparation: Arc<PreparationBudget>,
     enhancement_sources: Arc<Mutex<HashMap<String, Vec<(String, String, String)>>>>,
@@ -247,6 +253,7 @@ struct CandidateQuery {
 
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub(crate) struct JevResultKey {
+    pub result_mode: crate::retrieval::ResultMode,
     pub query: String,
     pub scope: Vec<String>,
     pub files_only: bool,
@@ -263,10 +270,31 @@ pub(crate) struct JevResultKey {
     pub early_exit_bits: Option<u64>,
 }
 
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct QuickQuery {
+    query: String,
+    directories: Vec<String>,
+    exclude: Vec<String>,
+    page: usize,
+    page_size: usize,
+    roots: Vec<String>,
+    removed: Vec<String>,
+    show_hidden: bool,
+    skipped: Vec<String>,
+}
+
+// Only the ordering and indexed offsets are reusable. Never cache file contents or grants.
+struct QuickRanking {
+    rows: Vec<(Option<Candidate>, Option<Entry>)>,
+    total: usize,
+    sources: Vec<std::sync::Weak<file_names::Snapshot>>,
+}
+
 #[derive(Default)]
 struct QueryCache {
     version: Option<i64>,
     entries: IndexMap<CandidateQuery, Vec<Candidate>>,
+    quick: IndexMap<QuickQuery, Arc<QuickRanking>>,
     jev_results: IndexMap<JevResultKey, (Vec<Candidate>, Vec<crate::retrieval::Trace>)>,
     hits: usize,
     misses: usize,
@@ -282,6 +310,7 @@ impl QueryCache {
         if self.version.is_some_and(|current| version < current) { return false; }
         if self.version != Some(version) {
             self.entries.clear();
+            self.quick.clear();
             self.jev_results.clear();
             self.rank_stats.clear();
             self.frequencies.clear();
@@ -417,13 +446,13 @@ fn hydrate_candidate(
             }
         }
     }
-    let lines: Vec<&str> = source
-        .split('\n')
-        .map(|l| l.trim_end_matches('\r'))
-        .collect();
     candidate.content = if !candidate.source_spans.is_empty() {
         text::source_content(source, &candidate.source_spans)
     } else {
+        let lines: Vec<&str> = source
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r'))
+            .collect();
         candidate.source_ranges
             .iter()
             .map(|(s, e)| lines[s - 1..*e].join("\n"))
@@ -558,6 +587,7 @@ impl Store {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
  CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',error TEXT);
  CREATE TABLE IF NOT EXISTS chat_imports(identity TEXT PRIMARY KEY,path TEXT NOT NULL,output_hash TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS custom_skill_files(name TEXT PRIMARY KEY,files TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS agent_artifact_settings(id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS agent_artifact_items(id TEXT PRIMARY KEY, stamp TEXT NOT NULL, digest TEXT, path TEXT, archive_digest TEXT);
  CREATE TABLE IF NOT EXISTS online_sources(id TEXT PRIMARY KEY, config TEXT NOT NULL, next_at INTEGER);
@@ -597,6 +627,7 @@ impl Store {
  CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY CHECK(id=1),value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS excel_index_settings(id INTEGER PRIMARY KEY CHECK(id=1),include_hidden_rows INTEGER NOT NULL CHECK(include_hidden_rows IN (0,1)));
  CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY,title TEXT NOT NULL,messages TEXT NOT NULL,updated INTEGER NOT NULL,deleted INTEGER NOT NULL DEFAULT 0);
+ CREATE INDEX IF NOT EXISTS conversation_history ON conversations(deleted,coalesce(json_extract(messages,'$[0].help'),0),updated DESC,id,title);
  CREATE TABLE IF NOT EXISTS drafts(path TEXT PRIMARY KEY,value TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS metadata(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS pending_search_refresh(document_id INTEGER PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE);
@@ -816,6 +847,7 @@ impl Store {
             query_path: path.to_path_buf(),
             runtime: Arc::new(RwLock::new(Default::default())),
             query_cache: Arc::new(Mutex::new(QueryCache::default())),
+            names: Arc::default(),
             folder_times: Arc::default(),
             text_preparation: PreparationBudget::new(TEXT_PREPARATION_BUDGET),
             enhancement_sources: Arc::new(Mutex::new(HashMap::new())),
@@ -836,6 +868,7 @@ impl Store {
             query_path: self.query_path.clone(),
             runtime: self.runtime.clone(),
             query_cache: self.query_cache.clone(),
+            names: self.names.clone(),
             folder_times: self.folder_times.clone(),
             text_preparation: self.text_preparation.clone(),
             enhancement_sources: self.enhancement_sources.clone(),
@@ -940,18 +973,22 @@ impl Store {
         let mut ids = HashSet::new();
         for server in &s.mcp_servers {
             crate::mcp::validate(server)?;
-            if !ids.insert(&server.id) {
+            if server.id == crate::local_tools::ID || !ids.insert(&server.id) {
                 bail!("MCP 服务 ID 重复")
             }
         }
+        crate::skills::validate(s)?;
         for profile in s.model_profiles.values() {
             if profile.mcp_servers.iter().any(|id| !ids.contains(id))
-                || profile.mcp_tools.keys().any(|id| id != crate::sag_mcp::ID && !ids.contains(id))
+                || profile.mcp_tools.keys().any(|id| id != crate::sag_mcp::ID && id != crate::local_tools::ID && !ids.contains(id))
             {
                 bail!("模型绑定的 MCP 服务不存在")
             }
             if profile.mcp_tools.get(crate::sag_mcp::ID).is_some_and(|tools| tools.iter().any(|tool| !crate::sag_mcp::NAMES.contains(&tool.as_str()))) {
                 bail!("模型绑定了未知的 SAG 工具")
+            }
+            if profile.mcp_tools.get(crate::local_tools::ID).is_some_and(|tools| tools.iter().any(|name| !crate::local_tools::NAMES.contains(&name.as_str()))) {
+                bail!("模型绑定了未知的本地工具")
             }
         }
         if !(1..=64).contains(&s.index_workers) {
@@ -976,8 +1013,8 @@ impl Store {
                 bail!("请填写 HTTP(S) 接口地址与模型名称")
             }
         }
-        if s.answer_context_tokens < 4096 {
-            bail!("回答上下文应至少为 4096 tokens")
+        if (1..4096).contains(&s.answer_context_tokens) {
+            bail!("回答上下文预算请填 0 或至少 4096 tokens")
         }
         if !(10..=600).contains(&s.timeout_secs) {
             bail!("超时应为 10–600 秒")
@@ -1062,6 +1099,7 @@ impl Store {
         settings.index_hidden_excel_rows = None;
         let mut db = self.connection();
         let transaction = db.transaction()?;
+        crate::skills::save(&transaction, &mut settings.custom_skills, &previous.custom_skills)?;
         transaction.execute("INSERT INTO preferences VALUES(1,json_set(?, '$.update_source_migrated', json('true'))) ON CONFLICT(id) DO UPDATE SET value=excluded.value",[serde_json::to_string(&settings)?])?;
         let excel_changed = match excel_choice {
             Some(choice) if choice != Self::excel_index_choice(&transaction)?.unwrap_or(false) => {
@@ -1536,6 +1574,13 @@ impl Store {
         let paths = query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
         Ok(paths)
     }
+    // Scoped searches resolve many paths. Avoid recounting every root's documents per file.
+    pub(crate) fn registered_root_paths(&self) -> Result<Vec<String>> {
+        let connection = self.connection();
+        let mut query = connection.prepare_cached("SELECT path FROM roots ORDER BY rowid")?;
+        let paths = query.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(paths)
+    }
     pub fn authorize(&self, path: &Path) -> Result<PathBuf> {
         self.authorize_path(path, false)
     }
@@ -1544,12 +1589,7 @@ impl Store {
             .canonicalize()
             .with_context(|| format!("路径不可用：{}", path.display()))?;
         anyhow::ensure!(!self.is_private_attachment(&canonical), "聊天照片不属于知识库");
-        let roots = {
-            let connection = self.connection();
-            let mut query = connection.prepare_cached("SELECT path FROM roots")?;
-            let paths = query.query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            paths
-        };
+        let roots = self.registered_root_paths()?;
         let mut allowed = roots.iter().any(|root| canonical.starts_with(root));
         // A converted Markdown file can survive invalidation on disk. Reading it
         // requires a current, authorized source even when storage is inside a root.
@@ -1599,26 +1639,18 @@ impl Store {
         self.path_in_registered_root(canonical).map(|(path, _)| path)
     }
     pub(crate) fn path_in_registered_root(&self, canonical: PathBuf) -> Result<(PathBuf, String)> {
-        // Only the registered paths matter here. roots() also counts indexed
-        // documents for display, which would repeat the count for every file.
-        let roots = {
-            let connection = self.connection();
-            let mut query = connection.prepare_cached("SELECT path FROM roots ORDER BY rowid")?;
-            let paths = query.query_map([], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            paths
-        };
-        if let Some(root) = roots.iter().find(|root| canonical.starts_with(root.as_str())) {
+        let roots = self.registered_root_paths()?;
+        if let Some(root) = roots.iter().find(|root| canonical.starts_with(root)) {
             return Ok((canonical, root.clone()));
         }
         for root in roots {
-            let actual = match Path::new(root.as_str()).canonicalize() {
+            let actual = match Path::new(&root).canonicalize() {
                 Ok(path) => path,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error).with_context(|| format!("路径不可用：{}", root)),
+                Err(error) => return Err(error).with_context(|| format!("路径不可用：{root}")),
             };
             if let Ok(relative) = canonical.strip_prefix(actual) {
-                return Ok((Path::new(root.as_str()).join(relative), root));
+                return Ok((Path::new(&root).join(relative), root));
             }
         }
         bail!("目录已从知识库移除")
@@ -2137,6 +2169,21 @@ impl Store {
             hash: hash(&raw),
         }))
     }
+    // Use the original document for scope checks, including external conversion storage.
+    pub(crate) fn scoped_outputs(&self, selected: &[String]) -> Result<Vec<String>> {
+        let db = self.connection();
+        let mut query = db.prepare("SELECT d.path, COALESCE(c.source,d.path) FROM documents d
+            LEFT JOIN conversions c ON c.output=d.path WHERE c.source IS NULL OR c.valid=1 ORDER BY d.path")?;
+        let mut rows = query.query([])?;
+        let mut paths = Vec::new();
+        while let Some(row) = rows.next()? {
+            let source = Path::new(row.get_ref(1)?.as_str()?);
+            if selected.iter().any(|dir| source.starts_with(dir)) {
+                paths.push(row.get(0)?);
+            }
+        }
+        Ok(paths)
+    }
     pub fn files(&self) -> Result<Vec<FileInfo>> {
         let c = self.connection();
         let mut q = c.prepare("SELECT d.id,d.path,d.name,COALESCE(s.status,'complete'),s.error,c.source FROM documents d LEFT JOIN conversions c ON c.output=d.path LEFT JOIN conversion_states s ON s.source=c.source WHERE c.source IS NULL OR c.valid=1 ORDER BY d.name,d.path")?;
@@ -2160,6 +2207,13 @@ impl Store {
         content: &str,
         expected_hash: Option<&str>,
     ) -> Result<Document> {
+        if !text::is_markdown(path) {
+            bail!("请输入有效的 .md 文件名")
+        }
+        let target = self.save_text(path, content, expected_hash)?;
+        self.document(&target)
+    }
+    pub(crate) fn save_text(&self, path: &Path, content: &str, expected_hash: Option<&str>) -> Result<PathBuf> {
         let _storage = self.conversion_storage_access.read().unwrap();
         let parent = if expected_hash.is_some() && self.conversion_source(path)?.is_some() {
             self.authorize(path)?.parent().unwrap().to_path_buf()
@@ -2178,7 +2232,6 @@ impl Store {
         if name.is_empty()
             || reserved
             || name.contains(['/', '\\', ':', '\0', '?', '*', '<', '>', '|', '"'])
-            || !text::is_markdown(path)
             || name.trim_end_matches([' ', '.']) != name
         {
             bail!("请输入有效的 .md 文件名")
@@ -2194,8 +2247,8 @@ impl Store {
                 Some(bytes)
             }
             None => {
-                if target.exists() {
-                    bail!("同名文件已存在，请修改文件名")
+                if target.try_exists()? {
+                    return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "同名文件已存在，请修改文件名").into());
                 };
                 None
             }
@@ -2205,7 +2258,7 @@ impl Store {
         if let Some(bytes) = &old {
             let decoded = crate::document_text::decode(bytes)?;
             if decoded.body == content {
-                return self.document(&target);
+                return Ok(target);
             }
             original_text = Some(decoded);
         }
@@ -2234,7 +2287,7 @@ impl Store {
         } else {
             temp.persist_noclobber(&target).map_err(|e| e.error)?;
         }
-        self.document(&target)
+        Ok(target)
     }
     fn root_status(&self, path: &str, status: &str, error: Option<&str>) -> Result<()> {
         self.connection().execute(
@@ -3275,6 +3328,11 @@ impl Store {
             }
             if converted_only == Some(true) { return Ok(DirectoryScan { files,indexed }); }
         }
+        // The text scan never enters hidden directories. When they are visible,
+        // let the first name search build a complete snapshot instead.
+        let mut snapshot = (converted_only == Some(false) && directory == root && !settings.show_hidden)
+            .then(|| file_names::Snapshot::new(settings, excluded));
+        let collect_names = snapshot.is_some();
         let output_target = converted_target.clone();
         let target = directory.to_path_buf();
         let excluded = excluded.to_vec();
@@ -3289,12 +3347,14 @@ impl Store {
                 && (entry.depth() == 0 || !(entry.file_type().is_some_and(|ty| ty.is_dir())
                     && entry.file_name().as_encoded_bytes().starts_with(b".")
                     && entry.file_name() != crate::docling::OUTPUT_DIRECTORY)
-                    && !names.iter().any(|name| entry.file_name() == name.as_str()))
+                    && (collect_names && entry.file_type().is_some_and(|t| t.is_file()) || !names.iter().any(|name| entry.file_name() == name.as_str())))
         });
         for entry in builder.build() {
             self.indexing.checkpoint_root(&root.to_string_lossy())?;
-            let Some(entry) = self.walk_entry(root, entry)? else { continue };
+            let Some(entry) = self.walk_entry(root, entry)? else { snapshot = None; continue };
             if let Some(error) = entry.error() { bail!("无法读取项目忽略规则：{error}") }
+            if let Some(names) = &mut snapshot { names.record(&entry); }
+            if collect_names && entry.depth() > 0 && settings.excluded.iter().any(|n| entry.file_name() == n.as_str()) { continue; }
             if (entry.path().starts_with(directory) || entry.path().starts_with(&converted_target)) && entry.file_type().is_some_and(|ty| ty.is_file())
                 && converted_only.is_none_or(|converted| converted == crate::docling::in_output(entry.path()))
                 && Self::indexable_path(entry.path(), rules.file(entry.path())?, settings)
@@ -3305,6 +3365,7 @@ impl Store {
                 }
             }
         }
+        if let Some(names) = snapshot { self.save_names(root, names); }
         Ok(DirectoryScan {files,indexed})
     }
     fn scan_directory(&self, root: &str, scan: &DirectoryScan, settings: &Settings, verify: bool, converted_only: Option<bool>, progress: impl Fn(IndexProgress)) -> Result<usize> {
@@ -3775,7 +3836,21 @@ impl Store {
         page: usize,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<EntrySearch> {
-        self.search_name_page(query, scope, page, cancel, None)
+        let entries = self.matching_name_entries(query, scope, cancel, &mut Vec::new())?;
+        let total = entries.len();
+        let page_size = SEARCH_PAGE_SIZE;
+        let page = page.clamp(1, total.div_ceil(page_size).max(1));
+        let entries = entries.into_iter().skip((page - 1) * page_size).take(page_size).collect();
+        Ok(EntrySearch { entries, pagination: SearchPagination { total, page, page_size } })
+    }
+    pub fn search_quick_page(
+        &self,
+        query: &str,
+        scope: &[String],
+        page: usize,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<QuickSearchPage> {
+        self.quick_search_checked(query, scope, &[], page, SEARCH_PAGE_SIZE, cancel, |_, _| true).map(|(page, _)| page)
     }
 
     pub(crate) fn search_name_page(
@@ -3786,14 +3861,14 @@ impl Store {
         cancel: &tokio_util::sync::CancellationToken,
         visible_names: Option<&HashMap<String,String>>,
     ) -> Result<EntrySearch> {
-        let entries = self.matching_name_entries(query, scope, cancel, visible_names)?;
+        let entries = self.authorized_name_entries(query, scope, cancel, visible_names)?;
         let total = entries.len();
         let page_size = SEARCH_PAGE_SIZE;
         let page = page.clamp(1, total.div_ceil(page_size).max(1));
         let entries = entries.into_iter().skip((page - 1) * page_size).take(page_size).collect();
         Ok(EntrySearch { entries, pagination: SearchPagination { total, page, page_size } })
     }
-    fn matching_name_entries(
+    fn authorized_name_entries(
         &self,
         query: &str,
         scope: &[String],
@@ -3866,16 +3941,6 @@ impl Store {
         anyhow::ensure!(!cancel.is_cancelled(), "已停止");
         Ok(matches.into_values().collect())
     }
-    pub fn search_quick_page(
-        &self,
-        query: &str,
-        scope: &[String],
-        page: usize,
-        cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<QuickSearchPage> {
-        self.quick_page_with_access(query,scope,page,cancel,None)
-    }
-
     pub(crate) fn quick_page_with_access(
         &self,
         query: &str,
@@ -3884,26 +3949,132 @@ impl Store {
         cancel: &tokio_util::sync::CancellationToken,
         enterprise: Option<(&HashMap<String,String>, &[(&str, &str, &str)])>,
     ) -> Result<QuickSearchPage> {
-        let page_size = SEARCH_PAGE_SIZE;
-        let entries = self.matching_name_entries(query, scope, cancel, enterprise.map(|(names,_)|names))?;
-        let paths = serde_json::to_string(&entries.iter().map(|entry| &entry.path).collect::<Vec<_>>())?;
-        let expression = text::match_query(query);
-        let fts = if expression.is_empty() {
-            "\"\"".to_owned()
-        } else {
-            format!("{{heading body}} : ({expression})")
-        };
-        let files_only = enterprise.is_some();
-        let scope = match enterprise {
-            Some((_, versions)) => serde_json::to_string(versions)?,
-            None => serde_json::to_string(scope)?,
-        };
-        let page = page.max(1).min(i64::MAX as usize);
+        self.quick_page_scoped(query,scope,&[],page,SEARCH_PAGE_SIZE,cancel,|_,_|true,enterprise).map(|(page,_)|page)
+    }
 
-        // Rank one passage per original file, then merge and paginate before reading source text.
-        // Conversion can publish a new document between the ACL scan and this read.
-        // Rank only the authorized original, indexed path and hash together. The
-        // uncorrelated IN builds the exact allowlist once, even for an empty grant.
+    pub(crate) fn quick_search_checked(
+        &self,
+        query: &str,
+        directories: &[String],
+        exclude: &[String],
+        page: usize,
+        page_size: usize,
+        cancel: &tokio_util::sync::CancellationToken,
+        allowed: impl Fn(&Path, Option<&Path>) -> bool,
+    ) -> Result<(QuickSearchPage, bool)> {
+        self.quick_page_scoped(query,directories,exclude,page,page_size,cancel,allowed,None)
+    }
+
+    fn quick_page_scoped(
+        &self,
+        query: &str,
+        directories: &[String],
+        exclude: &[String],
+        page: usize,
+        page_size: usize,
+        cancel: &tokio_util::sync::CancellationToken,
+        allowed: impl Fn(&Path, Option<&Path>) -> bool,
+        enterprise: Option<(&HashMap<String,String>, &[(&str, &str, &str)])>,
+    ) -> Result<(QuickSearchPage, bool)> {
+        anyhow::ensure!(!cancel.is_cancelled(), "已停止");
+        let page = page.max(1).min(i64::MAX as usize);
+        let version = self.version()?;
+        let settings = self.settings()?;
+        let key = QuickQuery {
+            query: query.to_owned(), directories: directories.to_vec(), exclude: exclude.to_vec(),
+            page, page_size, roots: self.registered_root_paths()?,
+            removed: self.excluded_directories()?, show_hidden: settings.show_hidden, skipped: settings.excluded,
+        };
+        let cached = if enterprise.is_some() { None } else {
+            let mut cache = self.query_cache.lock().unwrap();
+            cache.refresh(version);
+            cache.quick.get(&key).cloned()
+        };
+        let expression = text::match_query(query);
+        let fts = if expression.is_empty() { "\"\"".to_owned() } else { format!("{{heading body}} : ({expression})") };
+        let terms = text::search_terms(query);
+        let mut prepared = HashMap::new();
+        let mut documents = HashMap::new();
+        let ranking = match cached {
+            Some(ranking) if ranking.sources.iter().all(|s| s.upgrade().is_some_and(|names| names.current())) => ranking,
+            _ => {
+                let (mut ranking, seeds, entries) = self.quick_ranking(&key, &fts, cancel, enterprise)?;
+                if seeds.len() > 1 {
+                    prepared = ranking.rerank(&key, &terms, seeds, entries, &allowed, cancel, &mut documents)?;
+                }
+                let ranking = Arc::new(ranking);
+                if enterprise.is_none() && !ranking.sources.is_empty() && self.version()? == version {
+                    let limit = self.runtime_settings().query_cache_entries;
+                    let mut cache = self.query_cache.lock().unwrap();
+                    if cache.version == Some(version) {
+                        cache.quick.insert(key, ranking.clone());
+                        while cache.quick.len() > limit { cache.quick.shift_remove_index(0); }
+                    }
+                }
+                ranking
+            }
+        };
+        let mut hits = Vec::new();
+        for (candidate, entry) in &ranking.rows {
+            anyhow::ensure!(!cancel.is_cancelled(), "已停止");
+            if let Some(c) = candidate {
+                if !allowed(Path::new(&c.path), c.source_path.as_deref().map(Path::new)) { continue; }
+                let result = match prepared.remove(&c.id) {
+                    Some(content) => Some(Candidate { content, ..c.clone() }),
+                    None => hydrate_candidate(c.clone(), &mut documents)?,
+                };
+                if let Some(mut result) = result {
+                    result.order = hits.len();
+                    if result.heading.contains("User · ") && text::is_markdown(Path::new(&result.path)) {
+                        result = related_chat_answer(&self.connection(), &fts, &result, &mut documents)?.unwrap_or(result);
+                    }
+                    hits.push(QuickSearchHit::Candidate(result));
+                    continue;
+                }
+            }
+            if let Some(entry) = entry {
+                if allowed(Path::new(&entry.path), None) {
+                    hits.push(QuickSearchHit::Entry(entry.clone()));
+                }
+            }
+        }
+        anyhow::ensure!(!cancel.is_cancelled(), "已停止");
+        let pagination = SearchPagination {
+            total: ranking.total.saturating_sub(ranking.rows.len() - hits.len()),
+            page: page.min(ranking.total.div_ceil(page_size).max(1)),
+            page_size,
+        };
+        let more = page < ranking.total.div_ceil(page_size);
+        Ok((QuickSearchPage { hits, pagination, terms }, more))
+    }
+
+    fn quick_ranking(
+        &self, key: &QuickQuery, fts: &str, cancel: &tokio_util::sync::CancellationToken,
+        enterprise: Option<(&HashMap<String,String>, &[(&str, &str, &str)])>,
+    ) -> Result<(QuickRanking, Vec<Candidate>, Vec<Entry>)> {
+        let mut sources = Vec::new();
+        let mut entries = match enterprise {
+            Some((names,_)) => self.authorized_name_entries(&key.query,&key.directories,cancel,Some(names))?,
+            None => self.matching_name_entries(&key.query,&key.directories,cancel,&mut sources)?,
+        };
+        let files_only = !key.exclude.is_empty();
+        if files_only {
+            let patterns = key.exclude.iter().map(|p| glob::Pattern::new(&p.replace('\\', "/")))
+                .collect::<Result<Vec<_>, _>>()?;
+            entries.retain(|entry| key.directories.iter().any(|dir| {
+                Path::new(&entry.path).strip_prefix(dir).is_ok_and(|relative| {
+                    !patterns.iter().any(|p| crate::cli_match::path_filter_matches(p, relative))
+                })
+            }));
+        }
+        let scope = match enterprise {
+            Some((_,versions)) => serde_json::to_string(versions)?,
+            None => serde_json::to_string(&self.search_scopes_excluding_each(&key.directories,&key.exclude)?)?,
+        };
+        let (page, page_size) = (key.page, key.page_size);
+        let paths = serde_json::to_string(&entries.iter().map(|entry| &entry.path).collect::<Vec<_>>())?;
+        // Keep file counts, name-only results and the BM25 tail unchanged. The
+        // first 100 passages can only reorder a prefix of the distinct files.
         let connection = self.connection();
         let mut statement = connection.prepare(
             "WITH names AS MATERIALIZED (
@@ -3913,11 +4084,12 @@ impl Store {
                 FROM chunk_fts JOIN chunks c ON c.id=chunk_fts.rowid
                 JOIN documents d ON d.id=c.document_id
                 LEFT JOIN conversions cv ON cv.output=d.path AND cv.valid=1
-                WHERE chunk_fts MATCH ?1 AND CASE WHEN ?6 THEN
+                WHERE chunk_fts MATCH ?1 AND CASE WHEN ?8 THEN
                     (COALESCE(cv.source,d.path),d.path,d.hash) IN (
-                        SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]')
-                        FROM json_each(?2)
+                        SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),json_extract(value,'$[2]') FROM json_each(?2)
                     )
+                WHEN ?6 THEN
+                    d.path IN (SELECT value FROM json_each(?2))
                 ELSE json_array_length(?2)=0 OR EXISTS(
                     SELECT 1 FROM json_each(?2) s
                     WHERE instr(replace(d.path,char(92),'/')||'/',rtrim(replace(s.value,char(92),'/'),'/')||'/')=1
@@ -3933,49 +4105,40 @@ impl Store {
                 SELECT NULL,b.id,b.score FROM best b WHERE b.path NOT IN (SELECT path FROM names)
             ), stats AS MATERIALIZED (
                 SELECT count(*) AS total FROM combined
+            ), bounds AS (
+                SELECT (max(1,min(?4,(total+?5-1)/?5))-1)*?5 AS off FROM stats
             ), page_hits AS MATERIALIZED (
                 SELECT position,id,score FROM combined
                 ORDER BY id IS NULL,score,id,position
-                LIMIT ?5 OFFSET (SELECT (max(1,min(?4,(total+?5-1)/?5))-1)*?5 FROM stats)
+                LIMIT ?5 OFFSET (SELECT off FROM bounds)
+            ), seeds AS MATERIALIZED (
+                SELECT id,score FROM matched ORDER BY score,id
+                LIMIT (SELECT CASE WHEN off < ?7 THEN ?7 ELSE 0 END FROM bounds)
+            ), selected AS (
+                SELECT position,id,score,0 AS seed FROM page_hits
+                UNION ALL SELECT NULL,id,score,1 FROM seeds
             )
             SELECT c.id,d.id,d.path,d.name,c.heading,c.start_line,c.end_line,c.ranges,h.score,d.hash,c.spans,
-                (SELECT source FROM conversions WHERE output=d.path AND valid=1),h.position,stats.total
-            FROM page_hits h LEFT JOIN chunks c ON c.id=h.id LEFT JOIN documents d ON d.id=c.document_id
-            CROSS JOIN stats ORDER BY h.id IS NULL,h.score,h.id,h.position",
+                (SELECT source FROM conversions WHERE output=d.path AND valid=1),h.position,stats.total,h.seed
+            FROM selected h LEFT JOIN chunks c ON c.id=h.id LEFT JOIN documents d ON d.id=c.document_id
+            CROSS JOIN stats ORDER BY h.seed,h.id IS NULL,h.score,h.id,h.position",
         )?;
-        let mut rows = statement.query(params![fts, scope, paths, page, page_size, files_only])?;
-        let mut hits = Vec::new();
-        let mut documents = HashMap::new();
-        let mut total: usize = 0;
-        let mut skipped = 0;
+        let mut rows = statement.query(params![fts, scope, paths, page, page_size, files_only, QUICK_RERANK_LIMIT, enterprise.is_some()])?;
+        let mut ranked = Vec::new();
+        let mut seeds = Vec::new();
+        let mut total = 0;
         while let Some(row) = rows.next()? {
             anyhow::ensure!(!cancel.is_cancelled(), "已停止");
-            total = row.get(13)?;
-            let candidate = if row.get::<_, Option<i64>>(0)?.is_some() {
-                candidate_from_row(row, hits.len(), &mut documents)?
-            } else {
-                None
-            };
-            if let Some(candidate) = candidate {
-                let candidate = if candidate.heading.contains("User · ") && text::is_markdown(Path::new(&candidate.path)) {
-                    related_chat_answer(&connection, &fts, &candidate, &mut documents)?.unwrap_or(candidate)
-                } else {
-                    candidate
-                };
-                hits.push(QuickSearchHit::Candidate(candidate));
-            } else if let Some(position) = row.get::<_, Option<usize>>(12)? {
-                hits.push(QuickSearchHit::Entry(entries[position].clone()));
-            } else {
-                skipped += 1;
+            if row.get::<_, bool>(14)? {
+                seeds.push(candidate_metadata(row, seeds.len())?);
+                continue;
             }
+            total = row.get(13)?;
+            let candidate = row.get::<_, Option<i64>>(0)?.map(|_| candidate_metadata(row, ranked.len())).transpose()?;
+            let entry = row.get::<_, Option<usize>>(12)?.map(|position| entries[position].clone());
+            ranked.push((candidate, entry));
         }
-        anyhow::ensure!(!cancel.is_cancelled(), "已停止");
-        let pagination = SearchPagination {
-            total: total.saturating_sub(skipped),
-            page: page.min(total.div_ceil(page_size).max(1)),
-            page_size,
-        };
-        Ok(QuickSearchPage { hits, pagination, terms: text::search_terms(query) })
+        Ok((QuickRanking { rows: ranked, total, sources }, seeds, entries))
     }
     pub fn search_files_page(
         &self,
@@ -4628,6 +4791,99 @@ impl Store {
             })
             .collect();
     }
+    fn figure_ranges(candidate: &Candidate) -> Vec<(usize, usize)> {
+        if candidate.source_ranges.is_empty() {
+            return if candidate.start_line > 0 && candidate.end_line >= candidate.start_line {
+                vec![(candidate.start_line, candidate.end_line)]
+            } else {
+                vec![]
+            };
+        }
+        // Bridge small internal gaps (such as 1-2 blank-line-padded image lines omitted by
+        // the chunker between adjacent lines of one passage) without spanning across distant
+        // spans like a table header and a far-away row.
+        let mut sorted = candidate.source_ranges.clone();
+        sorted.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(sorted.len());
+        for (start, end) in sorted {
+            if let Some(last) = merged.last_mut() {
+                if start <= last.1.saturating_add(6) {
+                    last.1 = last.1.max(end);
+                    continue;
+                }
+            }
+            merged.push((start, end));
+        }
+        merged
+    }
+    pub fn conversation(&self, id: &str) -> Result<Conversation> {
+        let (title, messages, updated): (String, String, i64) = self.connection().query_row(
+            "SELECT title,messages,updated FROM conversations WHERE id=? AND deleted=0",
+            [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?.context("对话不存在")?;
+        Ok(Conversation {
+            id: id.to_owned(), title, updated, deleted: false,
+            messages: serde_json::from_str(&messages)?,
+        })
+    }
+
+    pub fn conversation_page(
+        &self, help: bool, offset: usize, limit: Option<usize>, query: Option<&str>,
+    ) -> Result<Vec<ConversationSummary>> {
+        // All turns in a conversation have the same scope. The covering index
+        // lets ordinary pages skip the messages column entirely.
+        let reader = self.query_reader(0)?;
+        let db = reader.as_ref().unwrap();
+        let terms: Vec<_> = query.unwrap_or_default().split_whitespace().map(str::to_lowercase).collect();
+        let scope = "FROM conversations WHERE deleted=0 AND coalesce(json_extract(messages,'$[0].help'),0)=? ORDER BY updated DESC,id";
+        let mut out = Vec::new();
+        if terms.is_empty() {
+            let mut stmt = db.prepare(&format!("SELECT id,title,updated {scope} LIMIT ? OFFSET ?"))?;
+            let mut rows = stmt.query(params![help, limit.map(i64::try_from).transpose()?.unwrap_or(-1), offset])?;
+            while let Some(row) = rows.next()? {
+                out.push(ConversationSummary {
+                    id: row.get(0)?, title: row.get(1)?, updated: row.get(2)?, snippet: None,
+                });
+            }
+            return Ok(out);
+        }
+
+        #[derive(serde::Deserialize)]
+        struct Turn { question: String, answer: String }
+        let mut stmt = db.prepare(&format!("SELECT id,title,updated,messages {scope}"))?;
+        let mut rows = stmt.query([help])?;
+        let mut skipped = 0;
+        while let Some(row) = rows.next()? {
+            let title: String = row.get(1)?;
+            let turns: Vec<Turn> = serde_json::from_str(row.get_ref(3)?.as_str()?)?;
+            let content = turns.into_iter().flat_map(|m| [m.question, m.answer]).collect::<Vec<_>>().join("\n");
+            let text = format!("{title}\n{content}").to_lowercase();
+            if !terms.iter().all(|term| text.contains(term)) { continue }
+            if skipped < offset { skipped += 1; continue }
+            let lower = content.to_lowercase();
+            let start = lower.find(&terms[0]).map_or(0, |i| lower[..i].chars().count().saturating_sub(32));
+            let mut chars = content.chars().skip(start);
+            let mut snippet: String = chars.by_ref().take(140).collect();
+            if start > 0 { snippet.insert(0, '…'); }
+            if chars.next().is_some() { snippet.push('…'); }
+            out.push(ConversationSummary {
+                id: row.get(0)?, title, updated: row.get(2)?, snippet: Some(snippet),
+            });
+            if Some(out.len()) == limit { break }
+        }
+        Ok(out)
+    }
+
+    pub fn set_conversations_deleted(&self, ids: &[String], deleted: bool) -> Result<()> {
+        let mut db = self.connection();
+        let tx = db.transaction()?;
+        {
+            let mut stmt = tx.prepare("UPDATE conversations SET deleted=? WHERE id=?")?;
+            for id in ids { stmt.execute(params![deleted, id])?; }
+        }
+        tx.commit()?;
+        Ok(())
+    }
     pub fn conversations(&self) -> Result<Vec<Conversation>> {
         let c = self.connection();
         let mut q=c.prepare("SELECT id,title,messages,updated,deleted FROM conversations WHERE deleted=0 ORDER BY updated DESC")?;
@@ -4702,11 +4958,7 @@ impl Store {
         Ok(())
     }
     pub fn replace_messages(&self, id: &str, mut messages: Vec<Message>) -> Result<Conversation> {
-        let mut conversation = self
-            .conversations()?
-            .into_iter()
-            .find(|c| c.id == id)
-            .context("对话不存在")?;
+        let mut conversation = self.conversation(id)?;
         // Summaries refer to absolute positions and content in the previous
         // transcript. Deleting, editing, reordering or restoring messages makes
         // those references unsafe; rebuild from the retained raw messages.
@@ -6335,7 +6587,7 @@ while [ ! -f "$(dirname "$0")/release" ]; do sleep 0.02; done
     fn context_budget_above_128000_persists_without_an_upper_limit() {
         let (dir, store, _) = setup();
         let mut settings = store.settings().unwrap();
-        for budget in [131_072, 200_000, 1_048_576] {
+        for budget in [65_536, 0, 4096, 131_072, 200_000, 1_048_576] {
             settings.answer_context_tokens = budget;
             store.save_settings(&settings).unwrap();
             assert_eq!(store.settings().unwrap().answer_context_tokens, budget);
@@ -6362,6 +6614,8 @@ while [ ! -f "$(dirname "$0")/release" ]; do sleep 0.02; done
                 system_prompt: "中文".into(),
                 reasoning_effort: Some(ReasoningEffort::Low),
                 sag2_enabled: false,
+                markdown_writing_enabled: false,
+                enabled_skills: vec![],
                 mcp_servers: vec!["wiki".into()],
                 mcp_tools: [("wiki".into(), vec!["read_wiki_structure".into()])].into(),
             },
@@ -6379,6 +6633,8 @@ while [ ! -f "$(dirname "$0")/release" ]; do sleep 0.02; done
             Some(ReasoningEffort::Low)
         );
         assert!(!saved.model_profiles["first"].sag2_enabled);
+        assert!(!saved.model_profiles["first"].markdown_writing_enabled);
+        assert!(saved.model_profiles["second"].markdown_writing_enabled);
         assert!(saved.model_profiles["second"].sag2_enabled);
         assert!(saved.model_profiles["second"].mcp_servers.is_empty());
         assert_eq!(
@@ -6395,6 +6651,45 @@ while [ ! -f "$(dirname "$0")/release" ]; do sleep 0.02; done
         assert!(store.save_settings(&settings).is_err());
         assert_eq!(store.settings().unwrap().max_tool_calls, 0);
     }
+    #[test]
+    fn conversation_pages_keep_history_separate_and_search_unloaded_answers() -> Result<()> {
+        let (_dir, store, _) = setup();
+        let message: Message = serde_json::from_value(serde_json::json!({
+            "question":"原始问题", "answer":"内容", "evidence":[], "model":"test", "scope":[],
+            "references":[], "status":"complete", "error":null, "retrieval_question":"secret"
+        }))?;
+        for i in 0..1002 {
+            let mut turn = message.clone();
+            turn.help = i == 1001;
+            if i == 0 { turn.answer = "中文 Tracing".into(); }
+            store.put_conversation(&Conversation {
+                id: format!("c{i:04}"), title: format!("讨论 {i}"), updated: i / 2,
+                deleted: i == 1000, messages: vec![turn],
+            })?;
+        }
+        let first = store.conversation_page(false, 0, Some(30), None)?;
+        assert_eq!(first.len(), 30);
+        assert!(serde_json::to_value(&first[0])?.get("messages").is_none());
+        let mut ids = Vec::new();
+        for offset in (0..1000).step_by(30) {
+            ids.extend(store.conversation_page(false, offset, Some(30), None)?.into_iter().map(|row| row.id));
+        }
+        assert_eq!(ids.len(), 1000);
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 1000);
+        assert_eq!(store.conversation_page(true, 0, None, None)?.len(), 1);
+        let found = store.conversation_page(false, 0, Some(30), Some("讨论 TRACING"))?;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].snippet.as_deref(), Some("原始问题\n中文 Tracing"));
+        assert_eq!(store.conversation(&found[0].id)?.messages[0].answer, "中文 Tracing");
+        assert!(store.conversation_page(false, 0, Some(30), Some("secret"))?.is_empty());
+        store.set_conversations_deleted(&ids, true)?;
+        assert!(store.conversation("c0000").is_err());
+        assert!(store.conversation_page(false, 0, None, None)?.is_empty());
+        store.set_conversations_deleted(&ids, false)?;
+        assert_eq!(store.conversation_page(false, 0, None, None)?.len(), 1000);
+        Ok(())
+    }
+
     #[test]
     fn clearing_conversations_removes_hidden_history_and_database_log_bytes() {
         let (dir, store, _) = setup();
@@ -6675,6 +6970,35 @@ while [ ! -f "$(dirname "$0")/release" ]; do sleep 0.02; done
         let next = search(&[other_grant])?;
         assert!(matches!(&next.hits[..], [QuickSearchHit::Candidate(hit)] if Path::new(&hit.path) == other));
         Ok(())
+    }
+
+    #[test]
+    fn quick_ranking_reuses_offsets_but_rereads_content_and_tracks_unindexed_names() {
+        let (_dir, store, root) = setup();
+        let file = root.join("plan.md");
+        fs::write(&file, "uniqueneedle old value").unwrap();
+        store.index_file(root.to_str().unwrap(), &file, 100).unwrap();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let search = || store.search_quick_page("uniqueneedle", &[], 1, &cancel).unwrap();
+        assert_eq!(search().hits.len(), 1);
+        let cached = || store.query_cache.lock().unwrap().quick.values().next().unwrap().clone();
+        let first = cached();
+        assert!(first.rows[0].0.as_ref().unwrap().content.is_empty());
+        assert_eq!(search().hits.len(), 1);
+        assert!(Arc::ptr_eq(&first, &cached()));
+        fs::write(&file, "different content before reindex").unwrap();
+        assert!(search().hits.is_empty());
+        fs::write(&file, "uniqueneedle updated content").unwrap();
+        store.index_file(root.to_str().unwrap(), &file, 100).unwrap();
+        assert!(matches!(&search().hits[0], QuickSearchHit::Candidate(c) if c.content.contains("updated")));
+        assert!(!Arc::ptr_eq(&first, &cached()));
+        let image = root.join("uniqueneedle.png");
+        fs::write(&image, []).unwrap();
+        assert_eq!(search().hits.len(), 2);
+        fs::remove_file(&image).unwrap();
+        assert_eq!(search().hits.len(), 1);
+        cancel.cancel();
+        assert!(store.search_quick_page("uniqueneedle", &[], 1, &cancel).is_err());
     }
 
     #[test]

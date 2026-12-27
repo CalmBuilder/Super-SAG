@@ -113,7 +113,7 @@ async function testIntake(browser){
   await page.locator('.search-entry input').fill('release');
   await page.locator('.search-entry input').press('Enter');
   await page.locator('.search-result').first().waitFor();
-  await page.locator('.workspace-switch').getByText('问答',{exact:true}).click();
+  await page.locator('.workspace-switch').getByText('对话',{exact:true}).click();
   const input=page.locator('.composer').getByRole('textbox');
   await input.fill('What is the release checklist number?');
   await input.press('Enter');

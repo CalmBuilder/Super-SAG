@@ -179,8 +179,9 @@ async function run(browser){
   .filter({hasText:live?/17\s*(个)?工作日/:/VerifiedApproval740/}).first().waitFor();
  await visibleAnswer();
  assert.equal(await button(page,'保存为笔记').count(),0);
+ const workspaceUrl=page.url();await page.goto('about:blank');
  const history=page.waitForResponse(r=>r.url().endsWith('/enterprise/conversations')&&r.ok());
- await page.reload();
+ await page.goto(workspaceUrl);
  const saved=(await (await history).json()).find(c=>c.id===chat.id);
  assert.equal(saved.messages.at(-1).answer,answer);assert.equal(saved.shared,true);
  await button(nav,'问答').click();

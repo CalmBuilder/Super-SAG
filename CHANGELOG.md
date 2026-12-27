@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 0.1.10
+
+- **会话管理** 按日期浏览会话，搜索历史内容，批量删除选中的会话。打开历史会话时恢复上次的查询范围，已失效的目录需要重新选择。
+- **文件检索** 快速搜索根据本地匹配特征调整排序，深入检索在候选片段中进一步筛选。可从回答的引用打开原文核对。
+- **表格问答** 更新工具选择说明，保留按标识去重、统计口径分列、引用原表和冲突值单列的规则。遇到多张相似表格时仍需确认来源与统计单位。
+- **共享资料** 在租户和目录授权范围内检索。共享撤销后收起已打开的引用，并从接收方的会话列表移除相关记录。
+
+### English
+
+- **History** Browse by date, search conversations and delete selected items together. Reopening a conversation restores the previous scope. Select a new scope if a folder is unavailable.
+- **Search** Quick search uses local match features to rank results. Deep search filters candidate passages. Open citations to verify the source.
+- **Spreadsheets** Updated tool selection guidance retains distinct counts, alternative definitions, source references and separate reporting of conflicting values. Check the source and unit when several tables look alike.
+- **Shared materials** Search within tenant and folder permissions. Revoking a share closes open citations and removes the affected history from the recipient’s view.
+
 ## 0.1.9
 
 - **表格统计** 支持按条件筛选、分组和去重，核对合计、平均值、极值和并列记录。区分非空行、不同编号和缺失编号。对转换后丢失标签的数字汇总行增加交叉核对，减少重复计入。

@@ -14,6 +14,8 @@
  import ThemePicker from './ThemePicker.svelte';
  import {applyTheme} from '../lib/theme';
  import {web,copyText} from '../lib/web-connection';
+ import SkillSettings from './SkillSettings.svelte';
+ let importingSkill=false;
  import SagTools from './SagTools.svelte';
  import Switch from "./ui/Switch.svelte";
  import ReasoningControl from "./ReasoningControl.svelte";
@@ -150,6 +152,13 @@
  $:localOcrSupported=!web&&typeof navigator!=='undefined'&&/Windows/i.test(navigator.userAgent);
  $:localOcrEnabled=(settings.local_ocr??'auto')!=='off';
  $:remoteParsing=documentParser==='mineru'&&!!(settings.mineru?.provider==='local'||settings.mineru?.has_key||mineruKey.trim());
+ $:photoParser=remoteParsing&&settings.mineru?.provider!=='302'?'MinerU':'Docling';
+ $:photoMode=!settings.photo_vision?'parser':settings.photo_with_parser?'both':'model';
+ $:photoModelLabel=photoMode==='both'?$t('图片描述模型'):$t('照片解析模型');
+ function selectPhotoMode(mode:string){
+  settings.photo_vision=mode!=='parser';
+  settings.photo_with_parser=mode==='both';
+ }
  let storage:ConversionStorage=value.conversion_storage??{mode:'library'};
  let customDirectory=storage.mode==='custom'?storage.directory:'';
  $:storageChanged=JSON.stringify(storage)!==JSON.stringify(value.conversion_storage??{mode:'library'});
@@ -328,7 +337,7 @@
    <Button.Root class="icon-button settings-close" aria-label={$t("关闭设置")} disabled={apiBusy||busy||dataDirectoryBusy||backupBusy} onclick={onClose}>{@html icon('close')}</Button.Root>
    <Button.Root class="icon-button settings-back" aria-label={$t("返回上一层")} disabled={apiBusy||busy||dataDirectoryBusy||backupBusy} onclick={onClose}>{@html icon('back')}</Button.Root>
   </div>
-  <form on:submit|preventDefault={()=>{if(page!=='api'&&!dataDirectoryBusy&&!backupBusy)void save();}} class="settings-form">
+  <form on:submit|preventDefault={()=>{if(page!=='api'&&!dataDirectoryBusy&&!backupBusy&&!importingSkill)void save();}} class="settings-form">
    <nav class="settings-nav" aria-label={$t("设置分类")}>
     {#each pageGroups as group}
      <div class="settings-nav-group" role="group" aria-label={group.label}>
@@ -410,16 +419,21 @@
        </div>
       </div>
       {#if documentParser!=='vision'}
-       <div class="setting-row parser-setting photo-vision-setting">
-        <div><strong>{$t('照片多模态解析')}</strong><p>{$t('使用支持图片输入的问答模型理解照片内容，PDF 仍按优先解析方式处理。照片格式需在“更多文件格式”中勾选。')}</p></div>
-        <Switch bind:checked={settings.photo_vision} label={$t('照片多模态解析')}/>
+       <div class="setting-row photo-vision-setting">
+        <strong>{$t('图片解析方式')}</strong>
+        <div class="photo-modes" role="group" aria-label={$t('图片解析方式')}>
+         {#each [['parser',$t('仅 {value0}',{value0:photoParser})],['model',$t('仅模型')],['both',$t('{value0} + 模型',{value0:photoParser})]] as [mode,label]}
+          <button type="button" disabled={busy} aria-pressed={photoMode===mode} on:click={()=>selectPhotoMode(mode)}>{label}</button>
+         {/each}
+        </div>
+        <p>{#if photoMode==='both'}{$t('{value0} 提取文字和表格，模型对照原图为每张图片补充描述。',{value0:photoParser})}{:else if photoMode==='model'}{$t('使用支持图片输入的问答模型理解照片内容，PDF 仍按优先解析方式处理。照片格式需在“更多文件格式”中勾选。')}{:else}{$t('{value0} 提取图片中的文字和表格。',{value0:photoParser})}{/if}</p>
        </div>
        {#if settings.photo_vision}
         <div class="setting-row parser-setting photo-vision-model">
-         <div><strong>{$t('照片解析模型')}</strong></div>
+         <div><strong>{photoModelLabel}</strong></div>
          <div class="parser-actions">
-          <Select label={$t('照片解析模型')} value={settings.document_parser_model} items={answerModels.map(model=>({value:model,label:model}))} disabled={busy} onValueChange={selectPhotoModel}/>
-          <Button.Root type="button" class="outline" disabled={busy} onclick={()=>{showAnswer=false;error='';status='';visionConfigOpen=true}}>{$t('配置提示词')}</Button.Root>
+          <Select label={photoModelLabel} value={settings.document_parser_model} items={answerModels.map(model=>({value:model,label:model}))} disabled={busy} onValueChange={selectPhotoModel}/>
+          {#if photoMode==='model'}<Button.Root type="button" class="outline" disabled={busy} onclick={()=>{showAnswer=false;error='';status='';visionConfigOpen=true}}>{$t('配置提示词')}</Button.Root>{/if}
          </div>
         </div>
        {/if}
@@ -449,7 +463,7 @@
        <div><strong>{$t('筛选数据是否索引')}</strong><p>{$t('开启后在本地索引 Excel 中被筛选或手动隐藏的行。隐藏列和隐藏工作表仍不参与。保存后会重新处理已有 Excel。')}</p></div>
        <Switch bind:checked={indexHiddenExcelRows} label={$t('筛选数据是否索引')} disabled={busy}/>
       </div>
-      <OtherFormats bind:this={documentFormats} {remoteParsing} documentVision={documentParser==='vision'} photoVision={settings.photo_vision} remoteProvider={settings.mineru?.provider} bind:workers={settings.conversion_workers} bind:enabled={settings.convert_other_formats} bind:formats={settings.conversion_formats} disabled={busy}/>
+      <OtherFormats bind:this={documentFormats} {remoteParsing} documentVision={documentParser==='vision'} photoVision={settings.photo_vision} photoWithParser={photoMode==='both'} remoteProvider={settings.mineru?.provider} bind:workers={settings.conversion_workers} bind:enabled={settings.convert_other_formats} bind:formats={settings.conversion_formats} disabled={busy}/>
       <div class="setting-row"><div><strong>{$t("Office 仅提取文字")}</strong><p>{$t("仅适用于 DOCX/PPTX。跳过图片和内嵌对象。")}</p></div><Switch bind:checked={settings.runtime.office_text_only} label={$t("Office 仅提取文字")}/></div>
      </section>
      <h3 class="settings-section-title">{$t('索引与显示')}</h3>
@@ -492,7 +506,11 @@
      <RuntimeSettings group="models" bind:value={settings.runtime}/>
     {:else if page==='answer'}
      <section class="settings-group">
-      <div class="setting-row"><div><strong>{$t('显示回答底部来源卡片')}</strong><p>{$t('仅控制回答下方的来源卡片；正文中的引用和模型生成的来源文字不受影响。')}</p></div><Switch bind:checked={settings.show_answer_sources} label={$t('显示回答底部来源卡片')}/></div>
+            <div class="setting-row">
+       <strong>{$t('插图显示')}</strong>
+       <Select label={$t('插图显示')} value={draftFigureDisplay} items={[{value:'inline',label:$t('内嵌')},{value:'gallery',label:$t('图库')}]} disabled={busy} onValueChange={mode=>draftFigureDisplay=mode as FigureDisplayMode}/>
+      </div>
+<div class="setting-row"><div><strong>{$t('显示回答底部来源卡片')}</strong><p>{$t('仅控制回答下方的来源卡片；正文中的引用和模型生成的来源文字不受影响。')}</p></div><Switch bind:checked={settings.show_answer_sources} label={$t('显示回答底部来源卡片')}/></div>
      </section>
      <h3 class="settings-section-title">{$t(enterprise&&!value.tenant_configurable?'思考强度':'提示词')}</h3>
      <section class="settings-group settings-fields model-profile-settings">
@@ -517,10 +535,13 @@
         {/if}
       {/if}
      </section>
+     {#if !web && settings.model_profiles[profileModel]}
+      <SkillSettings model={profileModel} bind:skills={settings.custom_skills} bind:profiles={settings.model_profiles} bind:importing={importingSkill}/>
+     {/if}
      <h3 class="settings-section-title">{$t('上下文与请求')}</h3>
      <section class="settings-group model-request-settings">
       <div class="setting-row"><label for="max-tool-calls"><strong>{$t("每轮工具调用上限")}</strong><p>{$t("默认 20；填 0 表示不限制；SAG 和 MCP 合计")}</p></label><Input id="max-tool-calls" aria-label={$t("每轮工具调用上限")} type="number" min="0" max="100" required bind:value={settings.max_tool_calls}/></div>
-      <div class="setting-row"><label for="answer-context"><strong>{$t("回答上下文预算（tokens）")}</strong><p>{$t("控制问题、历史、工具记录和引用的输入规模。默认 64K，无固定最大值，请按模型支持的上下文大小填写。输出长度由模型服务决定。")}</p></label><Input id="answer-context" aria-label={$t("回答上下文预算（tokens）")} type="number" min="4096" step="1" required bind:value={settings.answer_context_tokens}/></div>
+      <div class="setting-row"><label for="answer-context"><strong>{$t("回答上下文预算（tokens）")}</strong><p>{$t("默认 0，自动使用已知的模型上下文上限。手动设置请填 4096 或更大值。")}</p></label><Input id="answer-context" aria-label={$t("回答上下文预算（tokens）")} type="number" min="0" step="1" required bind:value={settings.answer_context_tokens} oninput={({currentTarget:input})=>input.setCustomValidity(input.valueAsNumber>0&&input.valueAsNumber<4096?$t("回答上下文预算请填 0 或至少 4096 tokens"):"")}/></div>
       <div class="setting-row"><label for="model-timeout"><strong>{$t("请求超时")}</strong><p>{$t("单位：秒")}</p></label><Input id="model-timeout" aria-label={$t("请求超时")} type="number" min="10" max="600" bind:value={settings.timeout_secs}/></div>
      </section>
      {/if}

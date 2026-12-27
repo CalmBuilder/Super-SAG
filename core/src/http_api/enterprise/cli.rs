@@ -423,6 +423,7 @@ async fn match_files(
             permit = service.requests.clone().acquire_owned() => permit?,
         };
         let tools = crate::sag_mcp::SagTools {
+            created_files: None,
             store:service.store.clone(), http:service.model_http(), data_dir:service.data_dir.clone(),
             settings:service.store.settings()?, scope:files, references:Vec::new(), enabled:Vec::new(),
             cancel:cancel.clone(), progress:std::sync::Arc::new(|_, _, _| {}),
