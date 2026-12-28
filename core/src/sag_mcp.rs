@@ -427,7 +427,7 @@ impl SagTools {
             aggregate: Value,
         }
         let Request { path, aggregate } = serde_json::from_value(arguments)
-            .map_err(|_| Problem("统计顶层只传 path 与 aggregate，不可混用分页或顶层分组"))?;
+            .map_err(|_| Problem("统计顶层只传 path 与 aggregate，请移除 offset、length、顶层 group_by 和 distinct_by。分组放入 aggregate 内"))?;
         // Missing input is repairable. A supplied version still goes through the stale check.
         if aggregate.is_object() && !aggregate["expected_version"].is_string() {
             return Err(Problem("aggregate.expected_version 必须填写本轮同文件的完整 version 字符串，缺少时请先读取该文件").into());
@@ -454,7 +454,7 @@ impl SagTools {
             let path = Path::new(&doc.path);
             let allowed = text::indexable_ranges(&doc.body, path);
             let tables = text::table::parse(&doc.body, path);
-            let [table] = tables.as_slice() else { return Err(INCOMPLETE.into()) };
+            let table = text::table::aggregate::single_table(&tables)?;
             anyhow::ensure!(allowed.iter().any(|&(a,b)| a <= table.start && b >= table.end), INCOMPLETE);
             let result = aggregate.run(&doc.body, table, &check)?;
             let lines = text::Lines::new(&doc.body);
@@ -511,9 +511,19 @@ impl SagTools {
             anyhow::ensure!(args.offset == 0 && document.source_path.as_deref().is_some_and(|s|crate::anydoc::is_excel(Path::new(s))),
                 "按列统计仅适用于从头读取单个已转换的 Excel 文件");
             let tables = text::table::parse(&document.body, path);
-            let [table] = tables.as_slice() else { bail!("需要一个明确的单表，不能合并多表统计") };
-            anyhow::ensure!(allowed.iter().any(|&(a,b)| a <= table.start && b >= table.end), "无法确认表格的完整可读范围");
-            let counts = text::table::count_groups(&document.body, table, field, args.distinct_by.as_deref(), &self.cancel)?;
+            use text::table::aggregate::{single_table, Problem, STALE};
+            let counted = single_table(&tables).and_then(|table| {
+                anyhow::ensure!(allowed.iter().any(|&(a,b)| a <= table.start && b >= table.end), "无法确认表格的完整可读范围");
+                let counts = text::table::count_groups(&document.body, table, field, args.distinct_by.as_deref(), &self.cancel)?;
+                Ok((table, counts))
+            });
+            // Fixed grouping diagnostics also describe a specific revision.
+            if matches!(&counted, Err(err) if err.is::<Problem>()) {
+                let current = self.store.document(path).map_err(|_| STALE)?;
+                anyhow::ensure!(current.hash == document.hash && current.path == document.path
+                    && current.source_path == document.source_path, STALE);
+            }
+            let (table, counts) = counted?;
             let lines = text::Lines::new(&document.body);
             let header_end = table.start + document.body[table.start..].lines().next().unwrap_or_default().len();
             let head = Self::candidate(&document,&lines,vec![(table.start,header_end)]);
@@ -1427,7 +1437,8 @@ pub(crate) mod tests {
         for (name,value) in [("offset",json!(0)),("length",json!(2000)),("group_by",json!("Currency")),("distinct_by",json!(null))] {
             let mut mixed=args.clone(); mixed[name]=value;
             let error = tools.execute("read", mixed).await.err().unwrap();
-            assert!(error.to_string().contains("顶层"));
+            let problem = error.downcast_ref::<text::table::aggregate::Problem>().unwrap();
+            assert!(problem.0.contains("顶层") && problem.0.contains(name));
         }
         for version in [None, Some(Value::Null), Some(json!(123)), Some(json!({"secret-field":"x"}))] {
             let mut missing = args.clone();
