@@ -218,10 +218,12 @@ impl TenantTools {
             self.remember(candidates.iter().chain(evidence).map(|c| c.path.as_str()))?;
             self.access.check(&self.control, &self.scope)
         };
-        let aggregate = name == "read" && arguments.get("aggregate").is_some();
+        let statistics = name == "read"
+            && (arguments.get("aggregate").is_some() || arguments.get("group_by").is_some());
         let requested = arguments.get("path").and_then(Value::as_str).map(str::to_owned);
         let outcome = tools.execute_authorized(name, arguments, &check).await;
-        if aggregate && outcome.is_err() {
+        if statistics && outcome.is_err() {
+            // Keep the existing access error classification if revalidation fails.
             let path = requested.as_deref().ok_or_else(control::missing)?;
             self.remember([path].into_iter())?;
             self.access.check(&self.control, &self.scope)?;

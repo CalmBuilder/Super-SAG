@@ -73,7 +73,7 @@ pub(crate) fn count_groups(
             }
         }
         *counts.entry(group).or_insert(0usize) += 1;
-        ensure!(counts.len() <= 32, "分组过多，不能作为分类统计");
+        ensure!(counts.len() <= 32, super::aggregate::GROUP_LIMIT);
     }
     ensure!(!counts.is_empty(), "没有可统计的分类");
     let groups = counts
@@ -93,6 +93,19 @@ mod tests {
     fn count(body: &str, key: Option<&str>) -> anyhow::Result<serde_json::Value> {
         let tables = super::super::parse(body, std::path::Path::new("test.md"));
         count_groups(body, &tables[0], "类别", key, &CancellationToken::new())
+    }
+    #[test]
+    fn too_many_groups_returns_a_fixed_diagnostic_without_cell_values() {
+        let mut body = String::from("|类别|编号|\n|---|---|\n");
+        for i in 0..32 {
+            body.push_str(&format!("|private-{i}|item-{i}|\n"));
+        }
+        assert_eq!(count(&body, None).unwrap()["counted"], 32);
+        body.push_str("|private-extra|item-32|");
+        let err = count(&body, None).unwrap_err();
+        let problem = err.downcast_ref::<super::super::aggregate::Problem>().unwrap();
+        assert_eq!(problem.0, super::super::aggregate::GROUP_LIMIT.0);
+        assert!(!problem.0.contains("private"));
     }
     #[test]
     fn unlabeled_total_is_not_counted_as_an_extra_category() {

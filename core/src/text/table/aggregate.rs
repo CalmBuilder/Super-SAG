@@ -161,6 +161,23 @@ pub(crate) const STALE: Problem = Problem("文件版本或可读范围已变化�
 pub(crate) const INVALID: Problem = Problem("统计参数无效，请核对条件、指标与分组范围");
 pub(crate) const INCOMPLETE: Problem =
     Problem("无法确认单一完整明细表，请核对表头、合并单元格和汇总范围");
+const MULTIPLE_TABLES: Problem = Problem(concat!(
+    "检测到多个表格，不能在此文件上直接统计。若用户未限定文件，可在授权范围内核对其他单表的时间、字段和覆盖范围，",
+    "仅统计能独立覆盖问题的明细，不要合并重复资料或用局部行推算。"
+));
+pub(super) const GROUP_LIMIT: Problem = Problem(concat!(
+    "分组超过 32 类，未返回局部结果。若只问指定类别，用 aggregate.filters 限定范围，同列多个值用 in 和 values。",
+    "只求合计时省略 group_by，取 all 对应指标。不得为绕过限制而缩小用户要求的范围。"
+));
+
+pub(crate) fn single_table(tables: &[Table]) -> Result<&Table> {
+    match tables {
+        [table] => Ok(table),
+        [] => Err(INCOMPLETE.into()),
+        _ => Err(MULTIPLE_TABLES.into()),
+    }
+}
+
 const COLUMN: Problem = Problem("统计列不存在，请核对本轮表头，不要把缺列解释为零");
 const LIMIT: Problem = Problem("统计超限，请缩小范围，不能使用局部结果");
 
@@ -602,7 +619,7 @@ impl Aggregate {
                         &measures,
                         index,
                     );
-                    ensure!(groups.len() <= 32, LIMIT);
+                    ensure!(groups.len() <= 32, GROUP_LIMIT);
                 }
             }
         }
@@ -763,7 +780,23 @@ mod tests {
             32
         );
         data.push_str("|overflow|02|1|2026-01-02|\n");
-        assert!(scan(&data, json!([])).is_err());
+        let error = scan(&data, json!([])).unwrap_err();
+        assert_eq!(error.downcast_ref::<Problem>().unwrap().0, GROUP_LIMIT.0);
+        let filtered = scan(&data, json!([{"op":"in","column":"path","values":["A","B"]}])).unwrap();
+        assert_eq!(filtered["all"]["rows"], 4);
+        assert_eq!(filtered["groups"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn only_confirmed_multiple_tables_suggest_an_alternative() {
+        let path = Path::new("private.xlsx.md");
+        let tables = super::super::parse(&format!("{DATA}\n{DATA}"), path);
+        assert_eq!(tables.len(), 2);
+        assert!(single_table(&tables[..1]).is_ok());
+        for (input, expected) in [(&tables[..0], INCOMPLETE), (&tables[..], MULTIPLE_TABLES)] {
+            let error = single_table(input).err().unwrap();
+            assert_eq!(error.downcast_ref::<Problem>().unwrap().0, expected.0);
+        }
     }
 
     fn numeric(data: &str, metrics: Value) -> Result<Report> {
