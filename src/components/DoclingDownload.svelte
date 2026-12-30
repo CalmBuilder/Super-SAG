@@ -89,7 +89,6 @@
 {#if $doclingDownloadOpen}<Modal label={dialogTitle} onClose={()=>close()} class="docling-dialog">
  <div class="dialog-head"><h2>{dialogTitle}</h2><Button.Root type="button" class="icon-button" aria-label={$t('关闭下载详情')} onclick={()=>close()}>{@html icon('close')}</Button.Root></div>
  <div class="dialog-body">
-  {#if documentsPending}<p role="status">{$t('文档解析组件在线下载暂未配置')}</p>{/if}
   {#if loading}<p role="status">{$t('正在读取下载状态…')}</p>{/if}
   <p>{$t(context?.formats.length?'将为所选文件格式下载解析工具。文件仅在本机处理，原文件不会修改。':'安装后可在本机识别扫描 PDF 和图片。原文件不会修改。')}</p>
   {#if context?.formats.length}<p class="selected-formats"><strong>{$t('所选格式')}</strong> {context.formats.map(extension=>extension.toUpperCase()).join('、')}</p>{/if}

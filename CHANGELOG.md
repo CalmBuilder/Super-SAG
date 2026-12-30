@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 0.1.13
+
+- **单文件问答** 从文件进入对话，提问框显示文件名。可直接移除文件限制，或切换目录并清除旧引用。
+- **个人版文件管理** 可勾选或全选当前视图的文件，查看文件夹总大小、文件数和子目录数。
+- **决策模型** 自定义 Jev 接口可预览评分字段，重新测试通过后保存。切换接口或模型时清除失效映射。
+- **表格统计** 区分多表、分组过多和参数冲突，提示助手缩小统计范围并复核文件版本。
+
+### English
+
+- **Single-file chat** See the selected file in the composer. Remove the restriction or switch to a folder to clear the previous reference.
+- **Desktop files** Select multiple files in the current view and inspect recursive folder totals.
+- **Decision models** Preview custom Jev score fields and retest before saving. Changing the endpoint or model clears stale mappings.
+- **Tables** Distinguish multiple tables, excessive group counts and conflicting arguments. Check the source revision before returning guidance.
+
 ## 0.1.12
 
 - **会话管理** 按日期浏览会话，搜索历史内容，批量删除选中的会话。打开历史会话时恢复上次的查询范围，已失效的目录需要重新选择。

@@ -190,7 +190,7 @@ Built-in parsing does not upload files. Docling may require additional recogniti
 
 ### Install the Docling document component
 
-Online download of the document component is not configured. Built-in document parsing remains available, and a complete offline document component can be imported. Audio and video components are separate.
+In the personal edition, select Docling under **Settings → File settings → Document parsing** and click **Install**. The first installation downloads uv, an isolated Python runtime, document dependencies and recognition models. Allow several GB of disk space and access to GitHub, PyPI, PyTorch and Hugging Face. The installer checks dependencies and converts a sample locally. Once ready, open indexing details and click **Retry failed files**. Large scans can take time. The original file stays unchanged. Install media support separately.
 
 ### Import an offline document component
 
@@ -198,7 +198,7 @@ At the bottom of the dialog, choose **Import offline component**, then select th
 
 A standalone Python installer or model download cannot replace the complete component. If you selected both document and media formats, choose **Retry installation** after the import to install the media component online. If the import fails, you can select another folder.
 
-A folder containing only uv still requires online downloads and cannot currently install the document component. A complete offline component must match the target system, architecture, and supported component version.
+If only the uv download fails, import the extracted uv folder. The remaining dependencies and models still require network access. A complete offline component must match the target system, architecture, and supported component version.
 
 ### Watch file changes
 

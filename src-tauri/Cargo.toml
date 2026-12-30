@@ -1,6 +1,6 @@
 [package]
 name = "sag-desktop"
-version = "0.1.12"
+version = "0.1.13"
 edition = "2021"
 [lib]
 name = "sag_desktop_lib"
@@ -13,6 +13,8 @@ regex = "1"
 pulldown-cmark = "0.13"
 sag-protocol = { path = "../protocol" }
 sag-client = { path = "../client" }
+sag-folder-sync = { path = "folder-sync" }
+keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 tokio = { version = "1", features = ["sync", "time"] }
 anyhow = "1"
 dirs = "6"

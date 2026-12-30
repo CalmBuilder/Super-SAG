@@ -409,7 +409,10 @@ impl Docling {
         self.start_profiles_from(profiles, None, proxy)
     }
     pub fn start_from_resource(self: &Arc<Self>, profiles: Vec<DoclingProfile>, proxy: ModelProxy) -> Result<()> {
-        self.start_profiles_from(profiles, Some(InstallSource::Resource), proxy)
+        // Without a component mirror, use the same verified installation as the CLI.
+        // A configured mirror's errors must still reach the user.
+        let source = resource::ORIGIN.map(|_| InstallSource::Resource);
+        self.start_profiles_from(profiles, source, proxy)
     }
     fn start_profiles_from(
         self: &Arc<Self>,
@@ -423,15 +426,6 @@ impl Docling {
             .collect();
         if profiles.is_empty() {
             bail!("请选择要安装的转换组件")
-        }
-        let offline_documents = matches!(&source, Some(InstallSource::Component(_)))
-            || (source.is_none() && (self.source.lock().unwrap().is_some()
-                || std::env::var_os("SAG_DOCLING_COMPONENT_DIR").is_some()));
-        if profiles.contains(&DoclingProfile::Documents)
-            && !self.has_profile(DoclingProfile::Documents)
-            && !offline_documents
-        {
-            bail!("文档解析组件在线下载暂未配置")
         }
         let mut status = self.status.lock().unwrap();
         if status.running {

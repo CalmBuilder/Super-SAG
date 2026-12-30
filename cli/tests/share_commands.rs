@@ -33,7 +33,7 @@ fn history_lists_local_shares_without_secrets_and_deletes_expired_and_cancelled_
 #[test]
 fn disabled_or_invalid_share_cannot_be_cancelled() {
     let data = tempfile::tempdir().unwrap();
-    for code in ["SAG-ABCDEFGH", "abcdefgh"] {
+    for code in ["SAG-ABCDEFGH", "abcdefgh", "-bhs4Qs9YEB8txdWdXk1MA"] {
         let output = run(data.path(), &["cancel-share",code]);
         assert!(!output.status.success());
         assert!(String::from_utf8_lossy(&output.stderr).contains("分享码服务暂未配置"));
@@ -60,4 +60,22 @@ fn disabled_share_and_download_report_the_unconfigured_service() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("分享码服务暂未配置"));
     }
     assert_eq!(fs::read_to_string(file).unwrap(), "synthetic document");
+}
+
+
+#[test]
+fn share_history_keeps_private_link_local() {
+    let data = tempfile::tempdir().unwrap();
+    let id = "kH8QbsE1MmB23cDXUq9kdA";
+    let record = json!({"code":id, "name":"Notes", "shared_at":1700000000u64,
+        "expires_at":"2099-01-01T00:00:00Z","link":format!("https://sync.example.test/share/{id}#private-key"),
+        "request_id":"original-request-id","request_key":"private-proof"});
+    fs::write(data.path().join("share-history.json"),serde_json::to_vec(&[record]).unwrap()).unwrap();
+    for args in [vec!["share-history"],vec!["share-history","--json"]] {
+        let output = run(data.path(), &args);
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(id));
+        assert!(!text.contains("private") && !text.contains("https://"));
+    }
 }

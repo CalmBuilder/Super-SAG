@@ -141,15 +141,23 @@ fn media_conversion_routes_to_its_own_runtime_and_cancel_keeps_both_profiles() {
 
 #[cfg(unix)]
 #[test]
-fn online_documents_install_is_disabled_without_starting_media() {
-    let temp = tempfile::tempdir().unwrap();
-    let converter = Arc::new(Docling::new(temp.path()));
-    fake_online_uv(&converter);
-    let error = converter.start(ModelProxy::default()).unwrap_err();
-    assert_eq!(error.to_string(), "文档解析组件在线下载暂未配置");
-    assert!(!converter.status().running);
-    assert!(!converter.home.join("online-calls").exists());
-    assert!(!converter.home.join("media").exists());
+fn desktop_and_cli_install_documents_without_a_resource_mirror_or_media() {
+    for desktop in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let converter = Arc::new(Docling::new(temp.path()));
+        assert!(!converter.status().installed && !converter.home.exists());
+        fake_online_uv(&converter);
+        if desktop {
+            converter.start_from_resource(vec![DoclingProfile::Documents], ModelProxy::default()).unwrap();
+        } else {
+            converter.start(ModelProxy::default()).unwrap();
+        }
+        let status = finished(&converter);
+        assert!(status.installed, "{:?}", status.error);
+        let calls = fs::read_to_string(converter.home.join("online-calls")).unwrap();
+        assert!(calls.contains("--require-hashes") && calls.contains("--probe"), "{calls}");
+        assert!(!converter.home.join("media").exists());
+    }
 }
 
 #[test]
@@ -2318,12 +2326,15 @@ fn finished(converter: &Docling) -> DoclingStatus {
 
 #[cfg(unix)]
 #[test]
-fn incomplete_offline_component_cannot_start_an_online_install() {
+fn importing_only_uv_starts_the_remaining_downloads_and_reports_failures() {
     let temp = tempfile::tempdir().unwrap();
     let source = offline_uv(&temp.path().join("offline"), UV_VERSION);
     let converter = Arc::new(Docling::new(&temp.path().join("data")));
-    let error = converter.import_component(temp.path().join("offline"), ModelProxy::default()).unwrap_err();
-    assert_eq!(error.to_string(), "文档解析组件在线下载暂未配置");
+    converter.import_component(temp.path().join("offline"), ModelProxy::default()).unwrap();
+    let status = finished(&converter);
+    assert!(!status.installed);
+    let error = status.error.unwrap();
+    assert!(error.contains("Python"), "{error}");
     assert!(source.is_file(), "the source must remain untouched");
     assert!(!converter.status().running);
 }

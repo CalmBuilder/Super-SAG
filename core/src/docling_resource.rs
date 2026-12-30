@@ -12,9 +12,7 @@ use std::{
     time::Duration,
 };
 
-fn resource_origin() -> Result<&'static str> {
-    bail!("文档解析组件在线下载暂未配置")
-}
+pub(super) const ORIGIN: Option<&str> = None;
 const RELEASES: &str = "/api/public/v1/resources/docling/releases?channel=stable";
 const MAX_ARCHIVE: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_EXPANDED: u64 = 8 * 1024 * 1024 * 1024;
@@ -82,7 +80,7 @@ fn select_asset(releases: Releases, platform: &str) -> Result<(String, Asset)> {
 
 impl Docling {
     pub(super) fn install_resource(&self) -> Result<()> {
-        let origin = resource_origin()?;
+        let origin = ORIGIN.context("文档解析组件预构建包下载地址未配置")?;
         let platform = docling_component::platform();
         if !matches!(platform.as_str(), "macos-aarch64" | "windows-x86_64") {
             bail!("资源站未提供适用于当前系统或版本的 Docling 安装包");
@@ -460,10 +458,6 @@ mod tests {
         server.abort();
     }
 
-    #[test]
-    fn disabled_download_reports_clear_error_without_network() {
-        assert_eq!(resource_origin().err().unwrap().to_string(), "文档解析组件在线下载暂未配置");
-    }
     #[test]
     fn selects_system_package_from_the_manually_recommended_compatible_release() {
         let platform = "windows-x86_64";
