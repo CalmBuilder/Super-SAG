@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 0.1.11
+
+- **单文件问答** 从文件进入对话，提问框显示文件名。可直接移除文件限制，或切换目录并清除旧引用。
+- **企业权限** 单文件对话沿用目录授权。管理员配置评分字段，普通成员继续使用获准的模型。
+- **决策模型** 自定义 Jev 接口可预览评分字段，重新测试通过后保存。切换接口或模型时清除失效映射。
+- **表格统计** 区分多表、分组过多和参数冲突，提示助手缩小统计范围并复核文件版本。
+
+### English
+
+- **Single-file chat** See the selected file in the composer. Remove the restriction or switch to a folder to clear the previous reference.
+- **Tenant access** File-scoped chat follows directory permissions. Administrators manage score mappings for permitted models.
+- **Decision models** Preview custom Jev score fields and retest before saving. Changing the endpoint or model clears stale mappings.
+- **Tables** Distinguish multiple tables, excessive group counts and conflicting arguments. Check the source revision before returning guidance.
+
 ## 0.1.10
 
 - **会话管理** 按日期浏览会话，搜索历史内容，批量删除选中的会话。打开历史会话时恢复上次的查询范围，已失效的目录需要重新选择。

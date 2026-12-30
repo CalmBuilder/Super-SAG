@@ -72,6 +72,14 @@ The answer-model test asks for a short reply; output length follows the model se
 
 ![Separate decision model configuration and connection test](/images/product-jev-en.png)
 
+#### Custom scoring fields
+
+When a Jev endpoint responds but its score format is unfamiliar, supported responses show a field editor. Choose the result list and question ID. Select a number for a direct score or a true/false field for a Boolean decision. For option probabilities, match the list of options to the probabilities and select the target option.
+
+![Example response with key as the identifier and weight as the score](/images/product-field-map-en.png)
+
+Check the preview, click **Test again** and save the settings after the test succeeds. Use **Reset to auto-detect** to clear the mapping. Retest after changing the endpoint or model. In Enterprise, an administrator with permission to configure models performs these steps.
+
 ## Quick setup
 
 While no answer model is configured, **Quick setup** appears in the model slot at the bottom right of the question box. You can also open it from the last page of the quick-start guide. One 302.AI API key completes setup.

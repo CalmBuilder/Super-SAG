@@ -34,7 +34,7 @@ Each search accepts directories, never file paths: one positional directory, or 
 
 ## Read only when needed
 
-- The share-code service is currently unavailable. To understand sharing or receiving, read [sharing and downloading](references/setup.md#sharing-and-downloading). These commands need no search model or existing index. Use the requested files and destination, then report the share code or downloaded path.
+- For local share history and service availability, read [sharing and downloading](references/setup.md#sharing-and-downloading).
 - To limit an API Key to project folders or export its MCP configuration, read [API Key scopes and MCP configuration](references/setup.md#api-key-scopes-and-mcp-configuration).
 - For search options, `-E` / `-F` matching, output formats, limits and exit codes, read [parameters](references/parameters.md).
 - To create or change `.sagignore`, handle `.gitignore` precedence or restore ignored files, read [ignore rules](references/ignores.md).
