@@ -1,4 +1,5 @@
 <script lang="ts">
+ import {syncEnabled} from '../lib/folder-sync';
  import {enterprise} from '../lib/enterprise-connection';
  import type {FigureDisplayMode} from '../lib/markdown';
  import ConfigTransfer from './ConfigTransfer.svelte';
@@ -6,9 +7,12 @@
  import {version as appVersion} from '../../src-tauri/tauri.conf.json';
  import {t,setLanguage,languageOptions,resolveLanguage} from '../lib/i18n';
  import {onDestroy,tick} from 'svelte';
+ import JevMappingEditor from './JevMapping.svelte';
+ import type {JevMapping,JevSample} from '../lib/types';
  import Input from "./ui/Input.svelte";
  import Textarea from "./ui/Textarea.svelte";
  import Select from "./ui/Select.svelte";
+ import FolderSyncSettings from './FolderSyncSettings.svelte';
  import DocumentTheme from './DocumentTheme.svelte';
  import {currentTheme,saveDocumentTheme} from '../lib/document-theme';
  import ThemePicker from './ThemePicker.svelte';
@@ -46,6 +50,7 @@
  const originalTheme=JSON.stringify(themeDraft);
  export let onShareReceived:((path:string)=>void)|undefined=undefined;
  export let onChatImported:(()=>Promise<void>)|undefined=undefined;
+ export let onSyncJoined:((path:string)=>void)|undefined=undefined;
  export let onOpenImportedFolder:((path:string)=>Promise<void>)|undefined=undefined;
  export let narrowLayout=false;
  export let onShowGuide:(()=>void)|undefined=undefined;
@@ -206,6 +211,11 @@
  async function openAboutLink(event:MouseEvent,target:'project'|'302-api-keys'){event.preventDefault();error='';try{await api('open_about_link',{target})}catch(e){error=String(e)}}
  let languageSaved=false;
  let providerChoice={answer:providerFor('answer',value.answer.url),jev:value.jev.use_full_url?'custom':providerFor('jev',value.jev.url)};
+ let jevSample:JevSample|undefined,jevDraft:JevMapping|undefined;
+ function resetJevMapping(){
+  settings.jev.jev_mapping=undefined;
+  jevSample=undefined;jevDraft=undefined;error='';status='';
+ }
  let autoFilledKey:ModelKind|null=null;
  $: savedKeys={answer:settings.answer.has_key&&sameProviderOrigin(value.answer.url,settings.answer.url),jev:settings.jev.auth_mode!=='none'&&value.jev.auth_mode!=='none'&&settings.jev.has_key&&sameProviderOrigin(value.jev.url,settings.jev.url)};
  function checkProviderKey(kind:ModelKind){if(kind==='jev'&&settings.jev.auth_mode==='none')return;if(settings[kind].has_key&&!savedKeys[kind]&&!(kind==='answer'?answerKey:jevKey).trim())throw new Error($t('切换供应商后，请填写对应的 API 密钥。'))}
@@ -219,11 +229,14 @@
    autoFilledKey=key?other:null;
   }
  }
- function changeAddress(kind:ModelKind,address:string){if(!sameProviderOrigin(settings[kind].url,address)){if(kind==='answer')answerKey='';else jevKey='';autoFilledKey=null;}settings[kind].url=address;if(providerChoice[kind]!=='custom')providerChoice[kind]=providerFor(kind,address);status='';error='';}
+ function changeAddress(kind:ModelKind,address:string){
+  if(kind==='jev')resetJevMapping();
+  if(!sameProviderOrigin(settings[kind].url,address)){if(kind==='answer')answerKey='';else jevKey='';autoFilledKey=null;}settings[kind].url=address;if(providerChoice[kind]!=='custom')providerChoice[kind]=providerFor(kind,address);status='';error='';}
  function changeProvider(kind:ModelKind,id:string){
   if(id===providerChoice[kind])return;
   providerChoice[kind]=id;
   if(kind==='jev'){
+   resetJevMapping();
    settings.jev.use_full_url=false;
    settings.jev.model=id==='openai'?'gpt-6-luna':id==='302'||id==='official'?'jev-latest':'';
    if(id==='openai'&&settings.jev.auth_mode==='none')changeJevAuth('bearer');
@@ -245,6 +258,7 @@
   {label:$t('知识库'),pages:[
    ['imports',$t('数据源'),'plug'],
    ['files',$t('文件设置'),'folder'],
+   ...(syncEnabled&&!web?[['folderSync',$t('同步设置'),'refresh'] as SettingsPage]:[]),
    ...(!web?[['clipper',$t('网页剪藏'),'globe'] as SettingsPage]:[]),
   ]},
   {label:$t('settings.group.searchAndChat'),pages:[
@@ -305,13 +319,38 @@
    }catch(e){error=$t(String(e))}finally{busy=false}
    return;
   }
+  if(jevSample){page='models';error=$t('请确认评分字段后重新测试。');return;}
   settings.document_parser_pdf_prompt=visionPrompts.pdf===visionPromptFields[0].defaultPrompt?'':visionPrompts.pdf;
   settings.document_parser_image_prompt=visionPrompts.image===visionPromptFields[1].defaultPrompt?'':visionPrompts.image;
   if(settings.photo_vision&&!settings.document_parser_model){error=$t('请选择照片解析模型');return;}
   busy=true;error='';status=storageChanged?$t('正在迁移转换结果…'):'';try{if(storage.mode==='custom'&&!storage.directory&&(!enterprise||storageChanged))throw new Error($t('请先选择转换结果目录'));if(!enterprise){settings.tab_order=tabs.map(tab=>tab.id);settings.hidden_tabs=hidden;settings.start_page=start;}settings.conversion_storage=storage;if(page==='files'||mineruKey.trim())settings.document_parser=documentParser;checkProviderKey('answer');checkProviderKey('jev');if(settings.model_proxy.mode==='custom'&&!settings.model_proxy.url.trim())throw new Error($t('请填写代理地址，例如 http://127.0.0.1:7890'));if(settings.model_proxy.mode==='custom'&&settings.model_proxy.password&&!settings.model_proxy.username.trim())throw new Error($t('请填写代理用户名'));settings.model_proxy={...settings.model_proxy,url:settings.model_proxy.url.trim(),username:settings.model_proxy.username.trim(),bypass:settings.model_proxy.bypass.trim()};settings.notes={...settings.notes,folder:settings.notes.folder?.trim()||null};settings.answer.models=answerModels;if(!answerModels.includes(settings.search_summary_model))settings.search_summary_model='';if(!settings.answer.models.includes(settings.answer.model))settings.answer.model=settings.answer.models[0]||'';const credentials:Record<string,McpCredentials>={};for(const server of settings.mcp_servers){const parsed=parseMcpCredentials(server,mcpDrafts[server.id]);if(parsed)credentials[server.id]=parsed;}await onSave({...settings,index_hidden_excel_rows:excelIndexChanged?indexHiddenExcelRows:undefined},answerKey,settings.jev.auth_mode==='none'?'':jevKey,credentials,mineruKey,enterprise?changedSections():undefined);if(originalTheme!==JSON.stringify(themeDraft))saveDocumentTheme(themeDraft,themeSource);languageSaved=true;answerKey='';jevKey='';if(cliAccess&&(!enterprise||value.tenant_configurable)){try{await api('save_cli_settings',{access:cliAccess})}catch(e){throw new Error($t('其他设置已保存，但 CLI 权限未保存：{value0}',{value0:String(e)}))}}onSaved?.(draftFigureDisplay,{start,hidden,order:tabs.map(tab=>tab.id)},previewWidth);onClose()}catch(e){error=$t(String(e))}finally{busy=false;status=''}
  }
  async function clearKey(kind:'answer'|'jev'){try{await api('clear_model_key',{kind});settings[kind].has_key=false;status=$t("已移除保存的密钥")}catch(e){error=$t(String(e))}}
- async function test(kind:'answer'|'jev'){busy=true;error='';status=$t("正在测试连接…");try{checkProviderKey(kind);const config:ModelConfig=structuredClone(settings[kind]);if(kind==='answer')config.model=models.split('\n')[0].trim();status=await api<string>('test_model',{kind,config,key:kind==='answer'?answerKey:settings.jev.auth_mode==='none'?'':jevKey,modelProxy:structuredClone(settings.model_proxy)})}catch(e){error=$t(String(e));status=''}finally{busy=false}}
+ async function test(kind:'answer'|'jev'){
+  busy=true;error='';status=$t('正在测试连接…');
+  try{
+   checkProviderKey(kind);
+   const config:ModelConfig=structuredClone(settings[kind]);
+   if(kind==='answer')config.model=models.split('\n')[0].trim();
+   else if(jevSample)config.jev_mapping=jevDraft;
+   const result=await api<string|{jev_sample:JevSample}>('test_model',{kind,config,key:kind==='answer'?answerKey:settings.jev.auth_mode==='none'?'':jevKey,modelProxy:structuredClone(settings.model_proxy)});
+   if(kind==='jev'&&(config.url!==settings.jev.url||config.model!==settings.jev.model||config.use_full_url!==settings.jev.use_full_url))return;
+   if(typeof result!=='string'){
+    const retry=!!config.jev_mapping;
+    jevSample=result.jev_sample;
+    status='';
+    error=$t(retry?'评分字段不匹配，请重新选择。':'请确认评分字段后重新测试。');
+    await tick();
+    document.querySelector('.jev-mapping')?.parentElement?.querySelector('.settings-card-actions')?.scrollIntoView?.({block:'nearest'});
+    return;
+   }
+   if(kind==='jev'&&jevSample){
+    settings.jev.jev_mapping=config.jev_mapping;
+    jevSample=undefined;jevDraft=undefined;
+   }
+   status=result;
+  }catch(e){error=$t(String(e));status=''}finally{busy=false}
+ }
 </script>
 
 {#snippet modelEndpoint(kind:ModelKind,fieldId:string)}
@@ -320,7 +359,7 @@
   <div class="key-field-label">
    <label for={fieldId}>{$t('接口地址')}</label>
    {#if kind==='jev'&&providerChoice.jev==='custom'}
-    <label class="jev-full-url"><input type="checkbox" bind:checked={settings.jev.use_full_url} on:change={()=>{status='';error=''}}/>{$t('直接使用填写的地址')}</label>
+    <label class="jev-full-url"><input type="checkbox" bind:checked={settings.jev.use_full_url} on:change={resetJevMapping}/>{$t('直接使用填写的地址')}</label>
    {/if}
   </div>
   <Input id={fieldId} type="url" required value={settings[kind].url} oninput={event=>changeAddress(kind,event.currentTarget.value)} spellcheck="false"/>
@@ -337,7 +376,7 @@
    <Button.Root class="icon-button settings-close" aria-label={$t("关闭设置")} disabled={apiBusy||busy||dataDirectoryBusy||backupBusy} onclick={onClose}>{@html icon('close')}</Button.Root>
    <Button.Root class="icon-button settings-back" aria-label={$t("返回上一层")} disabled={apiBusy||busy||dataDirectoryBusy||backupBusy} onclick={onClose}>{@html icon('back')}</Button.Root>
   </div>
-  <form on:submit|preventDefault={()=>{if(page!=='api'&&!dataDirectoryBusy&&!backupBusy&&!importingSkill)void save();}} class="settings-form">
+  <form on:submit|preventDefault={()=>{if(page!=='api'&&page!=='folderSync'&&!dataDirectoryBusy&&!backupBusy&&!importingSkill)void save();}} class="settings-form">
    <nav class="settings-nav" aria-label={$t("设置分类")}>
     {#each pageGroups as group}
      <div class="settings-nav-group" role="group" aria-label={group.label}>
@@ -354,7 +393,7 @@
     </div>
    {/if}
    <div class="settings-content">
-    {#if page!=='api'}<header class="settings-page-heading"><h2>{pages.find(p=>p[0]===page)?.[1]}</h2>{#if descriptions[page]}<p>{descriptions[page]}</p>{/if}</header>{/if}
+    {#if page!=='api'&&page!=='folderSync'}<header class="settings-page-heading"><h2>{pages.find(p=>p[0]===page)?.[1]}</h2>{#if descriptions[page]}<p>{descriptions[page]}</p>{/if}</header>{/if}
     {#if enterprise&&!value.tenant_configurable&&['files','models','retrieval','network'].includes(page)}
      <p class="settings-help">{$t('此页面由拥有全部相关目录管理权限的租户管理员配置。')}</p>
      {#if page==='files'}<RemovedDirectories/>{/if}
@@ -494,13 +533,29 @@
         </div>
         {@render answerCredential()}
        {:else}
-        <label class="field-label">{$t("模型名称")}<Input required bind:value={settings.jev.model} spellcheck="false"/></label>
+        <label class="field-label">{$t("模型名称")}<Input required bind:value={settings.jev.model} oninput={resetJevMapping} spellcheck="false"/></label>
         <label class="field-label auth-field">{$t("鉴权方式")}<Select label={$t("Jev 鉴权方式")} value={settings.jev.auth_mode??'bearer'} items={[{value:'bearer',label:$t('API Key')},{value:'none',label:$t('无需鉴权')}]} onValueChange={changeJevAuth}/></label>
         {#if settings.jev.auth_mode!=='none'}
         <label class="field-label"><span class="key-field-label">{$t("API 密钥")}{#if providerChoice.jev==='302'}<a class="settings-key-link" href="https://302.ai/api-keys/list" target="_blank" rel="noreferrer" on:click={event=>openAboutLink(event,'302-api-keys')}>{$t("获取 API Key")}</a>{/if}</span><div class="key-field"><Input data-autofocus={initial==='jev'?true:undefined} type={showJev?'text':'password'} value={jevKey} oninput={event=>changeKey('jev',event.currentTarget.value)} placeholder={savedKeys.jev?$t("已保存在本机；留空保持原密钥"):$t("填写 API 密钥")} autocomplete="off" spellcheck="false"/><Button.Root type="button" onclick={()=>showJev=!showJev}>{showJev?$t("隐藏"):$t("显示")}</Button.Root></div></label>
         {/if}
        {/if}
-       <div class="settings-card-actions">{#if settings[kind as ModelKind].has_key&&savedKeys[kind as ModelKind]}<Button.Root type="button" class="settings-text-button" onclick={()=>clearKey(kind as 'answer'|'jev')}>{$t("移除保存的密钥")}</Button.Root>{/if}<Button.Root type="button" class="outline settings-model-test" disabled={busy} onclick={()=>test(kind as 'answer'|'jev')}>{$t("测试连接")}</Button.Root></div>
+       {#if kind==='jev'&&jevSample}
+        {#key jevSample}<JevMappingEditor sample={jevSample} bind:mapping={jevDraft} {busy}/>{/key}
+       {:else if kind==='jev'&&settings.jev.jev_mapping}
+        <div class="key-field-label">
+         <strong>{$t('自定义返回格式')}</strong>
+         <Button.Root type="button" class="settings-text-button" disabled={busy} onclick={resetJevMapping}>{$t('恢复自动识别')}</Button.Root>
+        </div>
+       {/if}
+       <div class="settings-card-actions">
+        {#if kind==='jev'&&jevSample}
+         <Button.Root type="button" class="settings-text-button" disabled={busy} onclick={()=>{jevSample=undefined;jevDraft=undefined;error=''}}>{$t('取消')}</Button.Root>
+         <Button.Root type="button" class="outline settings-model-test" disabled={busy||!jevDraft} onclick={()=>test('jev')}>{$t('重新测试')}</Button.Root>
+        {:else}
+         {#if settings[kind as ModelKind].has_key&&savedKeys[kind as ModelKind]}<Button.Root type="button" class="settings-text-button" onclick={()=>clearKey(kind as 'answer'|'jev')}>{$t("移除保存的密钥")}</Button.Root>{/if}
+         <Button.Root type="button" class="outline settings-model-test" disabled={busy} onclick={()=>test(kind as 'answer'|'jev')}>{$t("测试连接")}</Button.Root>
+        {/if}
+       </div>
       </section>
      {/each}
      <RuntimeSettings group="models" bind:value={settings.runtime}/>
@@ -564,6 +619,8 @@
      <RuntimeSettings group="retrieval" bind:value={settings.runtime}/>
     {:else if page==='imports'}
      <DataImport {onShareReceived} onImported={onChatImported} {onOpenImportedFolder} onDestinationChange={folder=>settings.chat_import_folder=folder}/>
+    {:else if page==='folderSync'&&!web}
+     <FolderSyncSettings onOpen={onOpenImportedFolder} onJoined={onSyncJoined}/>
     {:else if page==='clipper'&&!web}
      <WebClipper/>
     {:else if page==='api'}
@@ -593,7 +650,7 @@
      {#if !web}<AppUpdates config={updateSettingsForLanguage(settings.updates,value.language)} onBeforeInstall={onBeforeUpdate}/>{/if}
     {/if}
    </div>
-   {#if page==='imports'||(enterprise&&!value.tenant_configurable&&['files','models','retrieval','network'].includes(page))}<div class="settings-footer"><Button.Root type="button" class="primary" onclick={onClose}>{$t('完成')}</Button.Root></div>{:else if page==='api'}<div class="settings-footer api-settings-footer"><span class="settings-status">{$t('更改即时生效')}</span><Button.Root type="button" class="primary" disabled={apiBusy||busy} onclick={onClose}>{$t('完成')}</Button.Root></div>{:else}
+   {#if page==='imports'||page==='folderSync'||(enterprise&&!value.tenant_configurable&&['files','models','retrieval','network'].includes(page))}<div class="settings-footer"><Button.Root type="button" class="primary" onclick={onClose}>{$t('完成')}</Button.Root></div>{:else if page==='api'}<div class="settings-footer api-settings-footer"><span class="settings-status">{$t('更改即时生效')}</span><Button.Root type="button" class="primary" disabled={apiBusy||busy} onclick={onClose}>{$t('完成')}</Button.Root></div>{:else}
    <div class="settings-footer"><div class="settings-feedback"><span class="form-error" role="alert">{$t(error)}</span><span class="settings-status" role="status">{$t(status)}</span></div><Button.Root type="button" class="settings-cancel" disabled={themePending||busy||dataDirectoryBusy} onclick={onClose}>{$t("取消")}</Button.Root><Button.Root type="submit" class="primary" disabled={themePending||busy||dataDirectoryBusy||!!mcpTesting||cliBusy}>{$t("保存设置")}</Button.Root></div>{/if}
   </form>
 </Modal>

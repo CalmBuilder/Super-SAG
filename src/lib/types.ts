@@ -23,9 +23,13 @@ export type SourceSpan={start_byte:number;end_byte:number;start_line:number;star
 export type AnswerContext={limit:number;reserved_output:number;estimated_input:number;omitted_sources:number;omitted_history:number;input_tokens:number|null;output_tokens:number|null;elapsed_ms?:number|null;generation_ms?:number|null;summary?:{text:string;covered_turns:number;count?:number}|null;summary_error?:string|null};
 export type FigureRef={id:string;path:string;caption:string;page?:number|null};
 export type AnswerFigure={figure:FigureRef;number:number;index:number};
+export type JevMapping={list:string;id:string;value:string}&(
+ {mode:'score'|'boolean'}|{mode:'options';keys:string;target:string|number|boolean}
+);
+export type JevSample=Record<string,Record<string,unknown>>;
 export type Candidate={summary_ticket?:string;id:number;document_id:number;path:string;source_path?:string;title:string;heading:string;content:string;start_line:number;end_line:number;source_ranges:[number,number][];source_spans?:SourceSpan[];figures?:FigureRef[];table_row?:boolean;bm25:number;score:number;order:number;hash:string};
 export type SearchSummaryResult={text:string;evidence:Candidate[];context:AnswerContext};
-export type ModelConfig={use_full_url?:boolean;reasoning_effort?:ReasoningEffort|null;auth_mode?:'bearer'|'none';url:string;model:string;models:string[];has_key:boolean};
+export type ModelConfig={use_full_url?:boolean;jev_mapping?:JevMapping;reasoning_effort?:ReasoningEffort|null;auth_mode?:'bearer'|'none';url:string;model:string;models:string[];has_key:boolean};
 export type McpServer={id:string;name:string;transport:'http'|'stdio';url:string;command:string;args:string[];require_confirmation:boolean;has_credentials:boolean;tools?:McpToolInfo[]|null};
 export type McpCredentials={env:Record<string,string>;headers:Record<string,string>};
 export type McpToolInfo={name:string;description:string};

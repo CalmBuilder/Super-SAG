@@ -120,7 +120,7 @@ it('restores saved English across all settings pages and preserves original file
   [...group.querySelectorAll('button')].map(button=>button.textContent?.trim()),
  ])).toEqual([
   ['Application',['General','Appearance','Shortcuts']],
-  ['Knowledge base',['Data sources','File settings','Web Clipper']],
+  ['Knowledge base',['Data sources','File settings','Sync settings','Web Clipper']],
   ['Search & Q&A',['Model settings','Chat settings','Search settings']],
   ['Connections & services',['CLI settings','Remote services','Network proxy']],
   ['Other',['Data and privacy','About']],

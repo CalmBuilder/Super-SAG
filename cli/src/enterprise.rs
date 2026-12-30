@@ -338,7 +338,11 @@ pub(super) fn run(options: &Options) -> Result<()> {
             let signal = stop.clone();
             ctrlc::set_handler(move || signal.cancel())?;
             let address = SocketAddr::new(*host, *port);
-            let runtime = tokio::runtime::Runtime::new()?;
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            // Debug builds keep large, unoptimized futures for shared deep search.
+            #[cfg(debug_assertions)]
+            builder.thread_stack_size(8 * 1024 * 1024);
+            let runtime = builder.enable_all().build()?;
             match (tls_cert, tls_key, origin) {
                 (Some(cert), Some(key), Some(origin)) => runtime.block_on(
                     sag_core::http_api::serve_enterprise_tls(data.clone(), address, origin.clone(),
