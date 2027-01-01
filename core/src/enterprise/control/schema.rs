@@ -3,7 +3,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 
 pub(super) const DDL: &str = include_str!("../control.sql");
-pub(super) const VERSION: i64 = 7;
+pub(super) const VERSION: i64 = 8;
 
 // Share the constraint and default between new installations and offline upgrades.
 fn download_column() -> &'static str {
@@ -22,6 +22,26 @@ fn organization_ddl() -> &'static str {
 
 fn share_ddl() -> &'static str {
     &DDL[DDL.find("CREATE TABLE IF NOT EXISTS folder_shares (").unwrap()..]
+}
+
+fn access_ddl() -> &'static str {
+    &DDL[DDL.find("CREATE TABLE IF NOT EXISTS access_bindings (").unwrap()..]
+}
+
+fn identity_ddl() -> &'static str {
+    &DDL[DDL.find("CREATE TABLE IF NOT EXISTS identity_settings (").unwrap()..]
+}
+
+// check_organizations matches every expected statement. Also reject extra access
+// objects so a version marker can never cause pre-existing grants to be adopted.
+fn check_access_objects(db: &Connection, expected: &str) -> Result<()> {
+    let count: i64 = db.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE name GLOB 'access_*' OR name GLOB 'identity_*'",
+        [],
+        |r| r.get(0),
+    )?;
+    ensure!(count == expected.matches(';').count() as i64, "控制库含未知接入授权");
+    Ok(())
 }
 
 fn check_organizations(db: &Connection, ddl: &str) -> Result<()> {
@@ -68,7 +88,19 @@ fn check_organizations(db: &Connection, ddl: &str) -> Result<()> {
 
 pub(super) fn check(db: &Connection) -> Result<()> {
     check_organizations(db, organization_ddl())?;
+    check_access_objects(db, access_ddl())?;
     ensure!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?, "控制库关联无效");
+    // An empty mode is a valid fail-closed state after the last unmap. An ended
+    // membership can remain for administrator cleanup, never for resolution.
+    ensure!(!db.prepare("SELECT 1 FROM identity_settings
+ WHERE id!=1 OR typeof(version)!='integer' OR version<1 OR typeof(cipher)!='blob' OR length(cipher)<28
+ UNION ALL SELECT 1 FROM access_mappings r
+ JOIN access_enables e ON e.id=r.enabled JOIN tenant_members m ON m.id=r.member
+ WHERE m.tenant_id!=e.tenant OR length(r.external_id) NOT BETWEEN 1 AND 128
+ OR trim(r.external_id)!=r.external_id OR instr(r.external_id,char(0))>0
+ UNION ALL SELECT 1 FROM access_flows g JOIN access_mapping_mode mode ON mode.enabled=g.enabled
+ LEFT JOIN access_mappings r ON r.enabled=g.enabled AND r.member=g.member
+ WHERE r.id IS NULL LIMIT 1")?.exists([])?, "统一身份设置或员工映射无效");
     // Keep the same checks in the standalone backup verifier. Old, invalidated
     // sessions may have switched department. An active version must still match.
     ensure!(!db.prepare("SELECT 1 FROM access_flows g
@@ -140,7 +172,7 @@ pub(super) fn check(db: &Connection) -> Result<()> {
         "SELECT a.stage,a.source,s.was_active,s.previous_auto_sync,r.reason
         FROM audit_logs a,enterprise_job_suspensions s,enterprise_job_stop_reasons r LIMIT 0",
     )
-    .context("企业控制库版本 7 结构不完整")?;
+    .context("企业控制库版本 8 结构不完整")?;
     let generation: i64 = db.query_row(
         "SELECT generation FROM audit_retention WHERE id=1",
         [],
@@ -246,14 +278,19 @@ mod linux {
             tx.commit()?;
             return Ok(false);
         }
-        ensure!(matches!(version, 1..=6), "企业控制库版本不兼容");
-        let identity = &DDL[DDL.find("CREATE TABLE IF NOT EXISTS access_bindings (").unwrap()..];
-        ensure!(!tx.prepare("SELECT 1 FROM sqlite_schema WHERE name GLOB 'access_*'")?.exists([])?, "旧库含未知接入授权");
-        if version == 6 {
-            check_organizations(&tx, organization_ddl().strip_suffix(identity).unwrap())?;
+        ensure!(matches!(version, 1..=7), "企业控制库版本不兼容");
+        if version == 7 {
+            check_access_objects(&tx, access_ddl().strip_suffix(identity_ddl()).unwrap())?;
+        } else {
+            check_access_objects(&tx, "")?;
+        }
+        if version == 7 {
+            check_organizations(&tx, organization_ddl().strip_suffix(identity_ddl()).unwrap())?;
+        } else if version == 6 {
+            check_organizations(&tx, organization_ddl().strip_suffix(access_ddl()).unwrap())?;
         } else if version == 5 {
             // v5 recorded read-only approvals. No earlier record grants model access.
-            let old = organization_ddl().strip_suffix(identity).unwrap().replace("model_policy TEXT NOT NULL DEFAULT '[]'", "model_allowed INTEGER NOT NULL DEFAULT 0 CHECK(model_allowed=0)");
+            let old = organization_ddl().strip_suffix(access_ddl()).unwrap().replace("model_policy TEXT NOT NULL DEFAULT '[]'", "model_allowed INTEGER NOT NULL DEFAULT 0 CHECK(model_allowed=0)");
             check_organizations(&tx, &old)?;
             ensure!(!tx.prepare("PRAGMA foreign_key_check")?.exists([])?, "旧共享引用无效");
             tx.execute_batch("DROP INDEX folder_share_current;

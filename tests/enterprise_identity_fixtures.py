@@ -7,6 +7,7 @@ import secrets
 import threading
 import time
 from collections import Counter
+from html import escape
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -196,17 +197,23 @@ class Services:
             assert self.session and request.headers.get("X-Fixture") == self.session
             self.session = None
             browser = random_value()
-            rid, state, verifier = self.start()
-            self.sessions[browser] = (rid, state, verifier)
+            rid, state, verifier, link = self.start(include_link=True)
+            self.sessions[browser] = (rid, state, verifier, link)
             return (
                 200,
                 {"Set-Cookie": f"forms={browser}; HttpOnly; SameSite=Lax; Path=/"},
-                {"request_id": rid},
+                {"request_id": rid, "approval_url": link},
             )
         cookie = SimpleCookie(request.headers.get("Cookie", "")).get("forms")
         if not cookie:
             raise AccessRefused("cookie")
         browser = cookie.value
+        if path == "/review" and browser in self.sessions:
+            link = escape(self.sessions[browser][3], quote=True)
+            return f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+            <title>测试报销单</title><main><h1>报销申请</h1>
+            <p>请在 Super-SAG 核对本次使用的资料和权限。</p>
+            <a href="{link}">打开授权申请</a></main></html>""".encode()
         if path == "/form" and browser in self.grants:
             return """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
             <title>测试报销单</title>
@@ -251,7 +258,7 @@ class Services:
         assert path == "/return"
         if browser not in self.sessions:
             raise AccessRefused("session")
-        rid, state, verifier = self.sessions[browser]
+        rid, state, verifier, _ = self.sessions[browser]
         if fields.get("state") != state:
             raise AccessRefused("state")
         del self.sessions[browser]

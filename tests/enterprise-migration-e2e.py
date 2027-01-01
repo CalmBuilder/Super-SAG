@@ -1,4 +1,4 @@
-"""Linux C3, disposable v1 through v7 databases and an opt-in fault build."""
+"""Linux C3, disposable v1 through v8 databases and an opt-in fault build."""
 
 import argparse
 from contextlib import closing
@@ -48,9 +48,9 @@ def schema(db):
 
 
 def exercise(root, args):
-    v1, current = root / 'v1', root / 'v7'
+    v1, current = root / 'v1', root / 'v8'
     fixture.deployment(v1, args.stable, 'v1')
-    fixture.deployment(current, args.binary, 'v7')
+    fixture.deployment(current, args.binary, 'v8')
     password = secrets.token_urlsafe(24)
     env = dict(
         os.environ,
@@ -90,7 +90,7 @@ def exercise(root, args):
     data = root / 'fresh'
     run(*init)
     with closing(sqlite3.connect(data / 'control.sqlite')) as db:
-        assert db.execute('PRAGMA user_version').fetchone() == (7,)
+        assert db.execute('PRAGMA user_version').fetchone() == (8,)
         reference = schema(db)
         assert db.execute('SELECT restrict_original_downloads FROM tenants').fetchall() == [(0,)]
         for invalid in (None, -1, 2, 'invalid'):
@@ -106,7 +106,54 @@ def exercise(root, args):
     run('migrate', fail=True)
     run('enterprise', '--data-dir', data, 'add-user', '--login', 'invalid', '--password-stdin', fail=True)
     run('backup', '--output', root / 'bad-policy.tar', fail=True)
-    print('PASS default off, invalid policy values and v7 missing constraint rejected')
+    print('PASS default off, invalid policy values and v8 missing constraint rejected')
+
+    if args.v7:
+        prior = root / 'v7'
+        fixture.deployment(prior, args.v7, 'v7')
+        data = root / 'pre-mapping'
+        tenant = run(*init, '--system-admin', package=prior).split()[-1]
+        control = data / 'control.sqlite'
+        # Use the previous binary for the complete schema. Seed synthetic access
+        # rows offline to verify that the migration preserves legacy clients.
+        with closing(sqlite3.connect(control)) as db:
+            assert db.execute('PRAGMA user_version').fetchone() == (7,)
+            member, user = db.execute('SELECT id,user_id FROM tenant_members WHERE tenant_id=?', (tenant,)).fetchone()
+            app, enable, flow = (str(uuid4()) for _ in range(3))
+            db.execute('INSERT INTO access_bindings VALUES(?,?,?,?)', ('https://login.invalid','fixture',user,str(uuid4())))
+            db.execute('INSERT INTO access_apps(id,name,purpose,callback,digest) VALUES(?,?,?,?,?)',
+                       (app,'existing','test','https://app.invalid/return',secrets.token_hex(32)))
+            db.execute('INSERT INTO access_enables VALUES(?,?,?)', (enable,app,tenant))
+            db.execute("""INSERT INTO access_flows(id,enabled,member,audience,callback_state,challenge,snapshot,expires)
+                          VALUES(?,?,?,'rest',?,?,?,?)""",
+                       (flow,enable,member,secrets.token_hex(16),secrets.token_urlsafe(32),secrets.token_hex(32),int(time.time())+300))
+            db.commit()
+            saved = {table: list(db.execute('SELECT * FROM ' + table)) for table in
+                     ('access_bindings','access_apps','access_enables','access_flows')}
+            db.execute('CREATE TABLE access_mapping_mode(enabled TEXT)')
+        run('migrate',fail=True)
+        run('backup','--output',root / 'invalid-mapping.tar',fail=True)
+        with closing(sqlite3.connect(control)) as db:
+            db.execute('DROP TABLE access_mapping_mode')
+            before = list(db.iterdump())
+        run('backup','--output',root / 'v7.tar',package=prior)
+        run('migrate',fault=True)
+        with closing(sqlite3.connect(control)) as db:
+            assert db.execute('PRAGMA user_version').fetchone() == (7,) and list(db.iterdump()) == before
+        assert '迁移至版本 8' in run('migrate')
+        assert '无需迁移' in run('migrate')
+        run('enterprise','--data-dir',data,'add-user','--login','invalid','--password-stdin',package=prior,fail=True)
+        with closing(sqlite3.connect(control)) as db:
+            assert db.execute('PRAGMA user_version').fetchone() == (8,) and schema(db) == reference
+            for table, rows in saved.items():
+                assert list(db.execute('SELECT * FROM ' + table)) == rows
+            for table in ('access_mappings','access_mapping_mode','identity_settings'):
+                assert not db.execute('SELECT 1 FROM ' + table).fetchone()
+            assert not db.execute('PRAGMA foreign_key_check').fetchone()
+        run('backup','--output',root / 'v8.tar')
+        print('PASS v7 to v8 preserves bindings, clients and pending approvals, rejects unknown mappings and old binary, crash retry')
+        if args.identity_only:
+            return
 
     def build_prior(db, version):
         # Recreate the pre-release DDL inside a brand-new, stopped fixture only.
@@ -133,9 +180,9 @@ def exercise(root, args):
             build_prior(db,4)
         run('migrate')
         with closing(sqlite3.connect(data/'control.sqlite')) as db:
-            assert schema(db)==reference and db.execute('PRAGMA user_version').fetchone()==(7,)
+            assert schema(db)==reference and db.execute('PRAGMA user_version').fetchone()==(8,)
             assert not db.execute('SELECT 1 FROM access_permits').fetchone()
-        print('PASS v4 to v7 without new grants')
+        print('PASS v4 to v8 without new grants')
     if args.v5 or args.schema6_fixture:
         v5 = root / 'v5'
         fixture.deployment(v5,args.v5 or args.schema6_fixture,'v5')
@@ -228,10 +275,10 @@ def exercise(root, args):
         with closing(sqlite3.connect(control)) as db:
             assert db.execute('PRAGMA user_version').fetchone() == (3,)
             assert list(db.iterdump()) == existing
-        assert '迁移至版本 7' in run('migrate')
+        assert '迁移至版本 8' in run('migrate')
         assert '版本不兼容' in run(*add, package=v3, fail=True)
         with closing(sqlite3.connect(control)) as db:
-            assert db.execute('PRAGMA user_version').fetchone() == (7,)
+            assert db.execute('PRAGMA user_version').fetchone() == (8,)
             assert schema(db) == reference and organizations(db) == original
             assert dict(db.execute('SELECT id,restrict_original_downloads FROM tenants')) == {
                 tenant: 0, second: 0, third: 0}
@@ -308,7 +355,7 @@ def exercise(root, args):
             db.execute('DROP INDEX organization_pending')
             db.commit()
         run('migrate', fail=True)
-        print('PASS unknown organization and share tables, missing share index and unfinished rename blocked, earlier audit repair, sequence, crash retry and broken v7 blocked')
+        print('PASS unknown organization and share tables, missing share index and unfinished rename blocked, earlier audit repair, sequence, crash retry and broken v8 blocked')
 
     for missing in (False, True):
         data = root / ('old-minimal' if missing else 'old')
@@ -358,7 +405,7 @@ def exercise(root, args):
             assert db.execute('PRAGMA user_version').fetchone() == (1,) and list(db.iterdump()) == before
         assert '迁移至' in run('migrate')
         with closing(sqlite3.connect(control)) as db:
-            assert db.execute('PRAGMA user_version').fetchone() == (7,)
+            assert db.execute('PRAGMA user_version').fetchone() == (8,)
             actual = schema(db)
             assert actual == reference, [k for k in reference if actual.get(k) != reference[k]]
             assert (
@@ -488,6 +535,8 @@ def exercise(root, args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--v7', type=lambda s: Path(s).resolve(strict=True), help='Previous v7 enterprise CLI')
+    parser.add_argument('--identity-only', action='store_true', help='Only run fresh v8 and v7 migration checks')
     parser.add_argument('--schema6-fixture', type=lambda s:Path(s).resolve(strict=True),
                         help='Reconstruct missing development v3-v5 schemas from an empty v6 installation')
     parser.add_argument('--v5',type=lambda s:Path(s).resolve(strict=True))
@@ -498,10 +547,17 @@ if __name__ == '__main__':
                         help='Alternative fixture for v3 migration using a v4 development CLI')
     parser.add_argument('--previous', type=lambda s: Path(s).resolve(strict=True),
                         help='0.1.5 CLI for older v2 variants')
-    for name in ('binary', 'stable', 'fault'):
+    parser.add_argument('--stable', type=lambda s: Path(s).resolve(strict=True))
+    for name in ('binary', 'fault'):
         parser.add_argument('--' + name, type=lambda s: Path(s).resolve(strict=True), required=True)
     with tempfile.TemporaryDirectory(prefix='sag-c3-') as tmp:
         args=parser.parse_args()
+        if args.identity_only and not args.v7:
+            parser.error('--identity-only requires --v7')
+        if not args.stable:
+            if not args.identity_only:
+                parser.error('--stable is required for the historical suites')
+            args.stable = args.v7
         if args.shares_only and not args.v5:
             parser.error('--shares-only requires --v5')
         exercise(Path(tmp),args)

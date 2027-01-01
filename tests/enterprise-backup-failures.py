@@ -384,12 +384,26 @@ def exercise(root, cli):
     base = data / 'tenants' / tenant
     (base / 'web-library/root/sub').mkdir(parents=True)
     (base / 'credentials.json').write_text(json.dumps({'online:fixture': 'synthetic-secret'}))
+    # The restore target has no instance key. The offline review must still be
+    # able to discard the opaque envelope and every prior application binding.
+    private_key = secrets.token_bytes(32)
+    key_path = maintenance / 'identity.key'
+    key_path.write_bytes(private_key)
+    key_path.chmod(0o600)
     dbpath = data / 'control.sqlite'
     with closing(sqlite3.connect(dbpath)) as db:
         db.execute('PRAGMA foreign_keys=ON')
         users = dict(db.execute('SELECT login,id FROM users'))
         owner = users['owner']
         boss = db.execute('SELECT id FROM tenant_members WHERE user_id=? AND tenant_id=?', (owner, tenant)).fetchone()[0]
+        app, activation, mapping = [str(uuid4()) for _ in range(3)]
+        db.execute('INSERT INTO identity_settings VALUES(1,1,randomblob(96))')
+        db.execute('INSERT INTO access_bindings VALUES(?,?,?,?)', ('https://id.invalid','offline-test-subject',owner,str(uuid4())))
+        db.execute('INSERT INTO access_apps(id,name,purpose,callback,digest) VALUES(?,?,?,?,?)',
+                   (app,'fixture','identity test','https://app.invalid/return',secrets.token_hex(32)))
+        db.execute('INSERT INTO access_enables VALUES(?,?,?)', (activation,app,tenant))
+        db.execute('INSERT INTO access_mapping_mode VALUES(?)', (activation,))
+        db.execute('INSERT INTO access_mappings VALUES(?,?,?,?)', (mapping,activation,'offline-external-id',boss))
         db.execute("UPDATE users SET enabled=0 WHERE login='frozen'")
         db.executemany(
             "INSERT INTO tenant_members(id,tenant_id,user_id,role,state) VALUES(?,?,?,'member',?)",
@@ -449,6 +463,8 @@ def exercise(root, cli):
         db.commit()
         # Capture committed WAL bytes, then revoke independently after the snapshot.
         snapshot = json.loads(run('backup', '--output', 'review.tar'))
+        assert private_key not in (root / 'review.tar').read_bytes()
+        key_path.rename(root / 'not-restored.key')
         db.execute("UPDATE folder_shares SET state='revoked',version=version+1")
         db.execute('DELETE FROM folder_share_scope')
         db.execute("UPDATE tenant_members SET state='ended' WHERE id=?", (mid,))
@@ -460,6 +476,7 @@ def exercise(root, cli):
     op = json.loads(run('restore', '--archive', 'review.tar', '--sha256', snapshot['sha256']))['operation_id']
     review = ('restore-review', '--operation', op)
     listing = run(*review, '--list')
+    assert 'offline-external-id' not in listing and 'offline-test-subject' not in listing
     assert 'synthetic-secret' not in listing and '$argon' not in listing
     assert 'private-invite-digest' not in listing
     items = json.loads(listing)['items']
@@ -578,7 +595,12 @@ def exercise(root, cli):
             assert db.execute('SELECT auto_sync FROM enterprise_artifact_jobs').fetchone() == (0,)
             assert not db.execute('SELECT 1 FROM enterprise_api_keys WHERE revoked_at IS NULL').fetchone()
             assert dict(db.execute('SELECT id,restrict_original_downloads FROM tenants')) == policies
-            print('PASS v6 review lists and preserves distinct department download policies after restart')
+            assert not key_path.exists()
+            for table in ('identity_settings','access_mapping_mode','access_mappings','access_bindings','access_enables'):
+                assert not db.execute('SELECT 1 FROM ' + table).fetchone()
+            assert not db.execute('SELECT 1 FROM access_apps WHERE digest IS NOT NULL').fetchone()
+            assert db.execute("SELECT count(*) FROM audit_logs WHERE action='restore_identity_reset'").fetchone() == (1,)
+            print('PASS v8 review preserves department download policies, excludes instance key and clears identity and mapping data')
             assert dict(db.execute("SELECT id,version FROM folder_shares WHERE state='revoked'")) == {shared:3,waiting:2}
             assert not db.execute('SELECT 1 FROM folder_share_scope').fetchone()
             assert {r[0] for r in db.execute("SELECT resource_id FROM audit_logs WHERE action='restore_folder_share_revoked'")} == {shared,waiting}

@@ -93,6 +93,7 @@ pub(crate) fn program_action(path: &str) -> &'static str {
     match path {
         "/mcp" => "/mcp",
         "/v1/mcp" => "delegated_mcp",
+        "/v1/delegation/resolve" => "application_member_resolved",
         "/v1/delegation/start" => "delegation_requested",
         "/v1/delegation/exchange" => "delegation_issued",
         "/v1/delegation/revoke" => "delegation_revoked",

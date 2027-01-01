@@ -5,6 +5,9 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+mod mappings;
+pub(crate) use mappings::resolve_mapping;
+
 pub(crate) fn valid_url(s: &str) -> Result<reqwest::Url> {
     let u = reqwest::Url::parse(s).map_err(|_| invalid())?;
     if s.len() > 2048
@@ -180,6 +183,18 @@ pub(crate) enum Manage {
     Disable {
         enabled: String,
     },
+    Map {
+        enabled: String,
+        external_id: String,
+        member_id: String,
+    },
+    Unmap {
+        mapping_id: String,
+    },
+    Diagnose {
+        mapping_id: String,
+        audience: String,
+    },
     Permit {
         choice: String,
         evidence: bool,
@@ -215,8 +230,10 @@ fn panel(db: &Connection, a: &Scope) -> Result<Value> {
     let t = &a.tenant_id;
     let m = &a.member_id;
     let apps = if a.administer_members().is_ok() {
-        rows(db, "SELECT json_object('app',p.id,'name',p.name,'purpose',p.purpose,'version',p.version,'enabled',e.id) FROM
-            access_apps p LEFT JOIN access_enables e ON e.app=p.id AND e.tenant=? WHERE p.digest IS NOT NULL ORDER BY
+        rows(db, "SELECT json_object('app',p.id,'name',p.name,'purpose',p.purpose,'version',p.version,'enabled',e.id,
+            'mapping_required',json(CASE WHEN mode.enabled IS NULL THEN 'false' ELSE 'true' END)) FROM
+            access_apps p LEFT JOIN access_enables e ON e.app=p.id AND e.tenant=?
+            LEFT JOIN access_mapping_mode mode ON mode.enabled=e.id WHERE p.digest IS NOT NULL ORDER BY
             p.name", [t])?
     } else {
         vec![]
@@ -273,9 +290,10 @@ fn panel(db: &Connection, a: &Scope) -> Result<Value> {
         *r = json!({"id":r["id"],"app":r["app"],"recipient":r["recipient"],"restricted":true});
         true
     });
-    return Ok(
-        json!({"apps":apps,"choices":choices(db,a)?,"grants":grants,"permits":permits,"member_id":m,"tenant_id":t}),
-    );
+    Ok(
+        json!({"apps":apps,"choices":choices(db,a)?,"grants":grants,"permits":permits,
+        "member_id":m,"tenant_id":t,"mappings":mappings::list(db,a)?}),
+    )
 }
 
 fn change(db: &Connection, a: &Scope, cmd: Manage, req: &str) -> Result<Value> {
@@ -301,6 +319,33 @@ fn change(db: &Connection, a: &Scope, cmd: Manage, req: &str) -> Result<Value> {
                 return Err(missing());
             }
             ("application_disabled", enabled)
+        }
+        Manage::Map {
+            enabled,
+            external_id,
+            member_id,
+        } => (
+            "application_member_mapped",
+            mappings::create(db, a, &enabled, &external_id, &member_id)?,
+        ),
+        Manage::Unmap { mapping_id } => {
+            mappings::remove(db, a, &mapping_id)?;
+            ("application_member_unmapped", mapping_id)
+        }
+        Manage::Diagnose {
+            mapping_id,
+            audience,
+        } => {
+            let result = mappings::diagnose(db, a, &mapping_id, &audience)?;
+            audit(
+                db,
+                Some(t),
+                Some(m),
+                req,
+                "application_mapping_checked",
+                &mapping_id,
+            )?;
+            return Ok(result);
         }
         Manage::Permit {
             choice,
@@ -549,9 +594,13 @@ fn available(
         }
         items.push(p);
     }
-    let stamp = digest(&serde_json::to_string(&(
-        m, enabled, aud, acl, version, &items,
-    ))?);
+    // Preserve the pre-mapping snapshot for departments that have never opted in.
+    // Once enabled, every stage is bound to this exact mapping, including rechecks.
+    let fields = (m, enabled, aud, acl, version, &items);
+    let stamp = match mappings::current(db, enabled, m)? {
+        Some(mapping) => digest(&serde_json::to_string(&(fields, mapping))?),
+        None => digest(&serde_json::to_string(&fields)?),
+    };
     Ok((stamp, items))
 }
 
@@ -560,6 +609,7 @@ fn available(
 pub(crate) struct Start {
     tenant_id: String,
     member_id: String,
+    mapping_id: Option<String>,
     state: String,
     challenge: String,
     audience: String,
@@ -604,6 +654,9 @@ pub(crate) fn start(c: &Control, key: &str, s: Start, req: &str) -> Result<Value
             )
             .optional()?
             .ok_or_else(denied)?;
+        if mappings::current(db, &e, &s.member_id)? != s.mapping_id {
+            return Err(denied());
+        }
         let (stamp, items) = available(db, &e, &s.member_id, &s.audience, None)?;
         if items.is_empty() {
             return Err(denied());

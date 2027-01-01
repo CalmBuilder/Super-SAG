@@ -98,7 +98,7 @@ fn session_ttl_seconds() -> Result<u32> {
 }
 
 struct Http {
-    oidc: Option<identity::Provider>,
+    identity: identity::Manager,
     admission: Arc<admission::Admission>,
     metrics: Arc<operations::Metrics>,
     session_seconds: u32,
@@ -255,7 +255,7 @@ async fn serve_enterprise_inner(
     );
     let base = origin.clone().unwrap_or_else(|| format!("http://{}",listener.local_addr().unwrap()));
     let http = Arc::new(Http {
-        oidc: identity::Provider::load(&base)?,
+        identity: identity::Manager::load(&control, &base)?,
         admission: admission::Admission::new(connection_limit),
         metrics: Default::default(),
         session_seconds,
@@ -292,6 +292,7 @@ async fn serve_enterprise_inner(
                 "/enterprise/auth/oidc/bind" => "oidc_bound",
                 "/enterprise/auth/oidc/unbind" => "oidc_unbound",
                 "/enterprise/platform/apps" => "application_management",
+                "/enterprise/platform/identity" => "identity_management",
                 "/enterprise/access" => "delegation_management",
                 "/enterprise/password/change" => "password_changed",
                 "/enterprise/platform/user/reset-password" => "password_reset",
@@ -342,7 +343,7 @@ async fn serve_enterprise_inner(
             }
             let headers = response.headers_mut();
             // A different login or logout supersedes any in-flight OIDC redirect.
-            if http.oidc.is_some() && headers.get_all(header::SET_COOKIE).iter()
+            if headers.get_all(header::SET_COOKIE).iter()
                 .any(|h|h.to_str().is_ok_and(|s|s.starts_with(&format!("{COOKIE}=")))) {
                 headers.append(header::SET_COOKIE,identity::transaction_cookie("",https).expect("fixed cookie"));
             }
@@ -744,17 +745,22 @@ async fn route(
     if method == Method::GET && path == "/enterprise/health" {
         return Ok(response(StatusCode::OK, json!({"status":"ok"})));
     }
-    if let Some(provider)=&http.oidc {
+    {
         if (method==Method::POST && matches!(path.as_str(),"/enterprise/login"|"/enterprise/logout"|"/enterprise/switch"|"/enterprise/auth/oidc/bind"|"/enterprise/auth/oidc/unbind"))
             || (method==Method::GET && path=="/enterprise/auth/oidc/login") {
-            provider.supersede(&request)?;
+            http.identity.supersede(&request)?;
         }
     }
     if path=="/enterprise/auth/status" && method==Method::GET {
         let bound=if let Some(s)=cookie(&request).and_then(|key|http.control.session(key).ok()){
             http.control.read(|db|Ok(db.prepare("SELECT 1 FROM access_bindings WHERE user_id=?")?.exists([s.user_id])?))?
         }else{false};
-        return Ok(response(StatusCode::OK,json!({"enabled":http.oidc.is_some(),"bound":bound})));
+        let provider = http.identity.active()?;
+        let mut status = json!({"enabled":provider.is_some(),"bound":bound});
+        if let Some(name) = provider.as_ref().map(|p| p.display_name()).filter(|s| !s.is_empty()) {
+            status["name"] = json!(name);
+        }
+        return Ok(response(StatusCode::OK, status));
     }
     if path.starts_with("/enterprise/auth/oidc/") {
         return identity::handle(http,request,request_id,secure).await;
@@ -804,6 +810,9 @@ async fn route(
     }
     let session = control.session(&token)?;
     events::identify(request_id,None,"user",&session.user_id,false);
+    if path == "/enterprise/platform/identity" {
+        return identity::manage(http, request, session, request_id, secure).await;
+    }
     if method==Method::GET && matches!(path.as_str(),"/enterprise/audit"|"/enterprise/platform/audit") {
         return audit::handle(http.clone(),request,session,request_id.to_owned(),disconnected).await;
     }

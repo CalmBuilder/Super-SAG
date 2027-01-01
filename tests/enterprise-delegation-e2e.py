@@ -53,7 +53,10 @@ parser.add_argument(
 )
 parser.add_argument("--barrier", action="store_true", help="requires the fault-injection test binary")
 parser.add_argument("--screenshots", type=Path)
+parser.add_argument("--managed-identity", action="store_true", help="Test managed SSO, mapped business login and live revocation together")
 args = parser.parse_args()
+if args.managed_identity and (args.boundaries or args.wall_clock or args.browser_submit or args.barrier):
+    parser.error("--managed-identity runs independently")
 binary = args.binary.resolve(strict=True)
 summary = {"cli_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "sha256": {}, "passed": []}
 with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() as stack:
@@ -94,6 +97,8 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
     config.write_text(json.dumps(fixture.config))
     config.chmod(0o600)
     env["SAG_ENTERPRISE_OIDC_CONFIG"] = str(config)
+    if args.managed_identity:
+        del env["SAG_ENTERPRISE_OIDC_CONFIG"]
     barrier = root / "pause"
     if args.barrier:
         env["SAG_TEST_DELEGATION_BARRIER"] = str(barrier)
@@ -247,7 +252,7 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
             )
             return val
 
-        def start(aud="rest", key=None, status=200, member=mid):
+        def start(aud="rest", key=None, status=200, member=mid, *, include_link=False, mapping_id=None):
             state, verifier = random_value(), random_value()
             value = machine(
                 key or app,
@@ -255,12 +260,17 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
                 {
                     "tenant_id": tech,
                     "member_id": member,
+                    **({"mapping_id": mapping_id} if mapping_id is not None else {}),
                     "challenge": challenge(verifier),
                     "state": state,
                     "audience": aud,
                 },
                 status,
             )
+            if status == 200:
+                assert value["approval_url"] == origin + "/#delegation=" + value["request_id"]
+            if include_link:
+                return value["request_id"], state, verifier, value["approval_url"]
             return value.get("request_id"), state, verifier
 
         def exchange(code, v, aud="rest", key=None, status=200):
@@ -268,8 +278,8 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
                 key or app, "delegation/exchange", {"code": code, "verifier": v, "audience": aud}, status
             )
 
-        def approve(aud="rest", actor=e, member=mid, scope=None, key=None):
-            rid, state, v = start(aud, key, member=member)
+        def approve(aud="rest", actor=e, member=mid, scope=None, key=None, mapping_id=None):
+            rid, state, v = start(aud, key, member=member, mapping_id=mapping_id)
             p = actor.call("access", {"action": "preview", "request_id": rid})
             scope = scope or p["scopes"][0]["scope_id"]
             body = {"action": "approve", "request_id": rid, "snapshot": p["snapshot"], "scope_id": scope}
@@ -393,6 +403,26 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
             return data
 
         fixture.machine = business_request
+        if args.managed_identity:
+            assert not t.call("auth/status")["enabled"]
+            trial = t.call("platform/identity", {
+                "action": "test", "version": 0, "config": dict(fixture.config, name="企业门户")
+            })
+            with t.opener.open(trial["redirect"], timeout=12) as response:
+                assert response.status == 200
+            t.call("platform/identity", {
+                "action": "apply", "version": 0, "password": password, "ticket": trial["ticket"]
+            })
+            assert t.call("auth/status")["enabled"]
+            ext = "Demo-1042"
+            t.call("access", {"action": "map", "enabled": enable, "member_id": mid, "external_id": ext})
+
+            def mapped_start(**kwargs):
+                resolved = machine(app, "delegation/resolve", {"tenant_id": tech, "external_id": ext})
+                assert resolved["member_id"] == mid
+                return start(mapping_id=resolved["mapping_id"], **kwargs)
+
+            fixture.start = mapped_start
 
         declined = start()[0] if args.boundaries else None
         screens = args.screenshots
@@ -437,6 +467,25 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
         ((browser, rest),) = fixture.grants.items()
         assert machine(rest, "me")["member_id"] == mid
         passed("T1/T2 real browser binding, SSO, narrow view and consent with business cookie")
+        if args.managed_identity:
+            mapped = machine(app, "delegation/resolve", {"tenant_id": tech, "external_id": ext})
+            mcp = grant("mcp", mapping_id=mapped["mapping_id"])
+            pending = mapped_start()[0]
+            ping = {"id": 1, "jsonrpc": "2.0", "method": "ping"}
+            assert machine(mcp, "mcp", ping)["result"] == {}
+            fixture.submit(browser, 200)
+            assert fixture.saved == [(17, summary["sha256"]["17 个工作日"], 1)]
+            t.call("platform/identity", {"action": "disable", "version": 1, "password": password})
+            machine(rest, "me", status=401)
+            machine(mcp, "mcp", ping, 401)
+            e.call("session", status=401)
+            fixture.submit(browser, 403, "me/knowledge-scopes")
+            assert len(fixture.saved) == 1 and fixture.count["model"] == 1
+            User("employee").choose(tech).call("access", {"action": "preview", "request_id": pending}, 404)
+            assert service.poll() is None and not t.call("auth/status")["enabled"]
+            passed("Managed SSO and mapped employee form approved once, live disable revokes sessions, REST, MCP and pending approvals")
+            print(json.dumps(summary, ensure_ascii=False))
+            raise SystemExit(0)
         scopes = machine(rest, "me/knowledge-scopes")["scopes"]
         assert len(scopes) == 1 and scopes[0]["source"] == "财务部" and scopes[0]["scope_id"] == shared_scope
         hits = search(rest, shared_scope)
@@ -867,7 +916,83 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
             "T3/T4 local namesake, no forwarding or saving, stale preview, independent grant and re-grant after ACL changes"
         )
 
-        # Restore a copy of an active v7 control database with binding, token, evidence, code and pending flow.
+        # An independent client opts in. The other enabled apps keep their existing protocol.
+        mapped_app = register("员工映射")
+        mapped_key = mapped_app["secret"]
+        relation = t.call("access", {"action": "enable", "app": mapped_app["id"], "version": 1})["id"]
+        mapped_scope = permit(t, local, app_name="员工映射", save=False, target=None)
+        old_direct = grant(scope=mapped_scope, key=mapped_key)
+        pending_direct = start(key=mapped_key)[0]
+        code_direct, verifier_direct = approve(scope=mapped_scope, key=mapped_key)
+        unrelated = grant(scope=local_scope)
+        external = "员工-Case-001"
+        mapping = {"action": "map", "enabled": relation, "member_id": mid, "external_id": external}
+        lookup = {"tenant_id": tech, "external_id": external}
+        endpoint = "delegation/resolve"
+        e.call("access", mapping, 403)
+        f.call("access", mapping, 404)
+        t.call("access", {**mapping, "member_id": f.state["member_id"]}, 404)
+        for bad in ("", " X", "X ", "X\nY", "员" * 129):
+            t.call("access", {**mapping, "external_id": bad}, 400)
+        block_audit("application_member_mapped")
+        t.call("access", mapping, 503)
+        db.execute("DROP TRIGGER deny_audit")
+        assert machine(old_direct, "me")["member_id"] == mid
+        mapped_id = t.call("access", mapping)["id"]
+        assert e.call("access")["mappings"] == []
+        panel = t.call("access")
+        assert next(x for x in panel["apps"] if x["enabled"] == relation)["mapping_required"] is True
+        assert next(x for x in panel["mappings"] if x["id"] == mapped_id)["active"] is True
+        t.call("access", {**mapping, "member_id": t.state["member_id"]}, 409)
+        t.call("access", {**mapping, "external_id": "other"}, 409)
+        assert machine(unrelated, "me")["member_id"] == mid
+        machine(old_direct, "me", status=401)
+        e.call("access", {"action": "preview", "request_id": pending_direct}, 404)
+        exchange(code_direct, verifier_direct, key=mapped_key, status=401)
+        machine(app, endpoint, lookup, 404)
+        machine(unrelated, endpoint, lookup, 401)
+        machine(mapped_key, endpoint, {**lookup, "tenant_id": finance}, 404)
+        machine(mapped_key, endpoint, {**lookup, "external_id": external.lower()}, 404)
+        assert machine(mapped_key, endpoint, lookup) == {
+            "tenant_id": tech, "member_id": mid, "mapping_id": mapped_id
+        }
+        diagnosis = {"action": "diagnose", "mapping_id": mapped_id, "audience": "rest"}
+        e.call("access", diagnosis, 403)
+        f.call("access", diagnosis, 404)
+        assert t.call("access", diagnosis) == {
+            "enabled": True, "mapped": True, "ready": True, "reason": "ready"
+        }
+        assert t.call("access", {**diagnosis, "audience": "mcp"})["reason"] == "no_permit"
+        start(key=mapped_key, status=403)
+        start(key=mapped_key, member=t.state["member_id"], mapping_id=mapped_id, status=403)
+        start(key=app, mapping_id=mapped_id, status=403)
+        request = {"key": mapped_key, "mapping_id": mapped_id}
+        authorized = grant(scope=mapped_scope, **request)
+        mapped_eid = search(authorized, mapped_scope)[0]["evidence_id"]
+        awaiting = start(**request)[0]
+        mapped_code, mapped_verifier = approve(scope=mapped_scope, **request)
+        remove = {"action": "unmap", "mapping_id": mapped_id}
+        e.call("access", remove, 403)
+        f.call("access", remove, 404)
+        if args.barrier:
+            pause_call(authorized, {"evidence_id": mapped_eid}, lambda: t.call("access", remove))
+        else:
+            t.call("access", remove)
+        machine(mapped_key, endpoint, lookup, 404)
+        start(key=mapped_key, status=403)
+        renewed = t.call("access", mapping)["id"]
+        assert renewed != mapped_id
+        start(**request, status=403)
+        e.call("access", {"action": "preview", "request_id": awaiting}, 404)
+        exchange(mapped_code, mapped_verifier, key=mapped_key, status=401)
+        machine(authorized, "me", status=401)
+        renewed_key = grant(scope=mapped_scope, key=mapped_key, mapping_id=renewed)
+        machine(renewed_key, "knowledge/evidence", {"evidence_id": mapped_eid}, 404)
+        assert search(renewed_key, mapped_scope)
+        assert not db.execute("SELECT 1 FROM audit_logs WHERE resource_id=?", [external]).fetchone()
+        passed("D exact employee lookup, first mapping, conflicts, audience, revoke and remap, legacy isolation")
+
+        # Restore a copy of an active v8 control database with binding, token, evidence, code and pending flow.
         import enterprise_review as review
 
         current = grant(scope=local_scope)
@@ -877,10 +1002,16 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
         snapshot = sqlite3.connect(root / "restore.db")
         db.backup(snapshot)
         snapshot.execute("PRAGMA foreign_keys=ON")
+        # No key in this offline fixture. Review must discard even an unreadable envelope.
+        snapshot.execute("INSERT OR IGNORE INTO identity_settings VALUES(1,1,randomblob(96))")
+        snapshot.commit()
         tables = {x[0] for x in snapshot.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
         assert all(
             snapshot.execute("SELECT count(*) FROM " + table).fetchone()[0]
             for table in [
+                "identity_settings",
+                "access_mapping_mode",
+                "access_mappings",
                 "access_bindings",
                 "access_flows",
                 "access_enables",
@@ -889,7 +1020,15 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
                 "access_apps",
             ]
         )
-        review.b.check_control_schema(snapshot, 7)
+        review.b.check_control_schema(snapshot, 8)
+        snapshot.execute("UPDATE access_mappings SET member=? WHERE id=?", [f.state["member_id"], renewed])
+        try:
+            review.b.check_control_schema(snapshot, 8)
+        except review.b.BackupError as exc:
+            assert "映射" in str(exc)
+        else:
+            raise AssertionError("cross-department employee mapping accepted")
+        snapshot.rollback()
         if args.boundaries:
             edges.restore(snapshot, review)
             passed("T7 recovery rejects invalid range, evidence and inconsistent states")
@@ -898,7 +1037,7 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
             "UPDATE access_evidence SET flow=(SELECT id FROM access_flows WHERE session IS NULL LIMIT 1)"
         )
         try:
-            review.b.check_control_schema(snapshot, 7)
+            review.b.check_control_schema(snapshot, 8)
         except review.b.BackupError as exc:
             assert "证据" in str(exc)
         else:
@@ -906,7 +1045,7 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
         snapshot.rollback()
         snapshot.execute("UPDATE access_evidence SET proof='{}'")
         try:
-            review.b.check_control_schema(snapshot, 7)
+            review.b.check_control_schema(snapshot, 8)
         except review.b.BackupError as exc:
             assert "证据" in str(exc)
         else:
@@ -922,10 +1061,15 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
             if interrupted:
                 snapshot.rollback()
                 assert snapshot.execute("SELECT count(*) FROM access_bindings").fetchone()[0]
+                assert snapshot.execute("SELECT count(*) FROM identity_settings").fetchone()[0]
+                assert snapshot.execute("SELECT count(*) FROM access_mappings").fetchone()[0]
             else:
                 snapshot.commit()
         assert not snapshot.execute("SELECT 1 FROM access_apps WHERE digest IS NOT NULL").fetchone()
         for table in [
+            "identity_settings",
+            "access_mapping_mode",
+            "access_mappings",
             "access_bindings",
             "access_enables",
             "access_evidence",
@@ -937,7 +1081,7 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
         assert not snapshot.execute("PRAGMA foreign_key_check").fetchone()
         snapshot.close()
         passed(
-            "T7 v7 offline review rollback and retry clears bindings, secrets, sessions, approvals and evidence"
+            "T7 v8 offline review rollback and retry clears bindings, secrets, sessions, approvals and evidence"
         )
 
         switcher = User("owner").choose(tech)
@@ -980,9 +1124,15 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
         jar = http.cookiejar.CookieJar()
         pending_url = begin(jar)
         set_active(False)
+        machine(mapped_key, endpoint, lookup, 404)
+        assert t.call("access", {**diagnosis, "mapping_id": renewed})["reason"] == "member_inactive"
         fresh = http.cookiejar.CookieJar()
         navigate(begin(fresh), fresh, [401])
         set_active(True)
+        machine(renewed_key, "me", status=(401, 403, 409))
+        t.call("platform/apps", {"action": "rotate", "app": mapped_app["id"], "version": 1})
+        machine(mapped_key, endpoint, lookup, 401)
+        assert not any(x["id"] == renewed for x in t.call("access")["mappings"])
         navigate(pending_url, jar, [401, 409])
         e = User("employee").choose(tech)
         passed("T1 freeze rejects SSO, unfreeze cannot reuse the prior login transaction")
@@ -1029,6 +1179,10 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
                 time.sleep(0.1)
         t = User("owner").choose(tech)
         e = User("employee").choose(tech)
+        assert t.call("auth/status")["enabled"] and not e.call("auth/status")["bound"]
+        assert not t.call("access")["mappings"]
+        machine(renewed_key, "me", status=401)
+        machine(mapped_key, endpoint, lookup, 401)
         start(key=old, status=401)
         registered = next(x for x in t.call("platform/apps") if x["id"] == app1["id"])
         assert not registered["active"]

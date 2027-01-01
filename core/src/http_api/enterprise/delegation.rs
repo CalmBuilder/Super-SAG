@@ -71,7 +71,17 @@ pub(super) async fn handle(
     let ok = |v| response(StatusCode::OK, v);
     let aud = if mcp { "mcp" } else { "rest" };
     let method = match path.as_str() {
-        "/v1/delegation/start" => return Ok(ok(d::start(c, &key, body(request).await?, req)?)),
+        "/v1/delegation/resolve" => {
+            return Ok(ok(d::resolve_mapping(c, &key, body(request).await?, req)?))
+        }
+        "/v1/delegation/start" => {
+            let mut value = d::start(c, &key, body(request).await?, req)?;
+            let id = value["request_id"].as_str().ok_or_else(control::stale)?;
+            // Never build an approval URL from client-supplied redirect fields or headers.
+            let link = format!("{}/#delegation={id}", http.identity.base.trim_end_matches('/'));
+            value["approval_url"] = json!(link);
+            return Ok(ok(value));
+        }
         "/v1/delegation/exchange" => {
             return Ok(ok(d::exchange(c, &key, body(request).await?, req)?))
         }

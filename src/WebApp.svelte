@@ -17,17 +17,70 @@
 
  let connected=false,checking=true,busy=false,requiresCode=true,code='',error='';
  let login='',password='',session:EnterpriseSession|undefined,generation=0;
- let accountOpen=false,oidc=false;
- let management:''|'users'|'members'|'organizations'='';
- function openManagement(start:'users'|'members'|'organizations'){
+ let accountOpen=false,oidc=false,providerName='',providerRead=0;
+ type Management='users'|'members'|'organizations'|'access';
+ let management:''|Management='';
+ let request_id='',pendingRequest='',pendingUntil=0;
+ const pendingKey='sag.delegation.request';
+ const validRequest=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+ function openManagement(start:Management){
   closeAccount();
   management=start;
   history.pushState({sagManagement:true},'');
  }
  function closeManagement(){
   if(!management)return;
-  management='';
+  management='';request_id='';
   if(history.state?.sagManagement)history.back();
+ }
+ function reviewPending(){
+  if(!pendingRequest||!session?.tenant_id||!session.member_id)return;
+  const id=pendingRequest;
+  pendingRequest='';
+  if(Date.now()>=pendingUntil)return;
+  request_id=id;
+  openManagement('access');
+ }
+ function readApprovalLink(){
+  const prefix='#delegation=';
+  if(!location.hash.startsWith(prefix))return;
+  const id=location.hash.slice(prefix.length);
+  history.replaceState(history.state,'',location.pathname+location.search);
+  pendingRequest=validRequest.test(id)?id:'';
+  pendingUntil=Date.now()+300000;
+  reviewPending();
+ }
+ function resumeReview(){
+  // Carry only the opaque request ID across the identity provider in this tab.
+  // The server authenticates the employee and department again on preview and approval.
+  try{
+   const saved=sessionStorage.getItem(pendingKey);
+   sessionStorage.removeItem(pendingKey);
+   if(saved&&!location.hash){
+    const [id,until]=saved.split('/');
+    if(validRequest.test(id)&&Number(until)>Date.now()){
+     pendingRequest=id;pendingUntil=Number(until);
+    }
+   }
+  }catch{/* The employee can still enter the request ID by hand. */}
+  readApprovalLink();
+ }
+ function signInWithProvider(){
+  if(pendingRequest){
+   try{sessionStorage.setItem(pendingKey,pendingRequest+'/'+pendingUntil)}
+   catch{/* Storage may be disabled. */}
+  }
+  location.assign('/enterprise/auth/oidc/login');
+ }
+ async function refreshProvider(signal?:AbortSignal){
+  const revision=++providerRead;
+  try{
+   const info=await enterpriseRequest<{enabled:boolean;name?:string}>('auth/status',undefined,undefined,signal);
+   if(disposed||revision!==providerRead)return;
+   oidc=info.enabled;providerName=info.enabled?info.name??'':'';
+  }catch{
+   if(!disposed&&revision===providerRead){oidc=false;providerName=''}
+  }
  }
  let confirmMember:string|undefined,exitVersion:number|undefined;
  let refreshing=false,disposed=false;
@@ -51,6 +104,8 @@
   enterEnterprise(next);
   generation++;
   closeManagement();
+  if(next)reviewPending();
+  else {pendingRequest='';void refreshProvider()}
  }
  async function enterpriseAction(action:()=>Promise<void>){
   if(busy)return;
@@ -139,9 +194,10 @@
   setLanguage(resolveBrowserLanguage(navigator.language));
   if(enterprise){
    const abort=new AbortController();
-   window.addEventListener('popstate',()=>{management='';},{signal:abort.signal});
-   void enterpriseRequest<{enabled:boolean}>('auth/status',undefined,undefined,abort.signal)
-    .then(result=>{if(!disposed)oidc=result.enabled}).catch(()=>{});
+   resumeReview();
+   window.addEventListener('popstate',()=>{management='';request_id='';},{signal:abort.signal});
+   window.addEventListener('hashchange',readApprovalLink,{signal:abort.signal});
+   void refreshProvider(abort.signal);
    void enterpriseRequest<EnterpriseSession>('session',undefined,undefined,abort.signal)
     .then(next=>{if(!disposed)useSession(next)})
     .catch(e=>{if(!disposed&&!(e instanceof EnterpriseError&&e.status===401))error='无法连接网页服务'})
@@ -157,7 +213,7 @@
  });
 </script>
 
-<svelte:window onfocus={()=>{if(enterprise)void synchronize()}}/>
+<svelte:window onfocus={()=>{if(enterprise){if(session)void synchronize();else void refreshProvider()}}}/>
 
 {#snippet tenantChoices()}
  <label class="tenant-field" for="enterprise-tenant">{$t('知识库')}</label>
@@ -190,6 +246,7 @@
  <main class="web-login">
   <section class="login-card">
    <div class="web-brand">{@html logo}<h1>Super-SAG</h1></div>
+   {#if pendingRequest}<p>{$language==='en'?'Choose the department for this request to review it.':'请选择申请对应的部门，核对后再授权。'}</p>{/if}
    {@render tenantChoices()}
    {#if session.is_system_admin}<Button.Root type="button" class="outline" onclick={()=>auditView='platform'} disabled={busy}>{$t('平台审计')}</Button.Root>{/if}
    {#if session.is_system_admin}<Button.Root type="button" class="outline" onclick={()=>openManagement('users')} disabled={busy}>{$t('系统管理')}</Button.Root>{/if}
@@ -203,6 +260,7 @@
   <form class="login-card" onsubmit={event=>{event.preventDefault();void (enterprise?loginEnterprise():signIn(code))}}>
    <div class="web-brand">{@html logo}<h1>Super-SAG</h1></div>
    {#if enterprise}
+    {#if pendingRequest}<p>{$language==='en'?'Sign in to review the application request.':'请先登录，再核对应用的委托申请。'}</p>{/if}
     <label for="enterprise-user">{$t('账号')}</label>
     <input id="enterprise-user" bind:value={login} autocomplete="username" spellcheck="false" required/>
     <label for="enterprise-password">{$t('口令')}</label>
@@ -214,15 +272,15 @@
    {#if error}<p class="form-error" role="alert">{$t(error)}</p>{/if}
    <button class="primary" disabled={busy||(enterprise?!login.trim()||!password:!code.trim())}>{$t(busy?'正在连接…':enterprise?'登录':'进入知识库')}</button>
    {#if enterprise&&oidc}
-    <button type="button" disabled={busy} onclick={()=>location.assign('/enterprise/auth/oidc/login')}>{$language==='en'?'Enterprise sign-in':'企业统一登录'}</button>
+    <button type="button" title={providerName||undefined} disabled={busy} onclick={signInWithProvider}>{$language==='en'?'Enterprise sign-in':'企业统一登录'}</button>
    {/if}
   </form>
  </main>
 {/if}
 
 {#if enterprise&&session&&management}
- {#key [generation,session.member_id,selected?.role,session.is_system_admin].join('/')}
-  <EnterpriseManagement {session} initial={management} onBack={closeManagement}/>
+ {#key [generation,session.member_id,selected?.role,session.is_system_admin,request_id].join('/')}
+  <EnterpriseManagement {session} {request_id} initial={management} onBack={closeManagement}/>
  {/key}
 {/if}
 

@@ -8,6 +8,13 @@ const button=(page,name)=>page.getByRole('button',{name,exact:true});
 async function capture(page,file){
  if(screens)await page.screenshot({path:path.join(screens,file+'.png'),animations:'disabled'});
 }
+async function captureMappings(mapping,lang){
+ if(!screens||declined)return;
+ await mapping.screenshot({
+  path:path.join(screens,'enterprise-mappings'+lang+'.png'),animations:'disabled',
+  mask:[mapping.locator('p code')],maskColor:'#dedee2',
+ });
+}
 async function access(page){
  await page.locator('#enterprise-tenant').selectOption(tech);
  await button(page,'企业管理').click();
@@ -23,6 +30,11 @@ async function main(browser){
  await page.goto(origin);
  await button(page,'企业统一登录').waitFor();
  await capture(page,'enterprise-sso');
+ const statusResponse=()=>page.waitForResponse(r=>r.url()===origin+'/enterprise/auth/status');
+ if(declined){
+  const [focused]=await Promise.all([statusResponse(),page.evaluate(()=>window.dispatchEvent(new Event('focus')))]);
+  assert.equal((await focused.json()).enabled,true);
+ }
  const english=await browser.newPage({locale:'en-US',viewport:{width:1200,height:800}});
  await english.goto(origin);
  await button(english,'Enterprise sign-in').waitFor({timeout:5000});
@@ -50,8 +62,15 @@ async function main(browser){
  const [bound]=await Promise.all([expectCallback(),button(page,'绑定账号').click()]);
  assert.equal(bound.status(),303);
  await page.locator('#enterprise-tenant').waitFor();
- assert.equal((await page.context().request.post(origin+'/enterprise/logout',{headers:{Origin:origin},data:{}})).status(),200);
- await page.goto(origin);
+ const [logout,refreshed]=await Promise.all([
+  page.waitForResponse(r=>r.url()===origin+'/enterprise/logout'),
+  statusResponse(),
+  button(page,'退出登录').click(),
+ ]);
+ assert.equal(logout.status(),200);
+ assert.equal((await refreshed.json()).enabled,true);
+ await button(page,'企业统一登录').waitFor();
+ console.log('PASS identity status refresh on logout without reloading the page');
  const [login]=await Promise.all([expectCallback(),button(page,'企业统一登录').click()]);
  assert.equal(login.status(),303);
  const who=await (await page.context().request.get(origin+'/enterprise/session')).json();
@@ -71,7 +90,8 @@ async function main(browser){
  await access(admin);
  const nav=admin.locator('.management nav');
  await button(nav,'应用管理').click();
- await admin.getByLabel('应用名称',{exact:true}).fill('Fixture');
+ const demoName=declined?'Fixture':'Travel Forms';
+ await admin.getByLabel('应用名称',{exact:true}).fill(demoName);
  await admin.getByLabel('用途',{exact:true}).fill('Demo');
  await admin.getByLabel('固定回调地址',{exact:true}).fill(business+'/return');
  if(declined){
@@ -83,18 +103,44 @@ async function main(browser){
   assert.equal(await admin.locator('.access code').count(),0);
   await appName.fill('Fixture'.padEnd(100,'部'));
  }
- await button(admin,'注册').click();
+ const [registered]=await Promise.all([
+  admin.waitForResponse(r=>r.url()===origin+'/enterprise/platform/apps'&&r.request().method()==='POST'),
+  button(admin,'注册').click(),
+ ]);
  await admin.locator('.access code').waitFor();
+ const client=admin.locator('.access article').filter({hasText:demoName});
+ assert.equal(await client.locator('.application-id').textContent(),(await registered.json()).id);
  await button(admin,'隐藏').click();
  await admin.locator('.access code').waitFor({state:'detached'});
  await button(nav,'应用授权').click();
- const row=admin.locator('.access article').filter({hasText:'Fixture'});
+ const row=admin.locator('.access article').filter({hasText:demoName});
  await button(row,'启用').click();
  await button(row,'关闭').waitFor();
- const directory=admin.locator('.access select').first();
- const option=directory.locator('option').filter({hasText:'Fixture'}).first();
+ const directory=admin.getByLabel('目录',{exact:true});
+ const option=directory.locator('option').filter({hasText:demoName}).first();
  await directory.selectOption(await option.getAttribute('value'));
  await button(admin,'允许授权应用使用').click();
+ await button(row,'撤回许可').waitFor();
+ const mapping=admin.locator('fieldset.mappings');
+ const apps=mapping.getByRole('combobox',{name:'已启用应用'});
+ const appOption=apps.locator('option').filter({hasText:demoName});
+ await apps.selectOption(await appOption.getAttribute('value'));
+ await mapping.getByLabel('外部员工编号').fill('Demo-1042');
+ await mapping.getByRole('combobox',{name:'部门成员'}).selectOption({label:'owner'});
+ await button(mapping,'保存映射').click();
+ await mapping.getByText('Demo-1042',{exact:true}).waitFor();
+ await button(mapping,'检查 REST').click();
+ await mapping.getByText('REST · 权限检查通过',{exact:false}).waitFor();
+ await captureMappings(mapping,'');
+ await button(mapping,'检查 MCP').click();
+ await mapping.getByText('MCP · 暂无可用目录',{exact:false}).waitFor();
+ await admin.setViewportSize({width:390,height:844});
+ assert(await mapping.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+ await admin.setViewportSize({width:1200,height:800});
+ await button(mapping,'解除映射').click();
+ await mapping.getByText('Demo-1042',{exact:true}).waitFor({state:'detached'});
+ await mapping.getByText('已启用强制映射',{exact:false}).waitFor();
+ console.log('PASS mapping setup, REST ready, MCP blocked, mobile layout, removal keeps mapping requirement');
  await button(row,'撤回许可').click();
  await button(row,'撤回许可').waitFor({state:'hidden'});
  await button(row,'关闭').click();
@@ -128,11 +174,37 @@ async function main(browser){
  }
  const r=await page.context().request.get(business+'/begin',{headers:{'X-Fixture':session}});
  assert(r.ok());
- const {request_id}=await r.json();
+ const {request_id,approval_url}=await r.json();
+ assert.equal(approval_url,origin+'/#delegation='+request_id);
  assert.equal((await page.context().request.get(business+'/return?state=invalid&code=bad')).status(),403);
- await page.locator('.access input[aria-label="申请编号"]').fill(request_id);
- await button(page,'查看申请').click();
- await page.getByText('财务部 / 制度',{exact:false}).waitFor();
+ const actions=[];
+ const observe=req=>{
+  if(req.url()===origin+'/enterprise/access'&&req.method()==='POST')actions.push(req.postDataJSON().action);
+ };
+ page.on('request',observe);
+ if(declined){
+  assert.equal((await page.context().request.post(origin+'/enterprise/logout',{headers:{Origin:origin},data:{}})).status(),200);
+ }
+ await page.goto(business+'/review');
+ const link=page.getByRole('link',{name:'打开授权申请'});
+ assert.equal(await link.getAttribute('href'),approval_url);
+ await link.click();
+ if(declined){
+  await page.getByText('请先登录，再核对应用的委托申请。',{exact:true}).waitFor();
+  assert.equal(page.url(),origin+'/');
+  const [returning]=await Promise.all([expectCallback(),button(page,'企业统一登录').click()]);
+  assert.equal(returning.status(),303);
+  await page.locator('#enterprise-tenant').selectOption(tech);
+ }
+ const approval=page.locator('.access article').filter({has:button(page,'同意并返回应用')});
+ await approval.getByText('财务部 / 制度 · 测试公司',{exact:false}).waitFor();
+ assert.equal(await approval.getByText('第二公司',{exact:false}).count(),0);
+ assert.equal(page.url(),origin+'/');
+ assert.equal(await page.getByLabel('申请编号',{exact:true}).inputValue(),request_id);
+ assert.deepEqual(actions,['preview']);
+ assert.equal(await page.evaluate(()=>sessionStorage.getItem('sag.delegation.request')),null);
+ page.off('request',observe);
+ console.log('PASS employee review link, fragment removed, no automatic approval');
  const [callback]=await Promise.all([page.waitForResponse(r=>r.url().startsWith(business+'/return?')),button(page,'同意并返回应用').click()]);
  assert.equal(callback.status(),200);
  assert.deepEqual(await callback.json(),{approved:true});
@@ -185,6 +257,35 @@ async function main(browser){
  await button(en,'Review').waitFor();
  await en.getByText('Settings saved',{exact:true}).waitFor({state:'hidden'});
  await capture(en,'enterprise-access-en');
+ if(screens&&!declined){
+  en.on('dialog',d=>d.accept());
+  const menu=en.locator('.management nav');
+  const appRow=en.locator('.access article').filter({hasText:demoName});
+  await button(menu,'Applications').click();
+  await button(appRow,'Re-enable with new secret').click();
+  await button(en,'Hide').click();
+  await button(menu,'Application access').click();
+  await button(appRow,'Enable').click();
+  await button(appRow,'Disable').waitFor();
+  const folder=en.getByLabel('Directory',{exact:true});
+  await folder.selectOption(await folder.locator('option').filter({hasText:demoName}).first().getAttribute('value'));
+  await button(en,'Allow application').click();
+  await button(appRow,'Withdraw').waitFor();
+  const mapping=en.locator('fieldset.mappings');
+  await mapping.getByRole('combobox',{name:'Enabled application'}).selectOption({label:demoName});
+  await mapping.getByLabel('External employee ID').fill('Demo-1042');
+  await mapping.getByRole('combobox',{name:'Department member'}).selectOption({label:'owner'});
+  await button(mapping,'Save mapping').click();
+  await button(mapping,'Check REST').click();
+  await mapping.getByText('REST · Permissions verified',{exact:false}).waitFor();
+  await captureMappings(mapping,'-en');
+  await button(appRow,'Disable').click();
+  await button(appRow,'Enable').waitFor();
+  await button(menu,'Applications').click();
+  await button(appRow,'Stop').click();
+  await button(appRow,'Re-enable with new secret').waitFor();
+  console.log('PASS English mapping and permission check after re-enabling the application');
+ }
  await en.close();
  assert.deepEqual(errors,[]);
 }

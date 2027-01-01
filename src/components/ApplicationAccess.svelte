@@ -1,16 +1,19 @@
 <script lang="ts">
- import {onMount} from 'svelte';
+ import {onMount,tick} from 'svelte';
  import {enterpriseRequest as api, type EnterpriseSession} from '../lib/enterprise-connection';
  import {language,t} from '../lib/i18n';
+ import ApplicationMappings, {type Mapping} from './ApplicationMappings.svelte';
  export let session:EnterpriseSession;
  export let platform=false;
- type App={id:string;app:string;name:string;purpose:string;callback:string;active:number;enabled:string|null;version:number};
+ export let request_id='';
+ type App={id:string;app:string;name:string;purpose:string;callback:string;active:number;enabled:string|null;version:number;mapping_required:boolean};
  type Choice={choice:string;name:string;app:string;purpose:string;recipient:string;folder:string;share:string;organization:string;models:string};
  type Rights={evidence:boolean;save:boolean;target:string;name:string};
  type Preview={name:string;purpose:string;request_id:string;snapshot:string;callback:string;audience:string;scopes:(Rights & {scope_id:string;source:string;organization:string})[]};
- type Panel={apps:App[];choices:Choice[];permits:(Rights & {id:string;folder:string;app:string;recipient:string;restricted?:boolean})[];grants:(Rights & {id:string;scope_id:string;organization:string;source:string;title:string;audience:string;expires:number})[]};
+ type Panel={apps:App[];mappings:Mapping[];choices:Choice[];permits:(Rights & {id:string;folder:string;app:string;recipient:string;restricted?:boolean})[];grants:(Rights & {id:string;scope_id:string;organization:string;source:string;title:string;audience:string;expires:number})[]};
  let apps:App[]=[], data:Panel|undefined, preview:Preview|undefined;
- let auth={enabled:false,bound:false}, password='',request_id='',secret='',error='',busy=false;
+ let auth={enabled:false,bound:false}, password='',requestText=request_id,secret='',error='',busy=false;
+ let review:HTMLElement;
  let name='',purpose='',callback='',choice='',evidence=false,save=false,target='',forward=false,url='',model='',proxy='direct';
  $: en=$language==='en';
  $: selected=data?.choices.find(c=>c.choice===choice);
@@ -20,13 +23,24 @@
   try{await fn()}catch(e){error=e instanceof Error?$t(e.message):$t('操作失败')}finally{busy=false;password=''}
  };
  async function refresh(){
-  auth=await api('auth/status');
   if(platform)apps=await api('platform/apps');
-  else data=await api('access',undefined,session);
+  else {
+   auth=await api('auth/status');
+   data=await api('access',undefined,session);
+  }
   preview=undefined;choice='';reset();
  }
  function reset(){evidence=save=forward=false;target=url=model='';proxy='direct'}
- onMount(()=>{void run(refresh)});
+ async function inspect(){
+  preview=undefined;
+  preview=await api<Preview>('access',{action:'preview',request_id:requestText.trim()},session);
+  await tick();
+  review?.focus();
+ }
+ onMount(()=>{void run(async()=>{
+  await refresh();
+  if(request_id&&!platform)await inspect();
+ })});
  function update(body:object,warning=false){
   if(warning&&!confirm(en?'Revoke access immediately? Existing grants will stop working.':'立即撤销访问权限？现有委托将失效。'))return;
   void run(async()=>{
@@ -59,10 +73,6 @@
  {#if error}<p class="form-error" role="alert">{error}</p>{/if}
  {#if platform}
   <section>
-   <h3>{en?'Enterprise sign-in':'企业统一登录'}</h3>
-   <p>{auth.enabled?(en?'Configured by the operator':'部署者已配置'):(en?'Disabled. Local passwords remain available.':'未启用，仍可使用本地口令。')}</p>
-  </section>
-  <section>
    <h3>{en?'Register an application':'注册应用'}</h3>
    <form onsubmit={e=>{e.preventDefault();update({action:'create',name,purpose,callback})}}>
     <label>{en?'Name':'应用名称'}<input required bind:value={name}/></label>
@@ -74,6 +84,7 @@
     <button onclick={()=>secret=''}>{en?'Hide':'隐藏'}</button></div>{/if}
    {#each apps as a}
     <article><strong>{a.name}</strong><p>{a.purpose} · {a.callback}</p>
+     <p>{en?'Application ID':'应用 ID'} <span class="application-id">{a.id}</span></p>
      <button onclick={()=>update({action:'rotate',app:a.id,version:a.version},true)}>{a.active?(en?'Rotate secret':'轮换密钥'):(en?'Re-enable with new secret':'重新启用并换密钥')}</button>
      {#if a.active}<button onclick={()=>update({action:'stop',app:a.id,version:a.version},true)}>{en?'Stop':'停用'}</button>{/if}
     </article>
@@ -92,14 +103,14 @@
   {/if}
   <section>
    <h3>{en?'Review a request':'确认委托申请'}</h3>
-   <p>{en?'Enter the request ID from a trusted application. Review the source and permitted uses before approving one directory for 10 minutes.':'输入可信应用提供的申请编号。请核对来源和用途，每次只授权一个目录，有效期 10 分钟。'}</p>
-   <form onsubmit={e=>{e.preventDefault();void run(async()=>{preview=await api<Preview>('access',{action:'preview',request_id:request_id.trim()},session)})}}>
-    <input aria-label={en?'Request ID':'申请编号'} placeholder={en?'Request ID':'申请编号'} required bind:value={request_id} oninput={()=>preview=undefined}/>
+   <p>{en?'Open the link from your application or enter its request ID. Review the source and permitted uses before approving one directory for 10 minutes.':'打开业务应用提供的链接，或输入申请编号。请核对来源和用途，每次只授权一个目录，有效期 10 分钟。'}</p>
+   <form onsubmit={e=>{e.preventDefault();void run(inspect)}}>
+    <input aria-label={en?'Request ID':'申请编号'} placeholder={en?'Request ID':'申请编号'} required bind:value={requestText} oninput={()=>preview=undefined}/>
     <button>{en?'Review':'查看申请'}</button>
    </form>
    {#if preview}
     {@const p=preview}
-    <article><strong>{p.name} · {p.audience.toUpperCase()}</strong><p>{p.purpose} · {p.callback}</p>
+    <article bind:this={review} tabindex="-1"><strong>{p.name} · {p.audience.toUpperCase()}</strong><p>{p.purpose} · {p.callback}</p>
      {#each p.scopes as s}
       <p>{s.source} / {s.name} · {s.organization} · {s.scope_id.slice(0,8)} · {rights(s,en)}</p>
       <button class="primary" onclick={()=>approve(p,s.scope_id)}>{en?'Approve and return':'同意并返回应用'}</button>
@@ -122,6 +133,9 @@
      </article>
     {/each}
    </section>
+   {#if data.apps.some(a=>a.enabled)}
+    <ApplicationMappings {session} apps={data.apps} mappings={data.mappings} {refresh}/>
+   {/if}
   {/if}
   {#if data.choices.length||data.permits.length}
    <section><h3>{en?'Directory permissions':'目录应用许可'}</h3>
@@ -178,4 +192,5 @@
  button:hover{border-color:currentColor}
  button.primary{background:var(--color-ink);color:var(--color-paper)}
  code{display:block;user-select:all}
+ .application-id{font:13px var(--font-mono);user-select:all}
 </style>

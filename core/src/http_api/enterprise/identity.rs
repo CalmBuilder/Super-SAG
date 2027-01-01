@@ -1,4 +1,4 @@
-//! Optional operator-pinned OIDC client. Login never provisions an account.
+//! Operator configuration and live, versioned enterprise OIDC. Login never provisions an account.
 use super::*;
 use control::{
     delegation::{challenge, valid_url},
@@ -8,9 +8,16 @@ use jsonwebtoken::{decode, decode_header, jwk::JwkSet, Algorithm, DecodingKey, V
 use reqwest::Url;
 use rusqlite::{params, OptionalExtension};
 
-#[derive(Deserialize)]
+mod management;
+mod outbound;
+mod storage;
+pub(super) use management::{manage, Manager};
+
+#[derive(Deserialize, serde::Serialize, Clone)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    #[serde(default)]
+    name: String,
     issuer: String,
     authorization: String,
     token: String,
@@ -20,6 +27,7 @@ struct Config {
 }
 pub(super) struct Provider {
     config: Config,
+    managed: bool,
     callback: String,
     pending: Mutex<HashMap<String, Pending>>,
 }
@@ -66,6 +74,10 @@ fn browser_id(request: &Request<Incoming>) -> Option<String> {
 }
 
 impl Provider {
+    pub(super) fn display_name(&self) -> &str {
+        &self.config.name
+    }
+
     // Clearing a cookie cannot stop a callback that already left the browser.
     // Supersede it on the server, including while the provider is responding.
     pub(super) fn supersede(&self, request: &Request<Incoming>) -> Result<()> {
@@ -116,6 +128,7 @@ impl Provider {
         valid_url(&callback)?;
         Ok(Some(Self {
             config,
+            managed: false,
             callback,
             pending: Default::default(),
         }))
@@ -126,9 +139,10 @@ impl Provider {
         old: Option<String>,
         bind: Option<Session>,
         secure: bool,
+        test: Option<&str>,
     ) -> Result<HttpResponse> {
         let browser = control::token();
-        let state = control::token();
+        let state = test.map(str::to_owned).unwrap_or_else(control::token);
         {
             let mut pending = self.pending.lock().map_err(|_| denied())?;
             pending.retain(|_, x| x.expires > Instant::now());
@@ -138,7 +152,7 @@ impl Provider {
         }
         let (old, bindings) = c.read(|db| {
             let session = old.as_deref().and_then(|d| control::auth(db, d).ok());
-            let known = if bind.is_none() {
+            let known = if bind.is_none() && test.is_none() {
                 bindings(db, &self.config.issuer)?
             } else {
                 HashMap::new()
@@ -174,7 +188,12 @@ impl Provider {
             .append_pair("nonce", &txn.nonce)
             .append_pair("code_challenge", &challenge(&txn.verifier))
             .append_pair("code_challenge_method", "S256");
-        let mut result = if txn.bind.is_some() {
+        let mut result = if let Some(ticket) = test {
+            response(
+                StatusCode::OK,
+                json!({"redirect":url.as_str(),"ticket":ticket}),
+            )
+        } else if txn.bind.is_some() {
             response(StatusCode::OK, json!({"redirect":url.as_str()}))
         } else {
             redirect(url.as_str())?
@@ -192,11 +211,7 @@ impl Provider {
     }
     async fn validate(&self, txn: &Pending, code: &str) -> Result<String> {
         let cfg = &self.config;
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(8))
-            .build()?;
+        let client = outbound::client(&cfg.token, self.managed, &self.callback).await?;
         let form = urlencoded(&[
             ("grant_type", "authorization_code"),
             ("code", code),
@@ -218,7 +233,12 @@ impl Provider {
         if header.alg != Algorithm::RS256 || kid.is_empty() {
             return Err(denied());
         }
-        let keys = limited_json(client.get(&cfg.jwks)).await?;
+        let keys = limited_json(
+            outbound::client(&cfg.jwks, self.managed, &self.callback)
+                .await?
+                .get(&cfg.jwks),
+        )
+        .await?;
         let mut matches = keys["keys"]
             .as_array()
             .ok_or_else(denied)?
@@ -301,19 +321,17 @@ pub(super) async fn handle(
     secure: bool,
 ) -> Result<HttpResponse> {
     let c = &http.control;
-    let provider = || http.oidc.as_ref().ok_or_else(control::missing);
-    if http
-        .oidc
-        .as_ref()
-        .is_some_and(|p| p.callback.starts_with("https:") != secure)
-    {
+    let active = http.identity.active()?;
+    let provider = || active.as_ref().ok_or_else(control::missing);
+    if http.identity.base.starts_with("https:") != secure {
         return Err(denied());
     }
     let old = cookie(&request).map(control::digest);
     match (request.method(), request.uri().path()) {
-        (&Method::GET, "/enterprise/auth/oidc/login") => provider()?.start(c, old, None, secure),
+        (&Method::GET, "/enterprise/auth/oidc/login") => {
+            provider()?.start(c, old, None, secure, None)
+        }
         (&Method::GET, "/enterprise/auth/oidc/callback") => {
-            let p = provider()?;
             let u = Url::parse(&format!(
                 "http://localhost/?{}",
                 request.uri().query().unwrap_or_default()
@@ -324,12 +342,18 @@ pub(super) async fn handle(
                     return Err(invalid());
                 }
             }
+            let state = fields.get("state").ok_or_else(invalid)?;
+            let test = state.starts_with("probe_");
+            let p = if test {
+                http.identity.trial(state)?
+            } else {
+                provider()?.clone()
+            };
             if fields.contains_key("error")
                 || fields.get("iss").is_some_and(|i| i != &p.config.issuer)
             {
                 return Err(denied());
             }
-            let state = fields.get("state").ok_or_else(invalid)?;
             let code = fields.get("code").ok_or_else(invalid)?;
             let browser = browser_id(&request).ok_or_else(denied)?;
             let txn = {
@@ -346,6 +370,9 @@ pub(super) async fn handle(
                 p.pending.lock().map_err(|_| denied())?.remove(state);
             }
             let subject = subject?;
+            // Never issue a session using a provider superseded while the IdP was answering.
+            let mut current = http.identity.lock()?;
+            current.ensure_current(&p, state, test)?;
             let key = control::token();
             c.write(|db| {
                 if p.pending.lock().map_err(|_|denied())?.remove(state).is_none(){return Err(control::stale())}
@@ -365,6 +392,11 @@ pub(super) async fn handle(
                     control::auth(db, d).is_ok() && txn.old.as_ref().map(|s| &s.digest) != Some(d)
                 }) {
                     return Err(denied());
+                }
+                if test {
+                    let admin = txn.old.as_ref().filter(|s|s.is_system_admin).ok_or_else(denied)?;
+                    management::admin(db, admin)?;
+                    return control::user_event(db, &admin.user_id, req, "identity_tested");
                 }
                 if txn.bind.is_none() {
                     let expected = txn.bindings.get(&subject).ok_or_else(unauthenticated)?;
@@ -409,6 +441,15 @@ pub(super) async fn handle(
                 )?;
                 control::user_event(db, &user, req, "oidc_login")
             })?;
+            if test {
+                current.verify(state)?;
+                let mut res = response(StatusCode::OK, json!("登录测试通过。请返回原标签页保存。 Sign-in verified. Return to the original tab to save."));
+                res.headers_mut()
+                    .insert("referrer-policy", "no-referrer".parse()?);
+                res.headers_mut()
+                    .append(header::SET_COOKIE, transaction_cookie("", secure)?);
+                return Ok(res);
+            }
             let mut res = redirect("/")?;
             set_cookie(&mut res, &key, secure, http.session_seconds);
 
@@ -432,7 +473,7 @@ pub(super) async fn handle(
             })
             .await??;
             if bind {
-                return provider()?.start(c, old, Some(session), secure);
+                return provider()?.start(c, old, Some(session), secure, None);
             }
             c.write(|db| {
                 control::auth(db, &session.digest)?;

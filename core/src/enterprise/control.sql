@@ -400,3 +400,18 @@ CREATE TABLE IF NOT EXISTS access_evidence (
     proof TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS access_evidence_flow ON access_evidence(flow);
+CREATE TABLE IF NOT EXISTS identity_settings (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    version INTEGER NOT NULL CHECK(typeof(version)='integer' AND version>=1),
+    cipher BLOB NOT NULL CHECK(typeof(cipher)='blob' AND length(cipher)>=28)
+);
+CREATE TABLE IF NOT EXISTS access_mapping_mode (
+    enabled TEXT PRIMARY KEY NOT NULL REFERENCES access_enables(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS access_mappings (
+    id TEXT PRIMARY KEY NOT NULL,
+    enabled TEXT NOT NULL REFERENCES access_mapping_mode(enabled) ON DELETE CASCADE,
+    external_id TEXT NOT NULL CHECK(length(external_id) BETWEEN 1 AND 128 AND trim(external_id)=external_id),
+    member TEXT NOT NULL REFERENCES tenant_members(id),
+    UNIQUE(enabled,external_id), UNIQUE(enabled,member)
+);

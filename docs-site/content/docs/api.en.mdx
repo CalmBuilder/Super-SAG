@@ -232,11 +232,22 @@ Folder grants apply before retrieval and decision scoring, with the same restric
 
 ## Employee delegation
 
-These endpoints require [Enterprise 0.1.12 with application access enabled](/en/docs/enterprise-web#enterprise-sign-in-and-application-access). Use the enterprise HTTPS origin and JSON. Use the application secret or delegated employee token as a Bearer credential as specified below. Existing API keys cannot access this interface.
+These endpoints require [Enterprise with application access enabled](/en/docs/enterprise-web#enterprise-sign-in-and-application-access). Use the enterprise HTTPS origin and JSON. Use the application secret or delegated employee token as a Bearer credential as specified below. Existing API keys cannot access this interface. Employee mappings, permission checks and review links require control schema 8. In Enterprise 0.1.12 with schema 7, the backend supplies a member ID and the employee enters the request ID manually.
+
+### Map business accounts to department members
+
+1. A department owner or administrator enables the application under **Enterprise management → Application access**. Under **Employee mappings and checks**, select the application, enter the external employee ID, select an active member and save. IDs and members match one to one within each application and department. IDs are case-sensitive and contain 1–128 characters, with no control characters or leading or trailing whitespace.
+2. **Check REST** and **Check MCP** verify current membership and directory permissions. MCP also requires an approved model destination. These checks issue no token, read no files and never contact the application. Test the actual backend by completing the request, approval and exchange below.
+3. The backend selects the department and employee ID from its authenticated business session. Call `resolve` with the application secret and use the returned `tenant_id`, `member_id` and `mapping_id` for that request. On `404`, check the department, membership and mapping. Never accept an employee identity supplied by the browser.
+
+**The first mapping invalidates existing requests and grants for that application in the department.** Every subsequent request requires `mapping_id`, even after the last mapping is removed. Removing one mapping invalidates that employee’s grants. Disabling the application in a department or rotating its secret removes the affected enablements, permissions and mappings. Configure them again after enabling the application. Until the first mapping is created, the backend can still supply member IDs directly.
+
+### Request, approve and validate
 
 | Request | Contract |
 | --- | --- |
-| `POST /v1/delegation/start` | Application secret. Send `tenant_id`, `member_id`, random `state`, `challenge` and `audience`. The returned `request_id` lasts five minutes |
+| `POST /v1/delegation/resolve` | Application secret. Send `tenant_id` and `external_id`. Returns `tenant_id`, `member_id` and `mapping_id` |
+| `POST /v1/delegation/start` | Application secret. Send `tenant_id`, `member_id`, random `state`, `challenge` and `audience`. Include `mapping_id` when mappings are required. Returns `request_id` and `approval_url`, valid for five minutes |
 | `POST /v1/delegation/exchange` | Application secret. Send the callback `code`, original `verifier` and same `audience` once. Returns a 600-second `access_token` with the identity fields below |
 | `POST /v1/delegation/revoke` | Either audience's employee token revokes that grant |
 | `GET /v1/me` | REST token. Returns `user_id`, `member_id`, `tenant_id`, `grant_id`, `app_id`, `audience` and `expires` |
@@ -245,7 +256,9 @@ These endpoints require [Enterprise 0.1.12 with application access enabled](/en/
 | `POST /v1/knowledge/evidence` | REST token. Send `evidence_id` for `content` (up to 1024 characters), `revision`, `sha256`, `indexed_sha256`, `start_line` and `truncated` |
 | `POST /v1/knowledge/validate` | REST token. Send 1–10 `evidence_ids` from one grant and a `purpose`. One stale item rejects the batch |
 
-Resolve the employee and department from the authenticated business session. Use a random URL-safe verifier of 43–128 characters. The challenge is unpadded base64url of its SHA-256. Use 16–256 letters, digits, underscores or hyphens for random state. Bind the request to that same session. After approval, check the session and one-time state on the registered callback before redeeming the code within 60 seconds. Verify the returned member, department, application, audience and grant ID against the original request ID. Keep the secret, verifier and token on the backend.
+Use a random URL-safe verifier of 43–128 characters. The challenge is unpadded base64url of its SHA-256. Use 16–256 letters, digits, underscores or hyphens for random state. Bind the request ID, expected employee and department, state and verifier to the original business session.
+
+Give the employee a link to `approval_url`, preserving the `#delegation=…` fragment. After sign-in and department selection, the employee sees the request, reviews the source, purpose and permissions, then chooses one directory and approves. They can also enter `request_id` manually in **Application access**. When the registered callback receives `code` and `state`, check the original session and one-time state before redeeming the code within 60 seconds. Verify the returned member, department, application and audience. Confirm that `grant_id` matches the original request ID. Keep the secret, verifier and token on the backend.
 
 Use `rest` or `mcp` as audience. Only clients approved for a managed model may use the latter. Send authenticated JSON-RPC to `POST /v1/mcp`. Begin with `initialize` and `notifications/initialized`. Use `tools/list` and `tools/call` for `knowledge_scopes`, `knowledge_search`, `knowledge_evidence` and `knowledge_validate`. Arguments match the table above. Check `isError`. This endpoint offers no general OAuth discovery or arbitrary path tools.
 
@@ -259,4 +272,4 @@ Before forwarding, validate the exact approved URL, model and proxy. Use `read` 
 }
 ```
 
-Each token allows 60 knowledge operations and 8192 excerpt characters. Each application allows 120 counted requests, including starts, and 32768 excerpt characters per clock minute. Stop on errors including 401, 403, 404, 409, 429 and 503. Never fall back to cached data. Correlate audit records using `X-Request-Id`.
+Each token allows 60 knowledge operations and 8192 excerpt characters. Each application allows 120 counted requests and 32768 excerpt characters per clock minute. Starting a request and looking up mappings count toward this limit, including lookups with no match. Stop on errors including 401, 403, 404, 409, 429 and 503. Never fall back to cached data. Correlate audit records using `X-Request-Id`.

@@ -247,15 +247,29 @@ def database(work, name):
 
 
 def check_control_schema(db, version):
-    require(version in (1, 2, 3, 4, 5, 6, 7), '控制库版本不匹配')
+    require(version in (1, 2, 3, 4, 5, 6, 7, 8), '控制库版本不匹配')
     access = [sql for sql, in db.execute(
-        "SELECT sql FROM sqlite_schema WHERE name GLOB 'access_*' ORDER BY name")]
+        "SELECT sql FROM sqlite_schema WHERE name GLOB 'access_*' OR name GLOB 'identity_*' ORDER BY name")]
     if version < 7:
         require(not access, '旧库含未知接入授权')
     else:
         signature = hashlib.sha256('\n'.join(' '.join(sql.split()) for sql in access).encode()).hexdigest()
-        require(signature == '72ced0915037e3f360ad72167ec66ada7af6b0267ba61eca847d2850471114e8', '应用接入结构不匹配')
+        expected = ('72ced0915037e3f360ad72167ec66ada7af6b0267ba61eca847d2850471114e8' if version == 7
+                    else '0fac60805ede2f4ab9fc1f427128457bd2b5c0c668416b6918aff8b687e54f6b')
+        require(signature == expected, '应用接入结构不匹配')
         require(not db.execute("PRAGMA foreign_key_check").fetchone(), '应用接入关联检查失败')
+        if version >= 8:
+            # The key never enters the archive. The restore review clears the
+            # encrypted settings before the isolated instance can be released.
+            require(not db.execute("""SELECT 1 FROM identity_settings
+ WHERE id!=1 OR typeof(version)!='integer' OR version<1 OR typeof(cipher)!='blob' OR length(cipher)<28
+ UNION ALL SELECT 1 FROM access_mappings r
+ JOIN access_enables e ON e.id=r.enabled JOIN tenant_members m ON m.id=r.member
+ WHERE m.tenant_id!=e.tenant OR length(r.external_id) NOT BETWEEN 1 AND 128
+ OR trim(r.external_id)!=r.external_id OR instr(r.external_id,char(0))>0
+ UNION ALL SELECT 1 FROM access_flows g JOIN access_mapping_mode mode ON mode.enabled=g.enabled
+ LEFT JOIN access_mappings r ON r.enabled=g.enabled AND r.member=g.member
+ WHERE r.id IS NULL LIMIT 1""").fetchone(), '统一身份设置或员工映射无效')
         require(not db.execute("""SELECT 1 FROM access_flows g
  JOIN access_enables e ON e.id=g.enabled
  JOIN tenant_members m ON m.id=g.member

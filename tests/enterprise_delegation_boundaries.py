@@ -391,7 +391,7 @@ def restore(snapshot, review):
         snapshot.execute("BEGIN")
         try:
             assert snapshot.execute(statement).rowcount
-            review.b.check_control_schema(snapshot, 7)
+            review.b.check_control_schema(snapshot, 8)
         except review.b.BackupError:
             pass
         else:
@@ -423,7 +423,7 @@ def restore(snapshot, review):
             raise AssertionError(statement)
         finally:
             snapshot.rollback()
-    review.b.check_control_schema(snapshot, 7)
+    review.b.check_control_schema(snapshot, 8)
 
 
 def real_expiry(db, fixture, grant, approve, exchange, machine, start, employee, begin, navigate, sessions):

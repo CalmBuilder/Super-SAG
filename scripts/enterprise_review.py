@@ -202,7 +202,7 @@ def replace_admin(old, ticket):
 
 
 def restore_action(db, action):
-    if db.execute('PRAGMA user_version').fetchone() in ((2,), (3,), (4,), (5,), (6,), (7,)):
+    if db.execute('PRAGMA user_version').fetchone() in ((2,), (3,), (4,), (5,), (6,), (7,), (8,)):
         return {'restore_release': 'restore_released', 'restore_review': 'restore_reviewed'}.get(
             action, action
         )
@@ -220,6 +220,11 @@ def apply(db, decisions, tables, operation, decision_hash):
             (actor, operation, restore_action(db, action), target, now),
         )
 
+    if 'identity_settings' in tables:
+        db.execute('DELETE FROM identity_settings')
+        db.execute('DELETE FROM access_mappings')
+        db.execute('DELETE FROM access_mapping_mode')
+        audit('restore_identity_reset', 'all')
     if 'access_apps' in tables:
         for table in ('access_evidence','access_flows','access_permits','access_enables','access_bindings'):
             db.execute('DELETE FROM ' + table)
@@ -598,6 +603,7 @@ def check_access(db, plan, decisions):
             require(decisions['organization', oid]['decision'] == 'retain' and state == 'active'
                     and decisions['tenant', lead]['decision'] == 'retain', '牵头部门尚未恢复')
     for table, condition in [
+        ('identity_settings', '1'), ('access_mapping_mode', '1'), ('access_mappings', '1'),
         ('access_bindings', '1'), ('access_enables', '1'), ('access_permits', '1'),
         ('access_flows', '1'), ('access_evidence', '1'), ('access_apps', 'digest IS NOT NULL'),
         ('sessions', '1'),

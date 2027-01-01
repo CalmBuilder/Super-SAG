@@ -360,6 +360,8 @@ Continue to the schema checks after seeing `ready`. Enrollment checks the contro
 
 **Enterprise 0.1.12 uses control schema 7.** For schemas 1 through 6, stop the service, create and verify a backup with the old version, then run the migration below with the new version. Applications start without grants. Roll back with the old program and the pre-upgrade backup.
 
+Candidate source uses schema 8. Upgrading from 7 also requires offline migration. Keep the 0.1.12 program and its verified pre-upgrade backup together.
+
 New instances of 0.1.6 use control schema version 6. Version 0.1.5 used schema version 2. Stop the service and all writers before upgrading. A `ready` maintenance record alone does not establish schema compatibility. Startup and normal administration commands do not upgrade the database.
 
 **Upgrades to control schema version 6** require shutdown, backup, verification and explicit migration from versions 1 through 5. Versions 1 through 4 start with zero shares. Version 5 keeps approved scopes, pending applications and operation receipts with all model use disabled. Review existing shares before upgrading and withdraw any that should remain private. Eligible recipients can read approved text after the upgrade. Migration preserves existing organizations, memberships, invitations, folder grants, originals and tenant indexes. Original download restrictions default to off for versions 1 through 3. Versions 4 and 5 keep their previous settings. Earlier binaries cannot open a version 6 database. Roll back with the pre-upgrade backup and its matching executable.
@@ -583,7 +585,37 @@ An administrator with tenant configuration access can enable or disable the curr
 
 Enterprise 0.1.12 uses control schema 7. Version 0.1.11 uses schema 6 and has no such controls. Existing API keys and `/mcp` retain their local department scope. Web sharing does not grant an application access.
 
+### Configure sign-in and applications in the browser
+
+These steps apply to **candidate source with control schema 8**. The 0.1.12 download above uses schema 7 and the file instructions below. For the initial upgrade, stop the service, create and verify a backup and run `./app.sh migrate` on an isolated copy first. Existing bindings and grants carry over. Subsequent sign-in settings saved in the browser take effect without restarting the service.
+
+Suppose an Engineering employee uses a travel app to look up Finance policies. Sign-in identifies the employee. Delegation limits what the app may do on their behalf. You can use either separately. Open **Enterprise management → Help center** to search eight topics by task and role. Help ships with the web app and needs no external documentation site.
+
+![Role-specific guidance in the help center](/images/enterprise-help-en.png)
+
+#### Set up company sign-in as a system administrator
+
+1. Sign in with a local administrator password. Open **Enterprise management → System management → Single sign-on**. Copy the callback URL and register a web client for Super-SAG with your identity provider. The URL should point to `/enterprise/auth/oidc/callback` on Super-SAG. Keep a local administrator account available.
+2. Enter a display name and the provider's issuer URL. Select **Discover endpoints** or enter the authorization, token and signing key URLs manually. Enter the client ID and secret from the provider. See the protocol requirements and example below. In production, all endpoints must share the issuer's HTTPS host and port. For private addresses, the operator must first list the allowed HTTPS origins in the startup environment variable `SAG_ENTERPRISE_OIDC_TRUSTED_ORIGINS`, for example `https://id.example.org`. Separate multiple origins with commas. Changing the startup environment requires a restart. HTTP is limited to local loopback tests.
+3. Select **Test connection**, then **Test sign-in**. Sign in with the provider in the new tab. Testing leaves your account, employee links and application sessions unchanged. Return to the original tab within five minutes, select **Save and enable** and confirm with your local password. Retest after editing. Reload if another administrator saved a change first.
+4. Disabling sign-in ends linked users' sessions and associated grants but retains links. **Restore previous** offers only the immediately preceding configuration. Retest before restoring an enabled version. Changing the issuer, client ID or any trusted endpoint clears existing links. Employees must link again, even if you switch back.
+
+![Testing sign-in before enabling it](/images/enterprise-identity-en.png)
+
+Managed settings take precedence over `SAG_ENTERPRISE_OIDC_CONFIG` even when disabled. The file still works before any managed revision exists. Stored secrets are never displayed. Leave the secret blank to reuse it only when the client ID and trusted URLs are unchanged. Protect `.<data-directory-name>.maintenance/identity.key` beside the data directory separately. Backups omit this key. If settings become unreadable, sign in locally to reconfigure. Offline review after a restore clears managed settings, mappings and grants and disables apps. Check any old file environment variable, reconfigure and verify access before reconnecting.
+
+#### Start a request from a travel app
+
+1. In **Applications**, the system administrator registers the app name, purpose and the backend's fixed HTTPS callback, such as `https://travel.example.org/sag/callback`. This callback returns the result to the travel app. Give its backend the app ID and the app secret shown once. Keep the identity provider's secret separate.
+2. An Engineering administrator enables the app under **Application access → Department applications**. In **Employee mappings and checks**, map the business employee ID (such as `Demo-1042`) to the correct Engineering member. The first mapping revokes existing requests and grants for this department and app. Future requests require mapping resolution even after removing every mapping. Have the developer [update the delegation integration](/en/docs/api#employee-delegation) first.
+3. Finance shares the policy directory and allows the Engineering travel app to use it for specific purposes as described below. An Engineering administrator can use **Check REST** or **Check MCP** to review prerequisites. Checks neither grant access nor fetch document contents.
+4. The employee opens the app's request link, signs in, selects Engineering and reviews the directory and purpose before approving or declining. Links open a preview only. Manual request IDs still work.
+
+![Checking an employee mapping](/images/enterprise-mappings-en.png)
+
 ### Configure sign-in and link an account
+
+The following steps describe schema 7.
 
 1. Stop the service and all writers, back up the data and verify the backup. Run `./app.sh migrate` on an isolated copy first. Existing department permissions and web shares remain in place. Applications start without access. For rollback use the previous build with its pre-upgrade backup. Reconcile later freezes, revocations and file changes before reconnecting.
 2. Register `https://YOUR-HOST/enterprise/auth/oidc/callback` with the identity provider using the actual public host and port. Replace the example values and keep the file outside the repository, web root and data directory. Restrict it to the service account with `chmod 600` on Linux. Set `SAG_ENTERPRISE_OIDC_CONFIG` to its absolute path before startup. Leave it unset for local password sign-in alone.

@@ -230,11 +230,22 @@ HTTP MCP `search`（fast/deep）及 `/v1/search` 支持 `exclude` 数组：`{"qu
 
 ## 企业员工委托
 
-以下接口仅适用于[已启用应用授权的企业版 0.1.12](/zh/docs/enterprise-web#企业统一登录与应用授权)。使用企业网页的 HTTPS 基址和 JSON。应用密钥、一次性授权码、员工令牌彼此独立。原有 API Key 不能用于这些接口。
+以下接口适用于[已启用应用授权的企业版](/zh/docs/enterprise-web#企业统一登录与应用授权)。使用企业网页的 HTTPS 基址和 JSON。应用密钥、一次性授权码、员工令牌彼此独立。原有 API Key 不能用于这些接口。员工映射、联调检查和申请链接需要控制库版本 8。使用版本 7 的企业版 0.1.12 仍须由业务后端提供成员 ID，员工手动输入申请编号。
+
+### 将业务账号对应到部门成员
+
+1. 部门所有者或管理员在 **企业管理 → 应用授权** 启用应用。在 **员工映射与联调** 选择该应用，填写业务系统的外部员工编号，选择有效成员并保存。同一应用在同一部门内一一对应。编号区分大小写，长度为 1 至 128 个字符，不允许控制字符和首尾空白。
+2. **检查 REST** 和 **检查 MCP** 只核对当前成员和目录应用许可。MCP 还需要获准的模型转交目标。检查不会签发员工令牌、读取文件或连接业务系统。使用真实业务后端时还须走完下方申请、确认和兑换流程。
+3. 业务后端从已认证的业务会话取得员工编号和部门，使用应用密钥调用 `resolve`。只使用本次返回的 `tenant_id`、`member_id` 和 `mapping_id` 发起申请。查不到映射时返回 `404`，请核对部门、成员状态和映射。不要接受前端自报的员工身份。
+
+**首次保存映射会撤销该应用在本部门已有的申请和委托。** 此后每次申请都需要 `mapping_id`，解除全部映射也不会恢复直接传成员 ID 的方式。解除单条映射会使相应员工的旧授权失效。关闭部门应用或轮换应用密钥会移除相关启用关系及其许可和映射。重新启用后须重新配置。在首次建立映射前，原有直接传成员 ID 的接入方式仍可用。
+
+### 从申请到复核
 
 | 请求 | 输入及结果 |
 | --- | --- |
-| `POST /v1/delegation/start` | 应用密钥 Bearer。传 `tenant_id`、`member_id`、随机 `state`、`challenge`、`audience`。返回 5 分钟内有效的 `request_id` |
+| `POST /v1/delegation/resolve` | 应用密钥 Bearer。传 `tenant_id` 和 `external_id`。返回 `tenant_id`、`member_id`、`mapping_id` |
+| `POST /v1/delegation/start` | 应用密钥 Bearer。传 `tenant_id`、`member_id`、随机 `state`、`challenge`、`audience`。启用映射后还须传 `mapping_id`。返回 5 分钟内有效的 `request_id` 和 `approval_url` |
 | `POST /v1/delegation/exchange` | 应用密钥 Bearer。传回调中的 `code`、原始 `verifier`、相同的 `audience`，一次兑换 600 秒的 `access_token`，同时返回 `grant_id`、应用、账号、成员、部门、受众及到期时间 |
 | `POST /v1/delegation/revoke` | 用任一受众的员工令牌撤销当前委托 |
 | `GET /v1/me` | REST 员工令牌。返回 `user_id`、`member_id`、`tenant_id`、`grant_id`、`app_id`、`audience`、`expires` |
@@ -243,7 +254,9 @@ HTTP MCP `search`（fast/deep）及 `/v1/search` 支持 `exclude` 数组：`{"qu
 | `POST /v1/knowledge/evidence` | REST 员工令牌。传 `evidence_id`，返回 `content`、`revision`、`sha256`、`indexed_sha256`、`start_line`、`truncated`。片段最多 1024 字符 |
 | `POST /v1/knowledge/validate` | REST 员工令牌。传同一委托的 1–10 个 `evidence_ids` 和 `purpose`。任一失效整批拒绝 |
 
-业务后端从自己的已登录会话确定预期员工与部门。使用随机、仅含 URL 安全字符的 verifier（43–128 字符），challenge 为其 SHA-256 的无填充 base64url。state 使用 16–256 位字母、数字、下划线或连字符。将这次请求绑定到原业务会话。员工确认后固定回调收到 `code` 和 `state`，须核实会话和一次性 state，60 秒内兑换。核对返回的成员、部门、应用、受众和 `grant_id`（原申请编号）。密钥、verifier 和令牌只在后端保存。
+业务后端使用随机、仅含 URL 安全字符的 verifier（43–128 字符），challenge 为其 SHA-256 的无填充 base64url。state 使用 16–256 位字母、数字、下划线或连字符。将申请编号、预期员工和部门、state、verifier 绑定到原业务会话。
+
+在业务页面向员工提供 `approval_url` 链接，保留 `#delegation=…` 片段。员工登录并选择对应部门后，网页自动预览申请，仍须本人核对资料来源、用途和权限，选择一个目录并同意。也可在 **应用授权** 手动输入 `request_id`。固定回调收到 `code` 和 `state` 后，业务后端须核实原会话和一次性 state，60 秒内兑换。核对返回的成员、部门、应用、受众和 `grant_id`（原申请编号）。密钥、verifier 和令牌只在后端保存。
 
 受众为 `rest` 或 `mcp`。后者仅用于预先批准受管模型的客户端，向 `POST /v1/mcp` 发送带员工 Bearer 的 JSON-RPC。先调用 `initialize` 和 `notifications/initialized`。通过 `tools/list` 和 `tools/call` 使用 `knowledge_scopes`、`knowledge_search`、`knowledge_evidence`、`knowledge_validate`。参数与上表对应，请检查 `isError`。此入口不提供通用 OAuth 发现或任意路径工具。
 
@@ -257,4 +270,4 @@ HTTP MCP `search`（fast/deep）及 `/v1/search` 支持 `exclude` 数组：`{"qu
 }
 ```
 
-每个令牌最多 60 次知识操作、8192 个片段字符。应用每自然分钟最多 120 次计额请求和 32768 个片段字符，发起申请也计入。遇到 401、403、404、409、429、503 等错误请停止本次操作，不使用缓存结果。通过 `X-Request-Id` 关联审计。
+每个令牌最多 60 次知识操作、8192 个片段字符。应用每自然分钟最多 120 次计额请求和 32768 个片段字符，发起申请和查询映射（含未命中）也计入。遇到 401、403、404、409、429、503 等错误请停止本次操作，不使用缓存结果。通过 `X-Request-Id` 关联审计。
