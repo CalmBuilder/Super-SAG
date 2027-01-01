@@ -230,9 +230,9 @@ With exclusions, each search uses the files allowed when filtering runs; newly a
 
 Folder grants apply before retrieval and decision scoring, with the same restrictions for fast/deep and MCP. Converted PDF/Office documents inherit access from their original source directories; do not grant the conversion storage directory. An unavailable grant returns an error and never falls back to full-library search.
 
-## Employee delegation (candidate source)
+## Employee delegation
 
-These endpoints require an [enterprise candidate with application access](/en/docs/enterprise-web#enterprise-sign-in-and-application-access-candidate-source). Use the enterprise HTTPS origin and JSON. Use the application secret or delegated employee token as a Bearer credential as specified below. Existing API keys cannot access this interface.
+These endpoints require [Enterprise 0.1.12 with application access enabled](/en/docs/enterprise-web#enterprise-sign-in-and-application-access). Use the enterprise HTTPS origin and JSON. Use the application secret or delegated employee token as a Bearer credential as specified below. Existing API keys cannot access this interface.
 
 | Request | Contract |
 | --- | --- |

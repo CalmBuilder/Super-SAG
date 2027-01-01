@@ -7,7 +7,14 @@ description: "Major features and improvements by version."
 
 Major changes by version. See the feature guides for instructions and the [Installation page](/en/docs/installation) for downloads.
 
-<span data-docs-changelog-sha="b797e3601484a487b0d22a96d0701b4ac1a170f582dfcdbd2ac70559ef5f32b7" aria-hidden="true" />
+<span data-docs-changelog-sha="0a2dcbbcede00b60c72d3dd3e5772fef11e3db2432508ed5934f1e5169251802" aria-hidden="true" />
+
+## 0.1.12
+
+- **Sign-in** Employees can link their existing accounts to enterprise OIDC. Local passwords remain available.
+- **Delegation** Registered applications can use REST or MCP with employee consent. Cross-department access also requires an explicit grant from the source department. Revocation stops further evidence delivery.
+- **Permissions** Read-only folders hide upload and creation actions. API keys now accept the full 1,000-folder scope and reject expiration dates outside the browser range.
+- **Upgrade** Stop the service, create and verify a backup with the old program, then run `./app.sh migrate` with the new version to reach control schema 7. Web sharing grants no automatic application access.
 
 ## 0.1.11
 

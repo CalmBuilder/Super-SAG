@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 0.1.12
+
+- **统一登录** 员工可绑定已有账号并使用企业 OIDC 登录。本地口令仍可用。
+- **应用委托** 经员工确认后，登记的应用可通过 REST 或 MCP 检索获准的资料。跨部门资料还需要来源部门单独许可。撤销后停止交付新的依据。
+- **权限管理** 只读目录隐藏上传和新建入口。修复 API Key 无法选择满 1,000 个目录的问题，限制超出浏览器范围的到期时间。
+- **升级** 停服并使用原版本备份、验包后，用新程序执行 `./app.sh migrate` 升至控制库版本 7。现有网页共享不会自动授权给应用。
+
+### English
+
+- **Sign-in** Employees can link their existing accounts to enterprise OIDC. Local passwords remain available.
+- **Delegation** Registered applications can use REST or MCP with employee consent. Cross-department access also requires an explicit grant from the source department. Revocation stops further evidence delivery.
+- **Permissions** Read-only folders hide upload and creation actions. API keys now accept the full 1,000-folder scope and reject expiration dates outside the browser range.
+- **Upgrade** Stop the service, create and verify a backup with the old program, then run `./app.sh migrate` with the new version to reach control schema 7. Web sharing grants no automatic application access.
+
 ## 0.1.11
 
 - **单文件问答** 从文件进入对话，提问框显示文件名。可直接移除文件限制，或切换目录并清除旧引用。
