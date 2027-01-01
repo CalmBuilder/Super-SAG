@@ -226,7 +226,7 @@ def main():
                 assert db.execute('SELECT state FROM tenant_members WHERE id=?', (member,)).fetchone() == ('ended',)
                 assert not db.execute('SELECT 1 FROM folder_permissions WHERE member_id=?', (member,)).fetchone()
                 assert db.execute("SELECT count(*) FROM audit_logs WHERE action='restore_reviewed' AND stage='completed'").fetchone()==(1,)
-                assert db.execute('PRAGMA user_version').fetchone()==(8,)
+                assert db.execute('PRAGMA user_version').fetchone()==(9,)
             app('start',ok=False)
             submit([dict(r,evidence='changed') for r in entries])
             assert json.loads(app('diagnose',ok=False))['phase']=='isolated'

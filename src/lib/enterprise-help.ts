@@ -40,6 +40,7 @@ export const zh:Guide[]=[
   id:'apps',title:'应用注册与接入',role:'系统管理员、应用开发人员、技术部管理员',where:'系统管理 → 应用管理，然后打开技术部 → 应用授权',
   steps:[
    ['注册应用','系统管理员填写「差旅填单」、用途「按公司制度填写报销单」和受信后端提供的固定 HTTPS 回调地址。回调地址不含查询串、片段或凭据。'],
+   ['设置策略','保管好密钥后可在应用管理调整策略。每分钟请求上限填 0 表示不限，正整数立即生效，REST 和 MCP 共同计数。委托默认 10 分钟，可填 1–720。修改时长后待确认或未兑换的申请须重办，已签发令牌保留原到期时间。'],
    ['保管密钥','把只显示一次的密钥交给应用后端保管，避免放入浏览器、日志或聊天。丢失时轮换密钥。轮换或停用会清除既有开通关系和委托。'],
    ['开通与映射','技术部管理员启用应用，进入「员工映射与联调」，选择应用和有效成员张三，填入业务系统分配的外部员工编号并保存。先与人事记录核对，避免同名误连。'],
    ['检查联调条件','首条映射会开启强制映射，原委托失效。即使解除全部映射也不会自动降级。使用「检查 REST」或「检查 MCP」查看条件，再用真实业务后端验证员工确认、换票和撤销。'],
@@ -74,7 +75,7 @@ export const zh:Guide[]=[
   steps:[
    ['选择身份','在可信的填单应用发起申请并打开授权链接。用自己的账号登录并选择技术部。也可把申请编号填入「确认委托申请」，点「查看申请」。'],
    ['核对内容','确认应用名称、用途、回调地址和 REST 或 MCP 接入方式。选择财务部的差旅制度目录，核对是否允许片段、保存派生值或转交指定模型。信息不符就拒绝。'],
-   ['完成填单','点「同意并返回应用」。每次授权一个目录，最长 10 分钟。核对填入的报销条件和来源。应用提交前还要复核制度版本和保存许可。'],
+   ['完成填单','点「同意并返回应用」。每次授权一个目录，先核对页面显示的有效期。核对填入的报销条件和来源。应用提交前还要复核制度版本和保存许可。'],
    ['结束委托','在「应用授权」找到对应应用和目录，点「撤销委托」。退出或切换部门也会使原委托失效。已经交付的数据由接收方管理。'],
   ],
   result:'填单应用只在本次授权范围内使用资料。下次申请仍由张三本人确认。',
@@ -138,6 +139,7 @@ export const en:Guide[]=[
   steps:[
    ['Register the app','Enter Travel expenses, a purpose such as completing reimbursement forms, and the exact HTTPS callback URL supplied by the trusted backend. Exclude credentials, query strings and fragments.'],
    ['Protect the secret','Give the one-time secret to the backend operator. Keep it out of browsers, logs and chat. Rotate it if lost. Rotation or stopping the app clears existing department connections and grants.'],
+   ['Save the policy','In Applications, set requests per minute to 0 for unlimited access. Positive limits apply immediately across REST and MCP. Grants default to 10 minutes (1–720). Changing this cancels pending requests and unused codes. Issued tokens keep their expiry.'],
    ['Enable and map','The Engineering admin enables the app. Under Employee mappings and checks, choose the app and Zhang’s active membership. Check his external employee ID against company records before saving.'],
    ['Check readiness','The first mapping makes mappings mandatory and invalidates existing grants. Removing all mappings keeps this requirement. Check REST or MCP, then verify consent, exchange and revocation from the actual backend.'],
   ],
@@ -171,7 +173,7 @@ export const en:Guide[]=[
   steps:[
    ['Select your identity','Open the trusted app’s approval link, sign in as yourself and select Engineering. Alternatively, enter the request ID under Review a request and select Review.'],
    ['Review the details','Check the app, purpose, callback and audience (REST or MCP). Select the Finance policy folder. Review excerpts, saving derived values and forwarding to a named model. Decline anything unexpected.'],
-   ['Complete the form','Select Approve and return. Each grant covers one folder for up to ten minutes. Check the expense terms and source. The app must recheck the policy revision and permission to save before submitting.'],
+   ['Complete the form','Select Approve and return. Check the lifetime shown for the selected folder. Check the expense terms and source. The app must recheck the policy revision and permission to save before submitting.'],
    ['End access','Find the app and folder under Application access and select Revoke. Signing out or switching departments also ends access. The recipient remains responsible for data already delivered.'],
   ],
   result:'The expense app can use only the approved scope. Zhang reviews each new request himself.',

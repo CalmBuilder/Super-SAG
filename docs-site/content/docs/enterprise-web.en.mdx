@@ -358,6 +358,8 @@ Continue to the schema checks after seeing `ready`. Enrollment checks the contro
 
 ### migrate the control database
 
+**The application policy candidate uses control schema 9.** For schemas 1–8, stop the service, create and verify a backup with the old program, then run the migration below with the candidate. Schemas 7 and 8 retain existing applications and grants with no rate limit by default. Roll back with the old program and pre-upgrade backup together.
+
 **Enterprise 0.1.13 uses control schema 8.** For schemas 1 through 7, stop the service, create and verify a backup using the previous version and run the migration below with the new program. Schema 7 keeps existing links and grants. Earlier schemas start without application grants. Use the previous program and pre-upgrade backup together for rollback.
 
 New instances of 0.1.6 use control schema version 6. Version 0.1.5 used schema version 2. Stop the service and all writers before upgrading. A `ready` maintenance record alone does not establish schema compatibility. Startup and normal administration commands do not upgrade the database.
@@ -641,9 +643,19 @@ Sign in with your local password, select a department, then open **Enterprise ma
 1. A system administrator opens **Enterprise management → Applications** and registers the name, purpose and exact HTTPS callback without credentials, query or fragment. Deliver the one-time secret to the business backend. Rotating or stopping the application removes its previous department enables.
 2. A receiving department owner or administrator enables it under **Application access → Department applications**. The folder manager selects the directory, recipient and application, checks the purpose and selects **Allow application**. Cross-department use requires an existing web share and approval by someone who manages both the source department and the directory. Rejoining a group requires fresh approval.
 3. The default grant only returns matching names. Excerpts, saving derived values and forwarding to one model have separate controls. For a share, choose a URL, model and proxy combination already approved on that share. Only the indexed files directly in the selected directory are eligible. Notes and subdirectories are excluded.
-4. Start a request in a trusted business app. Paste its ID in **Application access**, select **Review** and verify the app, callback, source and intended use. Approve one directory and return to the app, or decline. You can revoke access. Grants last up to 10 minutes. Signing out, switching departments or withdrawing permission invalidates affected grants. Recipients remain responsible for previously delivered data.
+4. Start a request in a trusted business app. Paste its ID in **Application access**, select **Review** and verify the app, callback, source and intended use. Approve one directory and return to the app, or decline. You can revoke access. Check the grant lifetime before approving. The default is 10 minutes. Signing out, switching departments or withdrawing permission invalidates affected grants. Recipients remain responsible for previously delivered data.
 
-See the [delegation API](/en/docs/api#employee-delegation). Offline review of a schema 7 or 8 restore clears bindings, sessions, requests, credentials, evidence and permissions. It disables applications and retains audit records. Verify each connection before enabling it again.
+### Requests per minute and grant lifetime (control schema 9 candidate)
+
+In **Enterprise management → Applications**, a platform administrator selects the app, enters both values and clicks **Save policy**. No restart is needed. Store the one-time secret before saving.
+
+- **Requests per minute** defaults to 0 for unlimited access. A value of 240 allows 240 counted REST and MCP requests combined per clock minute across all employees and departments using this app. Changes take effect immediately and preserve usage in the current minute. Connection, concurrency and permission checks still apply.
+- **Grant lifetime (minutes)** accepts integers from 1 to 720 and defaults to 10. Set it to 15 and employees see 15 minutes at approval. Changing the lifetime cancels pending requests and unused codes. Start them again in the business app. Issued tokens keep their expiry and can end earlier on session expiry or revocation.
+- There are no per-grant operation or character quotas or per-app character quotas. Reading a complete matched excerpt still requires excerpt permission.
+
+![Application policy allowing 240 requests per minute and 15-minute grants](/images/enterprise-policy-en.png)
+
+See the [delegation API](/en/docs/api#employee-delegation). Offline review of a schema 7, 8 or 9 restore clears bindings, sessions, requests, credentials, evidence and permissions. It disables applications and retains audit records. Verify each connection before enabling it again.
 
 ## Connect to the API and MCP
 

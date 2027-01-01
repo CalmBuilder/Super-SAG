@@ -65,6 +65,12 @@ pub(crate) enum Platform {
         purpose: String,
         callback: String,
     },
+    Policy {
+        app: String,
+        version: i64,
+        rate_limit_per_minute: u32,
+        token_minutes: u32,
+    },
     Rotate {
         app: String,
         version: i64,
@@ -74,6 +80,19 @@ pub(crate) enum Platform {
         version: i64,
     },
 }
+// A missing row gives both existing and new apps the same defaults.
+const DEFAULT_TOKEN_MINUTES: u32 = 10;
+fn token_minutes(db: &Connection, app: &str) -> Result<u32> {
+    Ok(db
+        .query_row(
+            "SELECT token_minutes FROM access_policies WHERE app=?",
+            [app],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(DEFAULT_TOKEN_MINUTES))
+}
+
 pub(crate) fn platform_access(
     c: &Control,
     s: &Session,
@@ -86,7 +105,27 @@ pub(crate) fn platform_access(
         let secret = format!("app_{}", token());
         let (app, action) = match cmd {
             None => return Ok(json!(rows(db, "SELECT json_object('id',id,'name',name,'purpose',purpose,'callback',callback,'active',digest IS NOT
-                NULL,'version',version) FROM access_apps ORDER BY name", [])?)),
+                NULL,'version',version,'rate_limit_per_minute',coalesce(rate_limit_per_minute,0),
+                'token_minutes',coalesce(token_minutes,?)) FROM access_apps LEFT JOIN access_policies ON app=id ORDER BY name", [DEFAULT_TOKEN_MINUTES])?)),
+            Some(Platform::Policy { app, version, rate_limit_per_minute, token_minutes: minutes }) => {
+                if !(1..=DEFAULT_SESSION_SECONDS / 60).contains(&minutes) {
+                    return Err(invalid());
+                }
+                if db.execute("UPDATE access_apps SET version=version+1 WHERE id=? AND version=?",
+                    params![app,version])? != 1 {
+                    return Err(conflict());
+                }
+                if token_minutes(db, &app)? != minutes {
+                    // Pending consent and codes were created under another lifetime.
+                    // Never extend or otherwise change an already issued token.
+                    db.execute("DELETE FROM access_flows WHERE token IS NULL AND enabled IN
+                        (SELECT id FROM access_enables WHERE app=?)", [&app])?;
+                }
+                db.execute("INSERT INTO access_policies(app,rate_limit_per_minute,token_minutes) VALUES(?,?,?)
+                    ON CONFLICT(app) DO UPDATE SET rate_limit_per_minute=excluded.rate_limit_per_minute,
+                    token_minutes=excluded.token_minutes", params![app, rate_limit_per_minute, minutes])?;
+                (app, "application_policy_updated")
+            }
             Some(Platform::Create {
                 name: n,
                 purpose,
@@ -139,7 +178,7 @@ pub(crate) fn platform_access(
             result: "ok",
         }
         .insert(db)?;
-        Ok(json!({"id":app,"secret":(action!="application_stopped").then_some(secret)}))
+        Ok(json!({"id":app,"secret":matches!(action,"application_registered"|"application_rotated").then_some(secret)}))
     })
 }
 
@@ -447,7 +486,8 @@ fn consent(db: &Connection, a: &Scope, op: Manage, req: &str) -> Result<Value> {
         } => (request_id, Some((scope_id, snapshot))),
         _ => unreachable!(),
     };
-    let (enabled, audience, state, prior, n, purpose, cb): (
+    let (enabled, audience, state, prior, n, purpose, cb, app): (
+        String,
         String,
         String,
         String,
@@ -456,7 +496,7 @@ fn consent(db: &Connection, a: &Scope, op: Manage, req: &str) -> Result<Value> {
         String,
         String,
     ) = db
-        .query_row("SELECT g.enabled,g.audience,g.callback_state,g.snapshot,p.name,p.purpose,p.callback FROM access_flows g JOIN
+        .query_row("SELECT g.enabled,g.audience,g.callback_state,g.snapshot,p.name,p.purpose,p.callback,p.id FROM access_flows g JOIN
             access_enables e ON e.id=g.enabled JOIN access_apps p ON p.id=e.app WHERE g.id=? AND g.member=? AND
             g.session IS NULL AND g.expires>?", params![rid, m, now()], |r| {
             Ok((
@@ -467,6 +507,7 @@ fn consent(db: &Connection, a: &Scope, op: Manage, req: &str) -> Result<Value> {
                 r.get(4)?,
                 r.get(5)?,
                 r.get(6)?,
+                r.get(7)?,
             ))
         })
         .optional()?
@@ -482,7 +523,7 @@ fn consent(db: &Connection, a: &Scope, op: Manage, req: &str) -> Result<Value> {
     let Some((key, expected)) = selection else {
         return Ok(json!({
             "name":n,"purpose":purpose,"callback":cb,"audience":audience,
-            "snapshot":snapshot,"request_id":rid,
+            "snapshot":snapshot,"request_id":rid,"token_minutes":token_minutes(db, &app)?,
             "scopes":items.iter().map(Permit::public).collect::<Vec<_>>()
         }));
     };
@@ -796,13 +837,14 @@ pub(crate) fn exchange(c: &Control, key: &str, e: Exchange, req: &str) -> Result
     }
     c.write(|db| {
         let app = app_id(db, key)?;
+        let ttl = token_minutes(db, &app)? * 60;
         let secret = format!("dlg_{}", token());
         if db.execute(
             "UPDATE access_flows SET token=?,code=NULL,expires=? WHERE code=? AND challenge=? AND audience=? AND
                 expires>? AND enabled IN (SELECT id FROM access_enables WHERE app=?)",
             params![
                 digest(&secret),
-                now() + 600,
+                now() + i64::from(ttl),
                 digest(&e.code),
                 challenge(&e.verifier),
                 e.audience,
@@ -817,7 +859,7 @@ pub(crate) fn exchange(c: &Control, key: &str, e: Exchange, req: &str) -> Result
         d.audit(db, req, "delegation_issued")?;
         let mut value = d.identity();
         value["access_token"] = json!(secret);
-        value["expires_in"] = json!(600);
+        value["expires_in"] = json!(ttl);
         Ok(value)
     })
 }
@@ -837,7 +879,8 @@ pub(crate) fn revoke(c: &Control, key: &str, req: &str) -> Result<Value> {
 fn quota(db: &Connection, app: &str, n: usize) -> Result<()> {
     let minute = now() / 60;
     if db.execute("UPDATE access_apps SET calls=iif(minute=?1,calls,0)+1,chars=iif(minute=?1,chars,0)+?2,minute=?1 WHERE id=?3
-        AND (minute!=?1 OR (calls<120 AND chars+?2<=32768))", params![minute, n, app])? != 1 {
+        AND (minute!=?1 OR NOT EXISTS (SELECT 1 FROM access_policies
+            WHERE app=?3 AND rate_limit_per_minute>0 AND calls>=rate_limit_per_minute))", params![minute, n, app])? != 1 {
         return Err(limited());
     }
     Ok(())
@@ -855,8 +898,12 @@ pub(crate) fn deliver(
         return Err(stale());
     }
     quota(db, &live.app, n)?;
-    if db.execute("UPDATE access_flows SET calls=calls+1,chars=chars+? WHERE id=? AND calls<60 AND chars+?<=8192", params![n, live.id, n])? != 1 {
-        return Err(limited());
+    if db.execute(
+        "UPDATE access_flows SET calls=calls+1,chars=chars+? WHERE id=?",
+        params![n, live.id],
+    )? != 1
+    {
+        return Err(stale());
     }
     live.audit(db, req, action)
 }

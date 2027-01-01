@@ -415,3 +415,9 @@ CREATE TABLE IF NOT EXISTS access_mappings (
     member TEXT NOT NULL REFERENCES tenant_members(id),
     UNIQUE(enabled,external_id), UNIQUE(enabled,member)
 );
+
+CREATE TABLE IF NOT EXISTS access_policies (
+    app TEXT PRIMARY KEY NOT NULL REFERENCES access_apps(id) ON DELETE CASCADE,
+    rate_limit_per_minute INTEGER NOT NULL CHECK(typeof(rate_limit_per_minute)='integer' AND rate_limit_per_minute BETWEEN 0 AND 4294967295),
+    token_minutes INTEGER NOT NULL CHECK(typeof(token_minutes)='integer' AND token_minutes BETWEEN 1 AND 720)
+);

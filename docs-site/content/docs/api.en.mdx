@@ -232,7 +232,7 @@ Folder grants apply before retrieval and decision scoring, with the same restric
 
 ## Employee delegation
 
-These endpoints require [Enterprise with application access enabled](/en/docs/enterprise-web#enterprise-sign-in-and-application-access). Use the enterprise HTTPS origin and JSON. Use the application secret or delegated employee token as a Bearer credential as specified below. Existing API keys cannot access this interface. Employee mappings, permission checks and review links require Enterprise 0.1.13 with control schema 8. In Enterprise 0.1.12 with schema 7, the backend supplies a member ID and the employee enters the request ID manually.
+These endpoints require [Enterprise with application access enabled](/en/docs/enterprise-web#enterprise-sign-in-and-application-access). Use the enterprise HTTPS origin and JSON. Use the application secret or delegated employee token as a Bearer credential as specified below. Existing API keys cannot access this interface. Employee mappings, permission checks and review links are available starting with Enterprise 0.1.13 (control schema 8). In Enterprise 0.1.12 with schema 7, the backend supplies a member ID and the employee enters the request ID manually.
 
 ### Map business accounts to department members
 
@@ -248,12 +248,12 @@ These endpoints require [Enterprise with application access enabled](/en/docs/en
 | --- | --- |
 | `POST /v1/delegation/resolve` | Application secret. Send `tenant_id` and `external_id`. Returns `tenant_id`, `member_id` and `mapping_id` |
 | `POST /v1/delegation/start` | Application secret. Send `tenant_id`, `member_id`, random `state`, `challenge` and `audience`. Include `mapping_id` when mappings are required. Returns `request_id` and `approval_url`, valid for five minutes |
-| `POST /v1/delegation/exchange` | Application secret. Send the callback `code`, original `verifier` and same `audience` once. Returns a 600-second `access_token` with the identity fields below |
+| `POST /v1/delegation/exchange` | Application secret. Send the callback `code`, original `verifier` and same `audience` once. Returns `access_token`, `expires_in` (seconds, default 600), `expires` and the identity fields below |
 | `POST /v1/delegation/revoke` | Either audience's employee token revokes that grant |
 | `GET /v1/me` | REST token. Returns `user_id`, `member_id`, `tenant_id`, `grant_id`, `app_id`, `audience` and `expires` |
 | `GET /v1/me/knowledge-scopes` | REST token. The `scopes` array identifies the directory, source, excerpt, retention and forwarding permissions |
 | `POST /v1/knowledge/search` | REST token. Send `scope_id` and `query` for up to 10 `hits`. Name-only matches and search-only grants have no `evidence_id` |
-| `POST /v1/knowledge/evidence` | REST token. Send `evidence_id` for `content` (up to 1024 characters), `revision`, `sha256`, `indexed_sha256`, `start_line` and `truncated` |
+| `POST /v1/knowledge/evidence` | REST token. Send `evidence_id` for `content` (the complete authorized match on schema 9, with `truncated` set to `false`), `revision`, `sha256`, `indexed_sha256`, `start_line` and `truncated` |
 | `POST /v1/knowledge/validate` | REST token. Send 1–10 `evidence_ids` from one grant and a `purpose`. One stale item rejects the batch |
 
 Use a random URL-safe verifier of 43–128 characters. The challenge is unpadded base64url of its SHA-256. Use 16–256 letters, digits, underscores or hyphens for random state. Bind the request ID, expected employee and department, state and verifier to the original business session.
@@ -272,4 +272,8 @@ Before forwarding, validate the exact approved URL, model and proxy. Use `read` 
 }
 ```
 
-Each token allows 60 knowledge operations and 8192 excerpt characters. Each application allows 120 counted requests and 32768 excerpt characters per clock minute. Starting a request and looking up mappings count toward this limit, including lookups with no match. Stop on errors including 401, 403, 404, 409, 429 and 503. Never fall back to cached data. Correlate audit records using `X-Request-Id`.
+**Control schema 9 (candidate)** removes per-grant operation and character quotas and per-application character quotas. In **Applications**, the platform administrator can set requests per minute. Zero (default) means unlimited. Positive limits apply per application across departments, employees, REST and MCP in each clock minute. Starts, mapping lookups (including misses) and successful identity, scope, search, excerpt and validation deliveries count. For `429 quota_exceeded`, retry in the next minute. Revocation does not consume this allowance.
+
+**Released Enterprise 0.1.13** still allows 120 counted requests and 32,768 characters per application per minute, 60 operations and 8,192 characters per grant, and 1,024 characters per excerpt. Grants last up to 10 minutes.
+
+Stop on errors including 401, 403, 404, 409, 429 and 503. Never fall back to cached data. Correlate audit records using `X-Request-Id`.

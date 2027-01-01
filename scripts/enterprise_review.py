@@ -202,7 +202,7 @@ def replace_admin(old, ticket):
 
 
 def restore_action(db, action):
-    if db.execute('PRAGMA user_version').fetchone() in ((2,), (3,), (4,), (5,), (6,), (7,), (8,)):
+    if db.execute('PRAGMA user_version').fetchone() in ((2,), (3,), (4,), (5,), (6,), (7,), (8,), (9,)):
         return {'restore_release': 'restore_released', 'restore_review': 'restore_reviewed'}.get(
             action, action
         )

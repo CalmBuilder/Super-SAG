@@ -215,7 +215,7 @@ def exercise(root, stable, candidate, legacy, writes, fault=None):
     ]
     with offline(control) as db:
         source_version, = db.execute('PRAGMA user_version').fetchone()
-        assert source_version == 1 if legacy else source_version in (2, 3, 4, 5, 6, 7)
+        assert source_version == 1 if legacy else source_version in (2, 3, 4, 5, 6, 7, 8)
     first = b'RollbackOriginal718\n'
     revised = b'RollbackRevised719\n'
     added = b'RollbackAddition720\n'
@@ -263,7 +263,7 @@ def exercise(root, stable, candidate, legacy, writes, fault=None):
         with offline(control) as db:
             assert db.execute('PRAGMA user_version').fetchone() == (source_version,)
             assert list(db.iterdump()) == before
-    assert '迁移至版本 8' in app('migrate', package=candidate)
+    assert '迁移至版本 9' in app('migrate', package=candidate)
     assert '无需迁移' in app('migrate', package=candidate)
     if source_version >= 2:
         assert preserved() == original and records(data, tenant) == baseline
@@ -276,9 +276,9 @@ def exercise(root, stable, candidate, legacy, writes, fault=None):
             upgraded = client()
             assert upgraded('file/download?file_id=' + prior['id']) == first
             assert prior['id'] in json.dumps(upgraded('search', dict(mode='quick', query='RollbackOriginal718'))['hits'])
-        print(f'PASS v{source_version} to v8: invite, membership, ACL, audit, index, files, new tables, retry, search, download; exit hook:', bool(fault))
+        print(f'PASS v{source_version} to v9: invite, membership, ACL, audit, index, files, new tables, retry, search, download; exit hook:', bool(fault))
     with offline(control) as db:
-        assert db.execute('PRAGMA user_version').fetchone() == (8,)
+        assert db.execute('PRAGMA user_version').fetchone() == (9,)
         for table in ('folder_shares','folder_share_scope','folder_share_operations'):
             assert db.execute('SELECT count(*) FROM '+table).fetchone()==(0,)
     if writes:
@@ -290,7 +290,7 @@ def exercise(root, stable, candidate, legacy, writes, fault=None):
             review = upgraded('platform/user/handover?user_id=' + guest)
             upgraded('platform/user/state', dict(login='guest', enabled=False, session_version=review['session_version']))
 
-    # An older binary must refuse to serve a v8 database.
+    # An older binary must refuse to serve a v9 database.
     app('start', package=stable, ok=False)
     assert '企业控制库版本不兼容' in (data / '.launcher/enterprise.log').read_text()
     app('status', package=candidate, ok=False)
@@ -300,7 +300,7 @@ def exercise(root, stable, candidate, legacy, writes, fault=None):
     failed = root / 'failed'
     with stop_writes(maintenance):
         with offline(control) as db:
-            assert db.execute('PRAGMA user_version').fetchone() == (8,)
+            assert db.execute('PRAGMA user_version').fetchone() == (9,)
         observed = records(data, tenant)
         frozen = tree(data)
         audit = tree(maintenance)
@@ -423,7 +423,7 @@ def exercise(root, stable, candidate, legacy, writes, fault=None):
         guest_enabled=not writes,
         restored_version=source_version,
         final_files=len(final),
-        control_version_at_failure=8,
+        control_version_at_failure=9,
         failed_tree_unchanged=True,
         verified_files=final,
     )
@@ -433,8 +433,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--stable', type=Path, required=True)
-    parser.add_argument('--legacy', type=Path, help='Pre-maintenance v1 CLI. Omit when --stable is v2 through v7.')
-    parser.add_argument('--fault', type=Path, help='Optional precommit exit build for v2 through v7.')
+    parser.add_argument('--legacy', type=Path, help='Pre-maintenance v1 CLI. Omit when --stable is v2 through v8.')
+    parser.add_argument('--fault', type=Path, help='Optional precommit exit build for v2 through v8.')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='sag-rollback-') as tmp:
         root = Path(tmp)

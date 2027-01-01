@@ -112,6 +112,30 @@ async function main(browser){
  assert.equal(await client.locator('.application-id').textContent(),(await registered.json()).id);
  await button(admin,'隐藏').click();
  await admin.locator('.access code').waitFor({state:'detached'});
+ const policy=client.locator('.policy');
+ const rate=policy.locator('[name=rate]');
+ const minutes=policy.locator('[name=minutes]');
+ assert.equal(await rate.inputValue(),'0');
+ assert.equal(await minutes.inputValue(),'10');
+ for(const [field,invalid] of [[rate,'-1'],[rate,'1.5'],[minutes,'0'],[minutes,'721']]){
+  await field.fill(invalid);
+  assert(!await field.evaluate(el=>el.checkValidity()));
+ }
+ await rate.fill('240');
+ await minutes.fill('15');
+ await admin.setViewportSize({width:360,height:800});
+ assert(await policy.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+ await button(policy,'保存策略').click();
+ await policy.getByText('策略已保存').waitFor();
+ assert.equal(await admin.locator('.access code').count(),0);
+ await admin.setViewportSize({width:1200,height:800});
+ await button(nav,'应用授权').click();
+ await button(admin,'查看申请').waitFor();
+ await button(nav,'应用管理').click();
+ assert.equal(await rate.inputValue(),'240');
+ assert.equal(await minutes.inputValue(),'15');
+ if(screens&&!declined)await policy.screenshot({path:path.join(screens,'enterprise-policy.png'),animations:'disabled'});
+ console.log('PASS application policy defaults, bounds, narrow screen, save, reload and secret hidden');
  await button(nav,'应用授权').click();
  const row=admin.locator('.access article').filter({hasText:demoName});
  await button(row,'启用').click();
@@ -205,6 +229,7 @@ async function main(browser){
  assert.equal(await page.evaluate(()=>sessionStorage.getItem('sag.delegation.request')),null);
  page.off('request',observe);
  console.log('PASS employee review link, fragment removed, no automatic approval');
+ await approval.getByText('委托有效期 · 10 分钟').waitFor();
  const [callback]=await Promise.all([page.waitForResponse(r=>r.url().startsWith(business+'/return?')),button(page,'同意并返回应用').click()]);
  assert.equal(callback.status(),200);
  assert.deepEqual(await callback.json(),{approved:true});
@@ -262,6 +287,7 @@ async function main(browser){
   const menu=en.locator('.management nav');
   const appRow=en.locator('.access article').filter({hasText:demoName});
   await button(menu,'Applications').click();
+  await appRow.locator('.policy').screenshot({path:path.join(screens,'enterprise-policy-en.png'),animations:'disabled'});
   await button(appRow,'Re-enable with new secret').click();
   await button(en,'Hide').click();
   await button(menu,'Application access').click();

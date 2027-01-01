@@ -401,6 +401,7 @@ def exercise(root, cli):
         db.execute('INSERT INTO access_bindings VALUES(?,?,?,?)', ('https://id.invalid','offline-test-subject',owner,str(uuid4())))
         db.execute('INSERT INTO access_apps(id,name,purpose,callback,digest) VALUES(?,?,?,?,?)',
                    (app,'fixture','identity test','https://app.invalid/return',secrets.token_hex(32)))
+        db.execute('INSERT INTO access_policies VALUES(?,240,15)', (app,))
         db.execute('INSERT INTO access_enables VALUES(?,?,?)', (activation,app,tenant))
         db.execute('INSERT INTO access_mapping_mode VALUES(?)', (activation,))
         db.execute('INSERT INTO access_mappings VALUES(?,?,?,?)', (mapping,activation,'offline-external-id',boss))
@@ -598,9 +599,10 @@ def exercise(root, cli):
             assert not key_path.exists()
             for table in ('identity_settings','access_mapping_mode','access_mappings','access_bindings','access_enables'):
                 assert not db.execute('SELECT 1 FROM ' + table).fetchone()
+            assert db.execute('SELECT * FROM access_policies').fetchall() == [(app, 240, 15)]
             assert not db.execute('SELECT 1 FROM access_apps WHERE digest IS NOT NULL').fetchone()
             assert db.execute("SELECT count(*) FROM audit_logs WHERE action='restore_identity_reset'").fetchone() == (1,)
-            print('PASS v8 review preserves department download policies, excludes instance key and clears identity and mapping data')
+            print('PASS v9 review preserves department download policies, excludes instance key and clears identity and mapping data')
             assert dict(db.execute("SELECT id,version FROM folder_shares WHERE state='revoked'")) == {shared:3,waiting:2}
             assert not db.execute('SELECT 1 FROM folder_share_scope').fetchone()
             assert {r[0] for r in db.execute("SELECT resource_id FROM audit_logs WHERE action='restore_folder_share_revoked'")} == {shared,waiting}

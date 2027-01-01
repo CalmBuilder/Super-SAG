@@ -247,7 +247,7 @@ def database(work, name):
 
 
 def check_control_schema(db, version):
-    require(version in (1, 2, 3, 4, 5, 6, 7, 8), '控制库版本不匹配')
+    require(version in (1, 2, 3, 4, 5, 6, 7, 8, 9), '控制库版本不匹配')
     access = [sql for sql, in db.execute(
         "SELECT sql FROM sqlite_schema WHERE name GLOB 'access_*' OR name GLOB 'identity_*' ORDER BY name")]
     if version < 7:
@@ -255,7 +255,8 @@ def check_control_schema(db, version):
     else:
         signature = hashlib.sha256('\n'.join(' '.join(sql.split()) for sql in access).encode()).hexdigest()
         expected = ('72ced0915037e3f360ad72167ec66ada7af6b0267ba61eca847d2850471114e8' if version == 7
-                    else '0fac60805ede2f4ab9fc1f427128457bd2b5c0c668416b6918aff8b687e54f6b')
+                    else '0fac60805ede2f4ab9fc1f427128457bd2b5c0c668416b6918aff8b687e54f6b' if version == 8
+                    else '64c39dbcc1ba9f6fa6977d7e8dec123389f2c036bbd343365475fbb8d391d149')
         require(signature == expected, '应用接入结构不匹配')
         require(not db.execute("PRAGMA foreign_key_check").fetchone(), '应用接入关联检查失败')
         if version >= 8:
@@ -277,8 +278,8 @@ def check_control_schema(db, version):
  LEFT JOIN sessions s ON s.digest=g.session
  WHERE m.tenant_id!=e.tenant OR p.enabled!=e.id OR m.user_id!=s.user_id
  OR (g.scope_version=s.scope_version AND (s.tenant_id IS NOT e.tenant OR s.member_id IS NOT g.member))
- OR length(g.snapshot)!=64 OR length(g.challenge)!=43 OR g.calls NOT BETWEEN 0 AND 60
- OR g.chars NOT BETWEEN 0 AND 8192 OR length(g.token)!=64 OR length(g.code)!=64
+ OR length(g.snapshot)!=64 OR length(g.challenge)!=43 OR typeof(g.calls)!='integer' OR g.calls<0
+ OR typeof(g.chars)!='integer' OR g.chars<0 OR length(g.token)!=64 OR length(g.code)!=64
  UNION ALL SELECT 1 FROM access_permits p JOIN access_enables e ON e.id=p.enabled
  LEFT JOIN folder_shares f ON f.id=p.share
  WHERE (p.share='' AND (p.source!=e.tenant OR p.receiver!='' OR p.share_version!=0))

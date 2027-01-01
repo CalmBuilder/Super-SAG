@@ -662,7 +662,7 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
             )
             edges.limits(db, f, source, app1["id"], grant, machine, shared_scope, search, uid, check, summary)
             passed(
-                "T3/T5/T6 distinct file ranks, UTF-8 excerpts, character budgets, eight concurrent callers and minute reset"
+                "T3/T5/T6 distinct file ranks, complete UTF-8 excerpts, former thresholds, eight concurrent callers and minute reset"
             )
         # Hold the exchange at the IdP and sign in locally in the same browser.
         racing = http.cookiejar.CookieJar()
@@ -718,28 +718,66 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
         machine(last, "knowledge/search", {"query": query, "scope_id": shared_scope}, 503)
         db.execute("DROP TRIGGER deny_audit")
         assert not db.execute("SELECT 1 FROM access_evidence WHERE flow=?", [g["grant_id"]]).fetchone()
-        quota_eid = search(last, shared_scope)[0]["evidence_id"]
-        db.execute("UPDATE access_flows SET chars=8192 WHERE id=?", [g["grant_id"]])
-        machine(last, "knowledge/evidence", {"evidence_id": quota_eid}, 429)
-        # Exercise the other quota independently, away from the minute boundary.
-        while time.time() % 60 > 58:
+        eid = search(last, shared_scope)[0]["evidence_id"]
+        def settings():
+            return next(x for x in f.call("platform/apps") if x["id"] == app1["id"])
+
+        def policy(rate, minutes, status=200, actor=f, version=None):
+            result = actor.call("platform/apps", dict(action="policy", app=app1["id"],
+                version=version or settings()["version"], rate_limit_per_minute=rate, token_minutes=minutes), status)
+            if status == 200:
+                assert result["secret"] is None
+                row = settings()
+                assert (row["rate_limit_per_minute"], row["token_minutes"]) == (rate, minutes)
+
+        assert settings()["rate_limit_per_minute"] == 0 and settings()["token_minutes"] == 10
+        for minutes in (0, 721):
+            policy(1, minutes, 400)
+        for invalid_rate in (-1, 0.5, 4294967296):
+            policy(invalid_rate, 10, 400)
+        policy(1, 1, 403, actor=e)
+        block_audit("application_policy_updated")
+        policy(1, 1, 503)
+        db.execute("DROP TRIGGER deny_audit")
+        assert settings()["version"] == 1
+        waiting = start()[0]
+        code, v = approve()
+        old_expiry = machine(last, "me")["expires"]
+        policy(4294967295, 720)
+        policy(0, 1, 409, version=1)
+        e.call("access", {"action":"preview","request_id":waiting}, 404)
+        exchange(code, v, status=401)
+        assert machine(last, "me")["expires"] == old_expiry
+        assert e.call("access", {"action":"preview","request_id":start()[0]})["token_minutes"] == 720
+        assert exchange(*approve())["expires_in"] == 43200
+        policy(0, 1)
+        assert exchange(*approve())["expires_in"] == 60
+        policy(0, 10)
+        mcp_token = grant("mcp")
+        # Cross both historical character thresholds on the same authorized read.
+        while time.time() % 60 > 55:
             time.sleep(0.1)
-        db.execute("UPDATE access_flows SET chars=0 WHERE id=?", [g["grant_id"]])
-        db.execute(
-            "UPDATE access_apps SET chars=32768,minute=? WHERE id=?", [int(time.time()) // 60, app1["id"]]
-        )
-        machine(last, "knowledge/evidence", {"evidence_id": quota_eid}, 429)
-        db.execute("UPDATE access_apps SET chars=0,calls=120 WHERE id=?", [app1["id"]])
-        machine(last, "me", status=429)
-        db.execute("UPDATE access_apps SET calls=0 WHERE id=?", [app1["id"]])
-        db.execute("UPDATE access_flows SET calls=59 WHERE id=?", [g["grant_id"]])
-        with ThreadPoolExecutor(2) as pool:
-            replies = list(pool.map(lambda _: machine(last, "me", status=(200, 429)), range(2)))
+        db.execute("UPDATE access_flows SET chars=8192,calls=60 WHERE id=?", [g["grant_id"]])
+        db.execute("UPDATE access_apps SET chars=32768,calls=120,minute=unixepoch()/60 WHERE id=?", [app1["id"]])
+        assert machine(last, "knowledge/evidence", {"evidence_id": eid})["content"]
+        policy(122, 10)
+        with ThreadPoolExecutor(8) as pool:
+            replies = list(pool.map(lambda _: machine(last, "me", status=(200, 429)), range(8)))
         assert sum("grant_id" in row for row in replies) == 1
+        start(status=429)
+        machine(mcp_token, "mcp", {"jsonrpc":"2.0", "id":79, "method":"tools/call",
+                "params":{"name":"knowledge_scopes","arguments":{}}}, 429)
+        assert machine(mcp_token, "delegation/revoke", {})["revoked"]
+        db.execute("UPDATE access_apps SET minute=minute-1 WHERE id=?", [app1["id"]])
+        machine(last, "me")
+        policy(1, 10)
+        machine(last, "me", status=429)
+        policy(0, 10)
+        machine(last, "me")
         db.execute("UPDATE access_flows SET expires=0 WHERE id=?", [g["grant_id"]])
         machine(last, "me", status=401)
         passed(
-            "T5/T7 audit failure rolls back issuance and search, token and app quotas, one final slot, expired token denied"
+            "T5/T7 audit failure rolls back issuance and search, per-app policy, grant lifetime, old limits removed, one final slot, expired token denied"
         )
 
         if args.boundaries:
@@ -992,7 +1030,7 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
         assert not db.execute("SELECT 1 FROM audit_logs WHERE resource_id=?", [external]).fetchone()
         passed("D exact employee lookup, first mapping, conflicts, audience, revoke and remap, legacy isolation")
 
-        # Restore a copy of an active v8 control database with binding, token, evidence, code and pending flow.
+        # Restore a copy of an active v9 control database with binding, token, evidence, code and pending flow.
         import enterprise_review as review
 
         current = grant(scope=local_scope)
@@ -1020,10 +1058,10 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
                 "access_apps",
             ]
         )
-        review.b.check_control_schema(snapshot, 8)
+        review.b.check_control_schema(snapshot, 9)
         snapshot.execute("UPDATE access_mappings SET member=? WHERE id=?", [f.state["member_id"], renewed])
         try:
-            review.b.check_control_schema(snapshot, 8)
+            review.b.check_control_schema(snapshot, 9)
         except review.b.BackupError as exc:
             assert "映射" in str(exc)
         else:
@@ -1037,7 +1075,7 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
             "UPDATE access_evidence SET flow=(SELECT id FROM access_flows WHERE session IS NULL LIMIT 1)"
         )
         try:
-            review.b.check_control_schema(snapshot, 8)
+            review.b.check_control_schema(snapshot, 9)
         except review.b.BackupError as exc:
             assert "证据" in str(exc)
         else:
@@ -1045,7 +1083,7 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
         snapshot.rollback()
         snapshot.execute("UPDATE access_evidence SET proof='{}'")
         try:
-            review.b.check_control_schema(snapshot, 8)
+            review.b.check_control_schema(snapshot, 9)
         except review.b.BackupError as exc:
             assert "证据" in str(exc)
         else:
@@ -1081,7 +1119,7 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
         assert not snapshot.execute("PRAGMA foreign_key_check").fetchone()
         snapshot.close()
         passed(
-            "T7 v8 offline review rollback and retry clears bindings, secrets, sessions, approvals and evidence"
+            "T7 v9 offline review rollback and retry clears bindings, secrets, sessions, approvals and evidence"
         )
 
         switcher = User("owner").choose(tech)
@@ -1099,7 +1137,7 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
         )
 
         t.call("access", {"action": "disable", "enabled": enable})
-        t.call("access", {"action": "enable", "app": app1["id"], "version": 1})
+        t.call("access", {"action": "enable", "app": app1["id"], "version": settings()["version"]})
         machine(current, "me", status=401)
         start(status=403)
         old = app
@@ -1108,11 +1146,11 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
         e.call("access", {"action": "revoke", "grant_id": machine(holder, "me")["grant_id"]})
         machine(holder, "me", status=401)
         holder = grant(scope=local_scope)
-        app = f.call("platform/apps", {"action": "rotate", "app": app1["id"], "version": 1})["secret"]
+        app = f.call("platform/apps", {"action": "rotate", "app": app1["id"], "version": settings()["version"]})["secret"]
         machine(holder, "me", status=401)
         start(key=old, status=401)
         start(status=403)
-        f.call("platform/apps", {"action": "stop", "app": app1["id"], "version": 2})
+        f.call("platform/apps", {"action": "stop", "app": app1["id"], "version": settings()["version"]})
         start(status=401)
 
         def set_active(enabled):

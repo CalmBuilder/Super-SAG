@@ -3,7 +3,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 
 pub(super) const DDL: &str = include_str!("../control.sql");
-pub(super) const VERSION: i64 = 8;
+pub(super) const VERSION: i64 = 9;
 
 // Share the constraint and default between new installations and offline upgrades.
 fn download_column() -> &'static str {
@@ -30,6 +30,10 @@ fn access_ddl() -> &'static str {
 
 fn identity_ddl() -> &'static str {
     &DDL[DDL.find("CREATE TABLE IF NOT EXISTS identity_settings (").unwrap()..]
+}
+
+fn policy_ddl() -> &'static str {
+    &DDL[DDL.find("CREATE TABLE IF NOT EXISTS access_policies (").unwrap()..]
 }
 
 // check_organizations matches every expected statement. Also reject extra access
@@ -110,8 +114,8 @@ pub(super) fn check(db: &Connection) -> Result<()> {
  LEFT JOIN sessions s ON s.digest=g.session
  WHERE m.tenant_id!=e.tenant OR p.enabled!=e.id OR m.user_id!=s.user_id
  OR (g.scope_version=s.scope_version AND (s.tenant_id IS NOT e.tenant OR s.member_id IS NOT g.member))
- OR length(g.snapshot)!=64 OR length(g.challenge)!=43 OR g.calls NOT BETWEEN 0 AND 60
- OR g.chars NOT BETWEEN 0 AND 8192 OR length(g.token)!=64 OR length(g.code)!=64
+ OR length(g.snapshot)!=64 OR length(g.challenge)!=43 OR typeof(g.calls)!='integer' OR g.calls<0
+ OR typeof(g.chars)!='integer' OR g.chars<0 OR length(g.token)!=64 OR length(g.code)!=64
  UNION ALL SELECT 1 FROM access_permits p JOIN access_enables e ON e.id=p.enabled
  LEFT JOIN folder_shares f ON f.id=p.share
  WHERE (p.share='' AND (p.source!=e.tenant OR p.receiver!='' OR p.share_version!=0))
@@ -172,7 +176,7 @@ pub(super) fn check(db: &Connection) -> Result<()> {
         "SELECT a.stage,a.source,s.was_active,s.previous_auto_sync,r.reason
         FROM audit_logs a,enterprise_job_suspensions s,enterprise_job_stop_reasons r LIMIT 0",
     )
-    .context("企业控制库版本 8 结构不完整")?;
+    .context("企业控制库版本 9 结构不完整")?;
     let generation: i64 = db.query_row(
         "SELECT generation FROM audit_retention WHERE id=1",
         [],
@@ -278,13 +282,17 @@ mod linux {
             tx.commit()?;
             return Ok(false);
         }
-        ensure!(matches!(version, 1..=7), "企业控制库版本不兼容");
-        if version == 7 {
+        ensure!(matches!(version, 1..=8), "企业控制库版本不兼容");
+        if version == 8 {
+            check_access_objects(&tx, access_ddl().strip_suffix(policy_ddl()).unwrap())?;
+        } else if version == 7 {
             check_access_objects(&tx, access_ddl().strip_suffix(identity_ddl()).unwrap())?;
         } else {
             check_access_objects(&tx, "")?;
         }
-        if version == 7 {
+        if version == 8 {
+            check_organizations(&tx, organization_ddl().strip_suffix(policy_ddl()).unwrap())?;
+        } else if version == 7 {
             check_organizations(&tx, organization_ddl().strip_suffix(identity_ddl()).unwrap())?;
         } else if version == 6 {
             check_organizations(&tx, organization_ddl().strip_suffix(access_ddl()).unwrap())?;

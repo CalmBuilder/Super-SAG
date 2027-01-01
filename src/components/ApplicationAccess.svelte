@@ -6,10 +6,10 @@
  export let session:EnterpriseSession;
  export let platform=false;
  export let request_id='';
- type App={id:string;app:string;name:string;purpose:string;callback:string;active:number;enabled:string|null;version:number;mapping_required:boolean};
+ type App={rate_limit_per_minute:number;token_minutes:number;id:string;app:string;name:string;purpose:string;callback:string;active:number;enabled:string|null;version:number;mapping_required:boolean};
  type Choice={choice:string;name:string;app:string;purpose:string;recipient:string;folder:string;share:string;organization:string;models:string};
  type Rights={evidence:boolean;save:boolean;target:string;name:string};
- type Preview={name:string;purpose:string;request_id:string;snapshot:string;callback:string;audience:string;scopes:(Rights & {scope_id:string;source:string;organization:string})[]};
+ type Preview={token_minutes:number;name:string;purpose:string;request_id:string;snapshot:string;callback:string;audience:string;scopes:(Rights & {scope_id:string;source:string;organization:string})[]};
  type Panel={apps:App[];mappings:Mapping[];choices:Choice[];permits:(Rights & {id:string;folder:string;app:string;recipient:string;restricted?:boolean})[];grants:(Rights & {id:string;scope_id:string;organization:string;source:string;title:string;audience:string;expires:number})[]};
  let apps:App[]=[], data:Panel|undefined, preview:Preview|undefined;
  let auth={enabled:false,bound:false}, password='',requestText=request_id,secret='',error='',busy=false;
@@ -19,7 +19,7 @@
  $: selected=data?.choices.find(c=>c.choice===choice);
  const run=async(fn:()=>Promise<void>)=>{
   if(busy)return;
-  busy=true;error='';secret='';
+  busy=true;error='';secret='';saved='';
   try{await fn()}catch(e){error=e instanceof Error?$t(e.message):$t('操作失败')}finally{busy=false;password=''}
  };
  async function refresh(){
@@ -41,6 +41,17 @@
   await refresh();
   if(request_id&&!platform)await inspect();
  })});
+ let saved='';
+ function policy(a:App,form:HTMLFormElement){
+  const values=new FormData(form);
+  const minutes=Number(values.get('minutes'));
+  if(minutes!==a.token_minutes&&!confirm(en?'Changing the lifetime cancels pending requests and unused codes. Issued tokens keep their original expiry. Continue?':'修改有效期会取消待确认的申请和未兑换的授权码。已签发令牌保留原到期时间。继续保存？'))return;
+  void run(async()=>{
+   await api('platform/apps',{action:'policy',app:a.id,version:a.version,rate_limit_per_minute:Number(values.get('rate')),token_minutes:minutes});
+   await refresh();
+   saved=a.id;
+  })
+ }
  function update(body:object,warning=false){
   if(warning&&!confirm(en?'Revoke access immediately? Existing grants will stop working.':'立即撤销访问权限？现有委托将失效。'))return;
   void run(async()=>{
@@ -82,9 +93,18 @@
    </form>
    {#if secret}<div role="status">{en?'Copy once to the application backend.':'密钥仅显示一次，请交给应用后端保管。'}<code>{secret}</code>
     <button onclick={()=>secret=''}>{en?'Hide':'隐藏'}</button></div>{/if}
-   {#each apps as a}
+   {#each apps as a (a.id+":"+a.version)}
     <article><strong>{a.name}</strong><p>{a.purpose} · {a.callback}</p>
      <p>{en?'Application ID':'应用 ID'} <span class="application-id">{a.id}</span></p>
+     <div class="policy">
+      <form oninput={()=>saved=''} onsubmit={e=>{e.preventDefault();policy(a,e.currentTarget)}}>
+       <label>{en?'Requests per minute':'每分钟请求上限'}<input required name="rate" type="number" min="0" max="4294967295" step="1" value={a.rate_limit_per_minute}/></label>
+       <label>{en?'Grant lifetime (minutes)':'委托有效期（分钟）'}<input required name="minutes" type="number" min="1" max="720" step="1" value={a.token_minutes}/></label>
+       <button class="primary">{en?'Save policy':'保存策略'}</button>
+      </form>
+      <p>{en?'0 allows unlimited requests. REST and MCP share the same count. New grants can last 1–720 minutes and end when the employee session ends.':'请求上限填 0 表示不限，REST 和 MCP 共同计数。新委托有效期可填 1–720 分钟，员工会话结束时提前失效。'}</p>
+      {#if saved===a.id}<p role="status">{en?'Policy saved':'策略已保存'}</p>{/if}
+     </div>
      <button onclick={()=>update({action:'rotate',app:a.id,version:a.version},true)}>{a.active?(en?'Rotate secret':'轮换密钥'):(en?'Re-enable with new secret':'重新启用并换密钥')}</button>
      {#if a.active}<button onclick={()=>update({action:'stop',app:a.id,version:a.version},true)}>{en?'Stop':'停用'}</button>{/if}
     </article>
@@ -103,7 +123,7 @@
   {/if}
   <section>
    <h3>{en?'Review a request':'确认委托申请'}</h3>
-   <p>{en?'Open the link from your application or enter its request ID. Review the source and permitted uses before approving one directory for 10 minutes.':'打开业务应用提供的链接，或输入申请编号。请核对来源和用途，每次只授权一个目录，有效期 10 分钟。'}</p>
+   <p>{en?'Open the link from your application or enter its request ID. Review the source and permitted uses before approving one directory.':'打开业务应用提供的链接，或输入申请编号。请核对来源和用途，每次只授权一个目录。'}</p>
    <form onsubmit={e=>{e.preventDefault();void run(inspect)}}>
     <input aria-label={en?'Request ID':'申请编号'} placeholder={en?'Request ID':'申请编号'} required bind:value={requestText} oninput={()=>preview=undefined}/>
     <button>{en?'Review':'查看申请'}</button>
@@ -111,6 +131,7 @@
    {#if preview}
     {@const p=preview}
     <article bind:this={review} tabindex="-1"><strong>{p.name} · {p.audience.toUpperCase()}</strong><p>{p.purpose} · {p.callback}</p>
+     <p>{en?'Grant lifetime':'委托有效期'} · {p.token_minutes} {en?'min':'分钟'}</p>
      {#each p.scopes as s}
       <p>{s.source} / {s.name} · {s.organization} · {s.scope_id.slice(0,8)} · {rights(s,en)}</p>
       <button class="primary" onclick={()=>approve(p,s.scope_id)}>{en?'Approve and return':'同意并返回应用'}</button>
@@ -192,5 +213,10 @@
  button:hover{border-color:currentColor}
  button.primary{background:var(--color-ink);color:var(--color-paper)}
  code{display:block;user-select:all}
+ .policy{display:grid;gap:8px;padding:12px;border:1px solid var(--color-rule);border-radius:10px;min-width:0}
+ .policy form{align-items:end;gap:12px}
+ .policy label{display:grid;font-size:13px;min-width:0;flex:1 1 160px}
+ .policy input[type=number]{width:100%;font-variant-numeric:tabular-nums}
+ .policy [role=status]{font-weight:600}
  .application-id{font:13px var(--font-mono);user-select:all}
 </style>

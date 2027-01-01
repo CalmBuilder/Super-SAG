@@ -348,9 +348,8 @@ pub(crate) fn execute(
                         .body
                         .get(proof.start..proof.end)
                         .ok_or_else(control::stale)?;
-                    let content: String = text.chars().take(1024).collect();
-                    chars = content.chars().count();
-                    result = json!({"evidence_id":id,"content":content,"revision":proof.revision,"sha256":proof.original,"indexed_sha256":proof.indexed,"start_line":proof.line,"truncated":text.len()!=content.len()});
+                    chars = text.chars().count();
+                    result = json!({"evidence_id":id,"content":text,"revision":proof.revision,"sha256":proof.original,"indexed_sha256":proof.indexed,"start_line":proof.line,"truncated":false});
                 }
             }
             result

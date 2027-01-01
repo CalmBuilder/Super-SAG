@@ -338,18 +338,33 @@ def limits(db, owner, folder, app_id, grant, machine, scope, search, uid, check,
     doc = ("RankLimit4455 UniqueToken" + values[0]["name"][5:-3].zfill(2) + " ").ljust(1900, "字")
     assert hashlib.sha256(doc.encode()).hexdigest() == proof["original"]
     summary["hit_cap"] = [v["name"] for v in values]
-    for length in (1, 1023, 1024, 1025):
+    # Use real, unmodified search results first. Check REST and MCP against
+    # the indexed range, then exercise sustained reads on a single grant.
+    expected = doc.encode()[original["start"]:original["end"]].decode()
+    assert expected and read()["content"] == expected
+    tool = machine(m, "mcp", {
+        "id": 78, "jsonrpc": "2.0", "method": "tools/call", "params": {
+            "name": "knowledge_evidence", "arguments": {"evidence_id": other[0]["evidence_id"]},
+        },
+    })["result"]["structuredContent"]
+    assert tool["content"] == expected and tool["truncated"] is False
+    for _ in range(121):
+        result = read()
+        assert result["content"] == expected and result["truncated"] is False
+    summary["repeated_reads"] = {"requests": 121, "characters": 121 * len(expected)}
+    print("PASS 121 consecutive evidence reads on one grant, characters:", 121 * len(expected))
+    for length in (1, 1023, 1024, 1025, len(doc)):
         proof.update(start=0, end=len(doc[:length].encode()))
         db.execute("update access_evidence set proof=? where id=?", [json.dumps(proof), evidence])
         result = read()
-        assert result["content"] == doc[: min(1024, length)]
-        assert result["truncated"] == (length > 1024)
+        assert result["content"] == doc[:length]
+        assert result["truncated"] is False
     proof.update(end=len(doc[:1025].encode()) - 1)
     db.execute("update access_evidence set proof=? where id=?", [json.dumps(proof), evidence])
     read(409)
     db.execute("update access_evidence set proof=? where id=?", [json.dumps(original), evidence])
     length = len(read()["content"])
-    assert 0 < length <= 1024
+    assert 0 < length <= len(doc)
 
     def stats():
         return db.execute(
@@ -371,18 +386,16 @@ def limits(db, owner, folder, app_id, grant, machine, scope, search, uid, check,
             left = (8192 if level == 0 else 32768) - length - gap
             reset(0, left if not level else 0, 0, left if level else 0)
             prev = stats()
-            read(429 if gap < 0 else 200)
-            assert stats() == (prev if gap < 0 else (1, prev[1] + length, 1, prev[3] + length))
-    for level in (0, 1):
-        reset(0 if level else 58, 0, 118 if level else 0, 0)
-        machine(key, "me")
-        with ThreadPoolExecutor(8) as pool:
-            results = list(pool.map(lambda _: machine(key, "me", status=(200, 429)), range(8)))
-        assert sum("grant_id" in r for r in results) == 1
-        assert stats() == ((2, 0, 120, 0) if level else (60, 0, 2, 0))
+            read()
+            assert stats() == (1, prev[1] + length, 1, prev[3] + length)
+    reset(58, 0, 118, 0)
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda _: machine(key, "me"), range(8)))
+    assert all("grant_id" in r for r in results)
+    assert stats() == (66, 0, 126, 0)
     db.execute("update access_apps set minute=minute-1 where id=?", [app_id])
     machine(key, "me")
-    assert stats() == (3, 0, 1, 0)
+    assert stats() == (67, 0, 1, 0)
     assert not db.execute("PRAGMA foreign_key_check").fetchall()
 
 
@@ -391,7 +404,7 @@ def restore(snapshot, review):
         snapshot.execute("BEGIN")
         try:
             assert snapshot.execute(statement).rowcount
-            review.b.check_control_schema(snapshot, 8)
+            review.b.check_control_schema(snapshot, 9)
         except review.b.BackupError:
             pass
         else:
@@ -399,8 +412,11 @@ def restore(snapshot, review):
         finally:
             snapshot.rollback()
 
-    for col, maximum in (("chars", 8192), ("calls", 60)):
-        for n in (-1, maximum + 1):
+    snapshot.execute("UPDATE access_flows SET calls=1001,chars=100000")
+    review.b.check_control_schema(snapshot, 9)
+    snapshot.rollback()
+    for col in ("chars", "calls"):
+        for n in (-1, 1.5):
             rejects(f"update access_flows set {col}={n}")
     for field, bad in (
         ("start", -1),
@@ -423,7 +439,7 @@ def restore(snapshot, review):
             raise AssertionError(statement)
         finally:
             snapshot.rollback()
-    review.b.check_control_schema(snapshot, 8)
+    review.b.check_control_schema(snapshot, 9)
 
 
 def real_expiry(db, fixture, grant, approve, exchange, machine, start, employee, begin, navigate, sessions):
