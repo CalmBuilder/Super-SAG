@@ -3,7 +3,7 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::Connection;
 
 pub(super) const DDL: &str = include_str!("../control.sql");
-pub(super) const VERSION: i64 = 6;
+pub(super) const VERSION: i64 = 7;
 
 // Share the constraint and default between new installations and offline upgrades.
 fn download_column() -> &'static str {
@@ -68,6 +68,35 @@ fn check_organizations(db: &Connection, ddl: &str) -> Result<()> {
 
 pub(super) fn check(db: &Connection) -> Result<()> {
     check_organizations(db, organization_ddl())?;
+    ensure!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?, "控制库关联无效");
+    // Keep the same checks in the standalone backup verifier. Old, invalidated
+    // sessions may have switched department. An active version must still match.
+    ensure!(!db.prepare("SELECT 1 FROM access_flows g
+ JOIN access_enables e ON e.id=g.enabled
+ JOIN tenant_members m ON m.id=g.member
+ LEFT JOIN access_permits p ON p.id=g.permit
+ LEFT JOIN sessions s ON s.digest=g.session
+ WHERE m.tenant_id!=e.tenant OR p.enabled!=e.id OR m.user_id!=s.user_id
+ OR (g.scope_version=s.scope_version AND (s.tenant_id IS NOT e.tenant OR s.member_id IS NOT g.member))
+ OR length(g.snapshot)!=64 OR length(g.challenge)!=43 OR g.calls NOT BETWEEN 0 AND 60
+ OR g.chars NOT BETWEEN 0 AND 8192 OR length(g.token)!=64 OR length(g.code)!=64
+ UNION ALL SELECT 1 FROM access_permits p JOIN access_enables e ON e.id=p.enabled
+ LEFT JOIN folder_shares f ON f.id=p.share
+ WHERE (p.share='' AND (p.source!=e.tenant OR p.receiver!='' OR p.share_version!=0))
+ OR (p.share!='' AND (p.source=e.tenant OR p.receiver='' OR p.share_version<1 OR f.id IS NULL
+ OR f.source_tenant_id!=p.source OR f.folder_id!=p.folder))
+ OR (p.target!='' AND (NOT json_valid(p.target) OR json_type(p.target,'$.model') IS NOT 'text'
+ OR json_type(p.target,'$.url') IS NOT 'text' OR json_type(p.target,'$.proxy') IS NOT 'text'))
+ UNION ALL SELECT 1 FROM access_evidence v JOIN access_flows g ON g.id=v.flow
+ LEFT JOIN access_permits p ON p.id=g.permit
+ WHERE g.token IS NULL OR p.id IS NULL OR p.evidence!=1 OR NOT json_valid(v.proof)
+ OR json_type(v.proof,'$.file') IS NOT 'text'
+ OR json_type(v.proof,'$.revision') IS NOT 'integer' OR json_extract(v.proof,'$.revision')<1
+ OR length(json_extract(v.proof,'$.original')) IS NOT 64 OR length(json_extract(v.proof,'$.indexed')) IS NOT 64
+ OR json_type(v.proof,'$.start') IS NOT 'integer' OR json_extract(v.proof,'$.start')<0
+ OR json_type(v.proof,'$.end') IS NOT 'integer' OR json_extract(v.proof,'$.end')<json_extract(v.proof,'$.start')
+ OR json_type(v.proof,'$.line') IS NOT 'integer'
+ LIMIT 1")?.exists([])?, "授权链或知识证据无效");
     ensure!(
         !db.prepare("SELECT 1 FROM folder_shares s WHERE s.state!='revoked' AND (
             NOT EXISTS (SELECT 1 FROM organization_tenant_members m WHERE m.id=s.source_membership_id
@@ -111,7 +140,7 @@ pub(super) fn check(db: &Connection) -> Result<()> {
         "SELECT a.stage,a.source,s.was_active,s.previous_auto_sync,r.reason
         FROM audit_logs a,enterprise_job_suspensions s,enterprise_job_stop_reasons r LIMIT 0",
     )
-    .context("企业控制库版本 6 结构不完整")?;
+    .context("企业控制库版本 7 结构不完整")?;
     let generation: i64 = db.query_row(
         "SELECT generation FROM audit_retention WHERE id=1",
         [],
@@ -217,10 +246,14 @@ mod linux {
             tx.commit()?;
             return Ok(false);
         }
-        ensure!(matches!(version, 1..=5), "企业控制库版本不兼容");
-        if version == 5 {
+        ensure!(matches!(version, 1..=6), "企业控制库版本不兼容");
+        let identity = &DDL[DDL.find("CREATE TABLE IF NOT EXISTS access_bindings (").unwrap()..];
+        ensure!(!tx.prepare("SELECT 1 FROM sqlite_schema WHERE name GLOB 'access_*'")?.exists([])?, "旧库含未知接入授权");
+        if version == 6 {
+            check_organizations(&tx, organization_ddl().strip_suffix(identity).unwrap())?;
+        } else if version == 5 {
             // v5 recorded read-only approvals. No earlier record grants model access.
-            let old = organization_ddl().replace("model_policy TEXT NOT NULL DEFAULT '[]'", "model_allowed INTEGER NOT NULL DEFAULT 0 CHECK(model_allowed=0)");
+            let old = organization_ddl().strip_suffix(identity).unwrap().replace("model_policy TEXT NOT NULL DEFAULT '[]'", "model_allowed INTEGER NOT NULL DEFAULT 0 CHECK(model_allowed=0)");
             check_organizations(&tx, &old)?;
             ensure!(!tx.prepare("PRAGMA foreign_key_check")?.exists([])?, "旧共享引用无效");
             tx.execute_batch("DROP INDEX folder_share_current;

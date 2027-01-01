@@ -93,7 +93,13 @@ async function browse(page){
  await button(page.locator('#workspace-sidebar'),'部门资料').click();
  await library(page).getByRole('heading',{name:'部门资料',exact:true}).waitFor();
 }
+async function writeControls(page){
+ const labels=['Upload file','Upload folder','Create folder','New document'];
+ const counts=await Promise.all(labels.map(label=>button(library(page),label).count()));
+ return labels.filter((label,i)=>counts[i]);
+}
 async function upload(page){
+ assert.deepEqual(await writeControls(page),['Upload file','Upload folder','Create folder','New document']);
  const [chooser]=await Promise.all([page.waitForEvent('filechooser'),button(library(page),'Upload file').click()]);
  const sent=page.waitForResponse(r=>new URL(r.url()).pathname==='/enterprise/upload');
  await chooser.setFiles({name:'joint.txt',mimeType:'text/plain',buffer:original});
@@ -109,7 +115,20 @@ async function readOnly(page){
  await browse(page);
  const file=button(library(page),'joint.txt');
  await file.waitFor();
- assert.equal(await button(library(page),'Upload file').count(),0);
+ const status=await page.evaluate(async folder=>{
+  const session=await (await fetch('/enterprise/session')).json();
+  const headers={'X-Sag-Tenant':session.tenant_id,'X-Sag-Scope':String(session.scope_version)};
+  const body={folder_id:folder,name:'read-only.txt',operation_id:crypto.randomUUID()};
+  const write=await fetch('/enterprise/upload?target='+encodeURIComponent(JSON.stringify(body)),{
+   method:'POST',headers:{...headers,'Content-Type':'application/octet-stream'},body:'read-only'});
+  const listing=await fetch('/enterprise/files?folder_id='+folder,{headers});
+  return [write.status,listing.status,(await listing.json()).map(f=>f.name)];
+ },folder);
+ assert.deepEqual(status,[404,200,['joint.txt']]);
+ const shown=await writeControls(page);
+ console.log('Read-only HTTP',JSON.stringify(status),'write controls',JSON.stringify(shown));
+ if(process.env.SAG_JOINT_SHOT)await library(page).screenshot({path:process.env.SAG_JOINT_SHOT});
+ assert.deepEqual(shown,[]);
  await file.click();
  const [download]=await Promise.all([page.waitForEvent('download'),button(page,'Download original').click()]);
  assert.deepEqual(fs.readFileSync(await download.path()),original);

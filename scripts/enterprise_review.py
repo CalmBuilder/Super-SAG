@@ -202,7 +202,7 @@ def replace_admin(old, ticket):
 
 
 def restore_action(db, action):
-    if db.execute('PRAGMA user_version').fetchone() in ((2,), (3,), (4,), (5,), (6,)):
+    if db.execute('PRAGMA user_version').fetchone() in ((2,), (3,), (4,), (5,), (6,), (7,)):
         return {'restore_release': 'restore_released', 'restore_review': 'restore_reviewed'}.get(
             action, action
         )
@@ -220,6 +220,11 @@ def apply(db, decisions, tables, operation, decision_hash):
             (actor, operation, restore_action(db, action), target, now),
         )
 
+    if 'access_apps' in tables:
+        for table in ('access_evidence','access_flows','access_permits','access_enables','access_bindings'):
+            db.execute('DELETE FROM ' + table)
+        db.execute('UPDATE access_apps SET digest=NULL,version=version+1')
+        audit('restore_delegations_revoked', 'all')
     if 'folder_shares' in tables:
         # A backup cannot establish whether a share was withdrawn later.
         for (kind, ident), row in decisions.items():
@@ -593,6 +598,8 @@ def check_access(db, plan, decisions):
             require(decisions['organization', oid]['decision'] == 'retain' and state == 'active'
                     and decisions['tenant', lead]['decision'] == 'retain', '牵头部门尚未恢复')
     for table, condition in [
+        ('access_bindings', '1'), ('access_enables', '1'), ('access_permits', '1'),
+        ('access_flows', '1'), ('access_evidence', '1'), ('access_apps', 'digest IS NOT NULL'),
         ('sessions', '1'),
         ('enterprise_api_keys', 'revoked_at IS NULL'),
         ('enterprise_online_jobs', "state!='disabled'"),

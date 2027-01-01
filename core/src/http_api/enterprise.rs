@@ -42,6 +42,8 @@ mod workspace;
 mod notes;
 mod explore;
 mod program;
+mod delegation;
+mod identity;
 mod cli;
 mod online;
 mod artifact;
@@ -96,6 +98,7 @@ fn session_ttl_seconds() -> Result<u32> {
 }
 
 struct Http {
+    oidc: Option<identity::Provider>,
     admission: Arc<admission::Admission>,
     metrics: Arc<operations::Metrics>,
     session_seconds: u32,
@@ -250,7 +253,9 @@ async fn serve_enterprise_inner(
             .clone()
             .unwrap_or_else(|| format!("http://{}", listener.local_addr().unwrap()))
     );
+    let base = origin.clone().unwrap_or_else(|| format!("http://{}",listener.local_addr().unwrap()));
     let http = Arc::new(Http {
+        oidc: identity::Provider::load(&base)?,
         admission: admission::Admission::new(connection_limit),
         metrics: Default::default(),
         session_seconds,
@@ -283,6 +288,11 @@ async fn serve_enterprise_inner(
                 "/enterprise/audit"|"/enterprise/platform/audit" if audit::is_export(request.uri().query().unwrap_or_default()) => "audit_export",
                 "/enterprise/jobs/resume" if request.method()==Method::POST => "job_resumed",
                 "/enterprise/login" => "login",
+                "/enterprise/auth/oidc/callback" => "oidc_login",
+                "/enterprise/auth/oidc/bind" => "oidc_bound",
+                "/enterprise/auth/oidc/unbind" => "oidc_unbound",
+                "/enterprise/platform/apps" => "application_management",
+                "/enterprise/access" => "delegation_management",
                 "/enterprise/password/change" => "password_changed",
                 "/enterprise/platform/user/reset-password" => "password_reset",
                 "/enterprise/sessions/revoke-others" => "sessions_revoked",
@@ -331,6 +341,11 @@ async fn serve_enterprise_inner(
                 events::rejection(http.control.clone(),&request_id,action,status,reauth).await;
             }
             let headers = response.headers_mut();
+            // A different login or logout supersedes any in-flight OIDC redirect.
+            if http.oidc.is_some() && headers.get_all(header::SET_COOKIE).iter()
+                .any(|h|h.to_str().is_ok_and(|s|s.starts_with(&format!("{COOKIE}=")))) {
+                headers.append(header::SET_COOKIE,identity::transaction_cookie("",https).expect("fixed cookie"));
+            }
             headers.insert("x-request-id", request_id.parse().unwrap());
             headers.insert("x-content-type-options", header::HeaderValue::from_static("nosniff"));
             headers.entry(header::CACHE_CONTROL).or_insert(header::HeaderValue::from_static("no-store"));
@@ -543,7 +558,12 @@ fn set_cookie(response: &mut HttpResponse, token: &str, secure: bool, ttl: u32) 
     response
         .headers_mut()
         .insert(header::SET_COOKIE, value.parse().expect("valid cookie"));
+
 }
+
+// The folder scope accepts 1,000 UUIDs (about 40 KiB of JSON).
+// Keep the smaller limit on endpoints that do not accept a folder list.
+const KEY_SCOPE_BODY_LIMIT: usize = 64 * 1024;
 
 pub(super) async fn body<T: serde::de::DeserializeOwned>(request: Request<Incoming>) -> Result<T> {
     body_with_limit(request, 16 * 1024).await
@@ -724,6 +744,24 @@ async fn route(
     if method == Method::GET && path == "/enterprise/health" {
         return Ok(response(StatusCode::OK, json!({"status":"ok"})));
     }
+    if let Some(provider)=&http.oidc {
+        if (method==Method::POST && matches!(path.as_str(),"/enterprise/login"|"/enterprise/logout"|"/enterprise/switch"|"/enterprise/auth/oidc/bind"|"/enterprise/auth/oidc/unbind"))
+            || (method==Method::GET && path=="/enterprise/auth/oidc/login") {
+            provider.supersede(&request)?;
+        }
+    }
+    if path=="/enterprise/auth/status" && method==Method::GET {
+        let bound=if let Some(s)=cookie(&request).and_then(|key|http.control.session(key).ok()){
+            http.control.read(|db|Ok(db.prepare("SELECT 1 FROM access_bindings WHERE user_id=?")?.exists([s.user_id])?))?
+        }else{false};
+        return Ok(response(StatusCode::OK,json!({"enabled":http.oidc.is_some(),"bound":bound})));
+    }
+    if path.starts_with("/enterprise/auth/oidc/") {
+        return identity::handle(http,request,request_id,secure).await;
+    }
+    if path == "/v1/mcp" || path=="/v1/me" || path.starts_with("/v1/me/") || path.starts_with("/v1/knowledge/") || path.starts_with("/v1/delegation/") {
+        return delegation::handle(http,request,request_id,disconnected).await;
+    }
     if is_program {
         return program::handle(http,request,local,request_id,disconnected).await;
     }
@@ -796,6 +834,8 @@ async fn route(
             control.revoke_others(&session,request_id)?
         }
         (Method::GET, "/enterprise/session") => view(control, &session)?,
+        (Method::GET, "/enterprise/platform/apps") => control::delegation::platform_access(control,&session,None,request_id,http.origin.is_some())?,
+        (Method::POST, "/enterprise/platform/apps") => control::delegation::platform_access(control,&session,Some(body(request).await?),request_id,http.origin.is_some())?,
         (Method::GET, "/enterprise/platform/users") => control.platform_users(&session)?,
         (Method::GET, "/enterprise/platform/user/handover") => {
             control.platform_handover(&session, &single_id(&request, "user_id")?)?
@@ -851,7 +891,7 @@ async fn route(
         (
             method,
             action,
-        ) if matches!(action, "/enterprise/members" | "/enterprise/member/handover" | "/enterprise/invite" | "/enterprise/member" | "/enterprise/organizations")
+        ) if matches!(action, "/enterprise/access" | "/enterprise/members" | "/enterprise/member/handover" | "/enterprise/invite" | "/enterprise/member" | "/enterprise/organizations")
             || action.starts_with("/enterprise/organizations/") => {
             let tenant = request
                 .headers()
@@ -869,6 +909,8 @@ async fn route(
             match (method, action) {
                 (_, path) if path.starts_with("/enterprise/organizations") =>
                     organizations::route(control, &caller, request, request_id).await?,
+                (Method::GET, "/enterprise/access") => control::delegation::manage(control,&caller,None,request_id)?,
+                (Method::POST, "/enterprise/access") => control::delegation::manage(control,&caller,Some(body(request).await?),request_id)?,
                 (Method::GET, "/enterprise/members") => json!(control.members(&caller)?),
                 (Method::GET, "/enterprise/member/handover") => {
                     control.member_handover(&caller, &single_id(&request, "member_id")?)?
@@ -1997,11 +2039,11 @@ async fn dispatch_library(
         }
         (Method::GET, "/enterprise/api/keys") => http.library.list_keys(&http.control,&caller)?,
         (Method::POST, "/enterprise/api/keys/create") => {
-            let input: KeyCreate = body(request).await?;
+            let input: KeyCreate = body_with_limit(request, KEY_SCOPE_BODY_LIMIT).await?;
             http.library.create_key(&http.control,&caller,input,request_id)?
         }
         (Method::POST, "/enterprise/api/keys/update") => {
-            let input: KeyUpdate = body(request).await?;
+            let input: KeyUpdate = body_with_limit(request, KEY_SCOPE_BODY_LIMIT).await?;
             http.library.update_key(&http.control,&caller,input,request_id)?;
             Value::Null
         }

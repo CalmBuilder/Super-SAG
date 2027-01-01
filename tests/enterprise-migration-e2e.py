@@ -1,4 +1,4 @@
-"""Linux C3, disposable v1 through v6 databases and an opt-in fault build."""
+"""Linux C3, disposable v1 through v7 databases and an opt-in fault build."""
 
 import argparse
 from contextlib import closing
@@ -48,9 +48,9 @@ def schema(db):
 
 
 def exercise(root, args):
-    v1, v6 = root / 'v1', root / 'v6'
+    v1, current = root / 'v1', root / 'v7'
     fixture.deployment(v1, args.stable, 'v1')
-    fixture.deployment(v6, args.binary, 'v6')
+    fixture.deployment(current, args.binary, 'v7')
     password = secrets.token_urlsafe(24)
     env = dict(
         os.environ,
@@ -59,7 +59,7 @@ def exercise(root, args):
         SAG_ENTERPRISE_LAN_IP='127.0.0.1',
     )
 
-    def run(*cmd, package=v6, fail=False, fault=False):
+    def run(*cmd, package=current, fail=False, fault=False):
         command = [package / 'app.sh', *cmd]
         if fault:
             command = [args.fault, 'enterprise', '--data-dir', data, 'migrate']
@@ -90,7 +90,7 @@ def exercise(root, args):
     data = root / 'fresh'
     run(*init)
     with closing(sqlite3.connect(data / 'control.sqlite')) as db:
-        assert db.execute('PRAGMA user_version').fetchone() == (6,)
+        assert db.execute('PRAGMA user_version').fetchone() == (7,)
         reference = schema(db)
         assert db.execute('SELECT restrict_original_downloads FROM tenants').fetchall() == [(0,)]
         for invalid in (None, -1, 2, 'invalid'):
@@ -106,17 +106,46 @@ def exercise(root, args):
     run('migrate', fail=True)
     run('enterprise', '--data-dir', data, 'add-user', '--login', 'invalid', '--password-stdin', fail=True)
     run('backup', '--output', root / 'bad-policy.tar', fail=True)
-    print('PASS default off, invalid policy values and v6 missing constraint rejected')
+    print('PASS default off, invalid policy values and v7 missing constraint rejected')
 
-    if args.v5:
+    def build_prior(db, version):
+        # Recreate the pre-release DDL inside a brand-new, stopped fixture only.
+        assert db.execute('PRAGMA user_version').fetchone() == (6,)
+        assert not db.execute('SELECT 1 FROM folder_shares').fetchone()
+        ddl = [row[0] for row in db.execute(
+            "SELECT sql FROM sqlite_schema WHERE name='folder_shares' OR name GLOB 'folder_share_*' ORDER BY rowid")]
+        for table in ('folder_share_operations', 'folder_share_scope', 'folder_shares'):
+            db.execute('DROP TABLE ' + table)
+        if version == 5:
+            for sql in ddl:
+                db.execute(sql.replace("model_policy TEXT NOT NULL DEFAULT '[]'",
+                    "model_allowed INTEGER NOT NULL DEFAULT 0 CHECK(model_allowed=0)"))
+        db.execute('PRAGMA user_version=' + str(version))
+        db.commit()
+        print('Reconstructed v' + str(version) + ' fixture from empty v6 control tables')
+
+    if args.schema6_fixture:
+        prior = root / 'schema6'
+        fixture.deployment(prior,args.schema6_fixture,'schema6')
+        data = root / 'pre-shares'
+        run(*init,'--system-admin',package=prior)
+        with closing(sqlite3.connect(data/'control.sqlite')) as db:
+            build_prior(db,4)
+        run('migrate')
+        with closing(sqlite3.connect(data/'control.sqlite')) as db:
+            assert schema(db)==reference and db.execute('PRAGMA user_version').fetchone()==(7,)
+            assert not db.execute('SELECT 1 FROM access_permits').fetchone()
+        print('PASS v4 to v7 without new grants')
+    if args.v5 or args.schema6_fixture:
         v5 = root / 'v5'
-        fixture.deployment(v5,args.v5,'v5')
+        fixture.deployment(v5,args.v5 or args.schema6_fixture,'v5')
         data = root / 'pre-consent'
         tenant = run(*init,'--system-admin',package=v5).split()[-1]
         control = data/'control.sqlite'
         ids = [str(uuid4()) for _ in range(7)]
         org, relation, folder, sub, active, waiting, op = ids
         with closing(sqlite3.connect(control)) as db:
+            if not args.v5: build_prior(db,5)
             assert db.execute('PRAGMA user_version').fetchone()==(5,)
             member,owner=db.execute('SELECT id,user_id FROM tenant_members WHERE tenant_id=?',(tenant,)).fetchone()
             db.execute("INSERT INTO organizations VALUES(?,?,?, ?,1,?,9999999999,7,1,1)",
@@ -149,9 +178,9 @@ def exercise(root, args):
         if args.shares_only:
             return
 
-    if args.v3 or args.v4:
+    if args.v3 or args.v4 or args.schema6_fixture:
         v3 = root / 'v3'
-        fixture.deployment(v3, args.v3 or args.v4, 'v3' if args.v3 else 'v4')
+        fixture.deployment(v3, args.v3 or args.v4 or args.schema6_fixture, 'v3' if args.v3 else 'v4')
         data = root / 'pre-policy'
         tenant = run(*init, '--system-admin', package=v3).split()[-1]
         second, third, company = (str(uuid4()) for _ in range(3))
@@ -165,13 +194,14 @@ def exercise(root, args):
                     for table in ('organizations', 'organization_tenant_members', 'organization_join_requests')}
 
         with closing(sqlite3.connect(control)) as db:
+            if not args.v3 and not args.v4: build_prior(db,4)
             if not args.v3:
                 # v4 adds just the tenant policy to v3. Reconstruct a stopped v3
                 # fixture when only the more recent development CLI is available.
                 assert db.execute('PRAGMA user_version').fetchone() == (4,)
                 db.execute('ALTER TABLE tenants DROP COLUMN restrict_original_downloads')
                 db.execute('PRAGMA user_version=3')
-                print('Using v3 schema reconstructed from v4. Old CLI refusal uses v4.')
+                print('Using v3 schema reconstructed from v4. Old CLI refusal uses the original fixture executable.')
             assert db.execute('PRAGMA user_version').fetchone() == (3,)
             owner, = db.execute("SELECT id FROM users WHERE login='owner'").fetchone()
             db.execute("INSERT INTO organizations VALUES(?,?,?, ?,1,?,9999999999,7,1,1)",
@@ -198,10 +228,10 @@ def exercise(root, args):
         with closing(sqlite3.connect(control)) as db:
             assert db.execute('PRAGMA user_version').fetchone() == (3,)
             assert list(db.iterdump()) == existing
-        assert '迁移至版本 6' in run('migrate')
+        assert '迁移至版本 7' in run('migrate')
         assert '版本不兼容' in run(*add, package=v3, fail=True)
         with closing(sqlite3.connect(control)) as db:
-            assert db.execute('PRAGMA user_version').fetchone() == (6,)
+            assert db.execute('PRAGMA user_version').fetchone() == (7,)
             assert schema(db) == reference and organizations(db) == original
             assert dict(db.execute('SELECT id,restrict_original_downloads FROM tenants')) == {
                 tenant: 0, second: 0, third: 0}
@@ -278,7 +308,7 @@ def exercise(root, args):
             db.execute('DROP INDEX organization_pending')
             db.commit()
         run('migrate', fail=True)
-        print('PASS unknown organization and share tables, missing share index and unfinished rename blocked, earlier audit repair, sequence, crash retry and broken v6 blocked')
+        print('PASS unknown organization and share tables, missing share index and unfinished rename blocked, earlier audit repair, sequence, crash retry and broken v7 blocked')
 
     for missing in (False, True):
         data = root / ('old-minimal' if missing else 'old')
@@ -328,7 +358,7 @@ def exercise(root, args):
             assert db.execute('PRAGMA user_version').fetchone() == (1,) and list(db.iterdump()) == before
         assert '迁移至' in run('migrate')
         with closing(sqlite3.connect(control)) as db:
-            assert db.execute('PRAGMA user_version').fetchone() == (6,)
+            assert db.execute('PRAGMA user_version').fetchone() == (7,)
             actual = schema(db)
             assert actual == reference, [k for k in reference if actual.get(k) != reference[k]]
             assert (
@@ -458,6 +488,8 @@ def exercise(root, args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--schema6-fixture', type=lambda s:Path(s).resolve(strict=True),
+                        help='Reconstruct missing development v3-v5 schemas from an empty v6 installation')
     parser.add_argument('--v5',type=lambda s:Path(s).resolve(strict=True))
     parser.add_argument('--shares-only',action='store_true')
     parser.add_argument('--v3', type=lambda s: Path(s).resolve(strict=True),

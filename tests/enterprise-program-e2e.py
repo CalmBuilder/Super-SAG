@@ -628,7 +628,40 @@ def main():
 
                 assert mcp('initialize', {'protocolVersion': '2025-03-26', 'capabilities': {},
                                          'clientInfo': {'name': 'test', 'version': '1'}})['protocolVersion']
-                assert {t['name'] for t in mcp('tools/list', {})['tools']} == {'folders', 'search', 'match', 'read'}
+                assert {t['name'] for t in mcp('tools/list', {})['tools']} == {'folders', 'search', 'match', 'read', 'find-files', 'show-image'}
+                def invoke_tool(name, **arguments):
+                    return mcp('tools/call', dict(name=name, arguments=arguments))
+
+                def allowed(name, marker, **arguments):
+                    reply = invoke_tool(name, **arguments)
+                    assert not reply.get('isError') and marker in json.dumps(reply, ensure_ascii=False), (name,reply.get('structuredContent',{}).get('code'))
+
+                allowed('folders', '公开', path=str(project_path))
+                allowed('read', 'PublicMarkerZX23', path=str(public_path / '公开巡检.md'))
+                allowed('find-files', '公开巡检', query='公开巡检')
+                restricted = str(project_path / '受限')
+                for tool, inputs in [
+                    ('folders', dict(path=restricted)),
+                    ('find-files', dict(query='私密巡检', paths=[restricted])),
+                    ('read', dict(path=restricted+'/私密巡检.md')),
+                    ('show-image', dict(path=restricted+'/私密.png')),
+                    ('match', dict(pattern='PrivateMarkerZX23', paths=[restricted])),
+                    ('search', dict(query='桥梁巡检', mode='fast', paths=[restricted])),
+                ]:
+                    result = invoke_tool(tool, **inputs)
+                    assert result.get('isError') and 'PrivateMarkerZX23' not in json.dumps(result), tool
+
+                import base64
+                pixel = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=')
+                for folder_id, image_name in ((visible, '公开.png'), (private, '私密.png')):
+                    upload(owner, folder_id, image_name, pixel)
+                allowed('show-image', 'image', path=str(public_path/'公开.png'))
+                assert invoke_tool('show-image', path=restricted+'/私密.png').get('isError')
+                for record in owner.call('workspace')[1]['files']:
+                    if record['name'] in ('公开.png', '私密.png'):
+                        assert owner.call('file/action', {'file_id': record['id'], 'revision': record['revision'], 'action': 'delete'})[0] == 200
+                print('PASS six legacy tools scoped positive and negative calls')
+
                 for mode, pattern in [('fixed', 'MarkerZX23'), ('regex', 'PublicMarker[A-Z]+[0-9]+')]:
                     match = json.dumps(mcp('tools/call', {'name': 'match',
                         'arguments': {'pattern': pattern, 'mode': mode}}), ensure_ascii=False)

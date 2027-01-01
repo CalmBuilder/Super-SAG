@@ -1,3 +1,4 @@
+pub(crate) mod delegated;
 mod download;
 use download::DownloadPolicy;
 mod folder_access;
@@ -61,7 +62,7 @@ struct Folder {
     custom: bool,
 }
 
-struct Tree {
+pub(super) struct Tree {
     folders: HashMap<String, Folder>,
     explicit: HashMap<String, i64>,
 }
@@ -567,11 +568,11 @@ fn revoke_job_access(db:&Connection,tenant:&str,changed:&str)->Result<()> {
 }
 
 impl Tree {
-    fn load(db: &Connection, scope: &Scope) -> Result<Self> {
+    pub(super) fn load(db: &Connection, scope: &Scope) -> Result<Self> {
         Self::for_member(db,&scope.tenant_id,&scope.member_id)
     }
 
-    fn for_member(db:&Connection,tenant:&str,member:&str)->Result<Self> {
+    pub(super) fn for_member(db:&Connection,tenant:&str,member:&str)->Result<Self> {
         let mut stmt = db.prepare(
             "SELECT id,parent_id,name,storage_name,permission_mode='custom' FROM folders
             WHERE tenant_id=? AND state='active'",
@@ -617,14 +618,14 @@ impl Tree {
         Ok(self.lineage(id)?.into_iter().rev().find(|folder| folder.custom))
     }
 
-    fn level(&self, id: &str) -> Result<i64> {
+    pub(super) fn level(&self, id: &str) -> Result<i64> {
         Ok(self.permission_source(id)?
             .and_then(|folder| self.explicit.get(&folder.id))
             .copied()
             .unwrap_or(0))
     }
 
-    fn permit(&self, id: &str, level: i64) -> Result<()> {
+    pub(super) fn permit(&self, id: &str, level: i64) -> Result<()> {
         if self.level(id)? < level {
             return Err(control::missing());
         }
@@ -806,7 +807,11 @@ impl Library {
 
     pub(crate) fn create_key(&self, control: &Control, caller: &Scope, input: KeyCreate, request: &str) -> Result<serde_json::Value> {
         let name = control::name(&input.name)?;
-        if input.expires_at.is_some_and(|expiry| expiry <= control::now()) { return Err(control::invalid()); }
+        // Key creation takes seconds, while the browser displays a JavaScript Date in milliseconds.
+        const MAX_DATE_SECONDS: i64 = 8_640_000_000_000;
+        if input.expires_at.is_some_and(|expiry| expiry <= control::now() || expiry > MAX_DATE_SECONDS) {
+            return Err(control::invalid());
+        }
         let secret = format!("sag_{}",control::token());
         let id = control::id();
         let digest = control::digest(&secret);
@@ -834,7 +839,7 @@ impl Library {
                 let mut query = db.prepare("SELECT folder_id FROM enterprise_api_key_folders WHERE key_id=? ORDER BY folder_id")?;
                 let paths = query.query_map([&id],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
                 result.push(serde_json::json!({"id":id,"name":name,"prefix":prefix,"created_at":created*1000,
-                    "expires_at":expires.map(|time|time*1000),"last_used_at":last_used.map(|time|time*1000),
+                    "expires_at":expires.map(|time|time.saturating_mul(1000)),"last_used_at":last_used.map(|time|time*1000),
                     "copyable":false,"scope":{"type":"folders","paths":paths}}));
             }
             Ok(serde_json::json!(result))

@@ -65,6 +65,7 @@ flate2 = "1"
 tokenx-rs = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 base64 = "0.22"
+jsonwebtoken = { version = "=10.4.0", default-features = false, features = ["aws_lc_rs"] }
 zstd = "0.13"
 age = { version = "0.11", default-features = false }
 icu_collator = "1.5"

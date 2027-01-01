@@ -19,6 +19,7 @@ use uuid::Uuid;
 pub(crate) const DEFAULT_SESSION_SECONDS: u32 = 43_200;
 
 pub(crate) mod attempts;
+pub(crate) mod delegation;
 pub(crate) mod events;
 pub(crate) mod audit;
 mod platform;
@@ -139,13 +140,13 @@ pub(crate) struct Member {
     acl_version: i64,
 }
 
-pub(super) fn token() -> String {
+pub(crate) fn token() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 pub(crate) fn id() -> String {
     Uuid::new_v4().to_string()
 }
-pub(super) fn digest(token: &str) -> String {
+pub(crate) fn digest(token: &str) -> String {
     format!("{:x}", Sha256::digest(token.as_bytes()))
 }
 pub(crate) fn now() -> i64 {
@@ -194,7 +195,7 @@ pub(crate) fn audit(
     }.insert(db)
 }
 
-fn auth(db: &Connection, digest: &str) -> Result<Session> {
+pub(crate) fn auth(db: &Connection, digest: &str) -> Result<Session> {
     db.query_row(
         "SELECT u.id,u.login,s.tenant_id,s.member_id,s.scope_version,u.is_system_admin
         FROM sessions s JOIN users u ON u.id=s.user_id
@@ -1099,4 +1100,22 @@ fn active_member_for(db: &Connection, tenant: &str, login: &str) -> Result<Strin
     )
     .optional()?
     .ok_or_else(missing)
+}
+
+pub(crate) fn user_event(db: &Connection, user: &str, request: &str, action: &str) -> Result<()> {
+    events::Event { tenant: None, actor: ("user", user), request, action, resource: "",
+        stage: "authentication", result: "ok" }.insert(db)
+}
+
+impl Control {
+    pub(crate) fn reauthenticate(&self, session: &Session, attempt: attempts::Attempt, password: &str) -> Result<()> {
+        let hash: String = self.read(|db| {
+            auth(db, &session.digest)?;
+            Ok(db.query_row("SELECT password_hash FROM users WHERE id=?", [&session.user_id], |r| r.get(0))?)
+        })?;
+        let valid = verify(password, &hash);
+        attempt.finish(valid);
+        if !valid { return Err(unauthenticated()); }
+        Ok(())
+    }
 }

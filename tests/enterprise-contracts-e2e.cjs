@@ -38,7 +38,7 @@ const model=createServer(async (req,res)=>{
       user.includes('入库期间')?'publication':'success';
     const hadSource=toolOnly.some(m=>m.content.includes('允许标记'));
     if(!hadSource) assert(data.tools?.some(t=>t.function.name==='sag2_grep'),'no Jev: grep must be available');
-    if(variant==='success'&&toolOnly.length&&!hadSource) assert(toolOnly.some(m=>m.content.includes('检索评分服务不可用')));
+    if(variant==='success'&&toolOnly.length&&!hadSource) assert(toolOnly.some(m=>m.content.includes('当前范围内无法完成本次工具调用。')));
     const item={variant,kind:hadSource?'evidence':'question',time:Date.now(),requestPath:req.url,toolEvidence:toolOnly.map(m=>m.content)};
     if(hadSource) {
       assert(item.toolEvidence.some(s=>s.includes('允许标记')),'authorized evidence must reach the answer model');
@@ -139,7 +139,7 @@ async function checkBrowserDownloadRevocation(owner,reader,target,member,file,so
    await page.getByRole('button',{name:'登录',exact:true}).click();
    await page.locator('#enterprise-tenant').selectOption(reader.state.tenant_id);
    await page.locator('#workspace-sidebar').getByRole('button',{name:'定点下载',exact:true}).click();
-   const library=page.getByRole('region',{name:'文件列表'});
+   const library=page.getByRole('region',{name:/^(文件列表|网格视图)$/});
    await library.getByRole('button',{name:'受测原件.txt',exact:true}).click();
    const control=page.getByRole('button',{name:'下载原件',exact:true});
    const download=page.waitForEvent('download',{timeout:10000});
@@ -346,6 +346,7 @@ async function checkDownloadRevocation(owner, reader, tenantOwner, parent, membe
  await good(owner.request(alias('attachment','image_id',id)),404);
  const fine=await reader.stream('正常问题 验证标记');await fine.finished;
  const answer=fine.events.find(f=>f.value.type==='complete')?.value.value;
+ assert.ok(answer,'Expected a completed answer. Events: '+JSON.stringify(fine.events.map(f=>f.value.type))+' '+JSON.stringify(modelEvents.map(m=>m.fixture_error||m.kind)));
  assert.equal(answer.turn.answer,'允许标记 [1]。');assert.equal(answer.turn.citations[0].file_id,original.id);
  await good(reader.request(alias('chat','conversation_id',answer.conversation_id)));
  await good(owner.request(alias('chat','conversation_id',answer.conversation_id)),404);

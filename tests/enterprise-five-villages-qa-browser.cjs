@@ -50,7 +50,7 @@ async function main(){
     await page.getByLabel('口令',{exact:true}).fill(input.password);
     await page.getByRole('button',{name:'登录',exact:true}).click();
     await page.getByLabel('知识库',{exact:true}).selectOption(row.tenant_id);
-    const library=page.getByRole('region',{name:'文件列表'});
+    const library=page.getByRole('region',{name:/^(文件列表|网格视图)$/});
     await library.getByRole('heading',{name:row.village,exact:true}).waitFor();
     await page.locator('.workspace-switch').getByRole('button',{name:'问答',exact:true}).click();
     const composer=page.locator('.composer');

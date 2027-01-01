@@ -26,8 +26,11 @@ async function run(){
    await page.locator('#enterprise-password').fill(password);
    await page.locator('.login-card button.primary').click();
    await page.locator('#enterprise-tenant').selectOption(tenant);
-   await page.locator('.workspace-switch .nav-item').first().click();
-   await page.locator('.composer textarea').waitFor();
+   await page.getByRole('button',{name:/^(企业管理|Enterprise management)$/}).waitFor();
+   if(tenant===admin&&locale==='zh-CN'){
+    await page.locator('.workspace-switch').getByRole('button',{name:'问答',exact:true}).click();
+    await page.locator('.composer textarea').waitFor();
+   }
    return page;
   }
   async function open(page){

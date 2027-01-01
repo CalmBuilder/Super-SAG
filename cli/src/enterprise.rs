@@ -25,7 +25,7 @@ enum Action {
         #[command(subcommand)]
         action: crate::enterprise_session::Action,
     },
-    /// 停服备份后，将企业控制库迁移至版本 6。
+    /// 停服备份后，将企业控制库迁移至版本 7。
     #[cfg(target_os = "linux")]
     Migrate,
     /// 停服后由唯一启用的系统管理员现场恢复口令。
@@ -208,7 +208,7 @@ pub(super) fn run(options: &Options) -> Result<()> {
         #[cfg(target_os="linux")]
         Action::Migrate => {
             let changed = sag_core::enterprise::Maintenance::migrate(data)?;
-            println!("{}", if changed { "企业控制库已迁移至版本 6 最新结构" } else { "企业控制库已是版本 6，无需迁移" });
+            println!("{}", if changed { "企业控制库已迁移至版本 7 最新结构" } else { "企业控制库已是版本 7，无需迁移" });
         }
         #[cfg(target_os = "linux")]
         Action::MaintenanceAdopt { tenant_id } => {

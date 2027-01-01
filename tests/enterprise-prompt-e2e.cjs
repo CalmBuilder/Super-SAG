@@ -393,8 +393,8 @@ print(json.dumps(rows))
         const expected=structuredClone(event.definitions);
         for (const {function:fn} of expected) {
           if (fn.parameters.properties.path) fn.parameters.properties.path.description=fn.name==='sag2_read'
-            ?'文件 ID，优先使用 list、grep 或 search 返回的 path 值。'
-            :'可选的文件 ID，只能缩小当前授权范围。省略使用当前范围。';
+            ?'本轮授权文件 ID。不能使用目录或租户 ID。已知可直接使用，否则按需从 list、grep 或 search 返回的 path 定位。'
+            :'当前选择的目录范围已自动生效，查询该范围时省略 path。只能用已确认的文件 ID 进一步缩小范围，不能传目录或租户 ID。';
         }
         assert.deepEqual(e[i].definitions,expected);
         assert.equal(e[i].system,event.system);
@@ -406,7 +406,7 @@ print(json.dumps(rows))
       if (!isExcel) {
         const failure=JSON.parse(e.at(-1).tools[0]);
         assert.equal(failure.isError,true);
-        assert.deepEqual(failure.content,[{type:'text',text:'检索评分服务不可用。'}]);
+        assert.deepEqual(failure.content,[{type:'text',text:'当前范围内无法完成本次工具调用。'}]);
         assert.equal(JSON.parse(p.at(-1).tools[0]).isError,true);
       }
       const original=JSON.parse(p.at(-1).tools.at(-1));

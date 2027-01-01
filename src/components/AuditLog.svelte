@@ -58,7 +58,7 @@
      {#if key==='result'||key==='actor_type'}
       <select disabled={busy} bind:value={params[key]} onchange={()=>page=undefined}>
        <option value="">—</option>
-       {#each key==='result'?['ok','failed','denied']:['user','member','deployment','api_key','unknown'] as item}<option>{item}</option>{/each}
+       {#each key==='result'?['ok','failed','denied']:['user','member','deployment','api_key','application','unknown'] as item}<option>{item}</option>{/each}
       </select>
      {:else}
       <input disabled={busy} type={key==='from'||key==='to'?'datetime-local':'text'} value={params[key]??''} oninput={e=>{params[key]=e.currentTarget.value;page=undefined}}/>

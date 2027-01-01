@@ -92,6 +92,15 @@ pub(super) fn target(request: &str, id: &str) {
 pub(crate) fn program_action(path: &str) -> &'static str {
     match path {
         "/mcp" => "/mcp",
+        "/v1/mcp" => "delegated_mcp",
+        "/v1/delegation/start" => "delegation_requested",
+        "/v1/delegation/exchange" => "delegation_issued",
+        "/v1/delegation/revoke" => "delegation_revoked",
+        "/v1/knowledge/search" => "knowledge_search",
+        "/v1/knowledge/evidence" => "knowledge_evidence",
+        "/v1/knowledge/validate" => "knowledge_validate",
+        "/v1/me" => "me",
+        "/v1/me/knowledge-scopes" => "knowledge_scopes",
         "/v1/status" => "/v1/status",
         "/v1/folders" => "/v1/folders",
         "/v1/search" => "/v1/search",

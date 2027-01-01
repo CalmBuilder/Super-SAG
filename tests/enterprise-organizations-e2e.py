@@ -23,7 +23,7 @@ def uid():
     return str(uuid4())
 
 
-def exercise(binary, root, browser, handover=False, recovery=False, departure_download=False, access=False, joint=False, share_preview=False, shares=False, model=None, sharing_ui=False, live=None):
+def exercise(binary, root, browser, handover=False, recovery=False, departure_download=False, access=False, joint=False, share_preview=False, shares=False, model=None, sharing_ui=False, live=None, limits=False):
     data = root / 'data'
     password = secrets.token_urlsafe(24)
     env = dict(os.environ, SAG_ENTERPRISE_DOCLING_BUNDLE=str(synthetic_component(root)),
@@ -152,6 +152,10 @@ def exercise(binary, root, browser, handover=False, recovery=False, departure_do
             who.select(tid)
         for owner in (f,t):
             owner.call('folder/create', dict(name='部门资料', parent_id=None, operation_id=uid()))
+        if limits:
+            from enterprise_permission_limits import run
+            run(f, t, reader, applicant, Client, db, compete, password, origin, browser)
+            return
         if sharing_ui:
             from enterprise_sharing_ui import verify
             verify(a, f, t, reader, model, origin, password, env, live)
@@ -407,6 +411,7 @@ if __name__=='__main__':
     mode.add_argument('--shared-reads', action='store_true', help='check P2-10 access and model consent')
     mode.add_argument('--shares', action='store_true', help='check P2-10 approval, scope, withdrawal and replay')
     mode.add_argument('--share-preview', action='store_true', help='check P2-10 scope and audience without publishing')
+    mode.add_argument('--limits', action='store_true', help='run the disposable permission boundary matrix')
     mode.add_argument('--joint', action='store_true', help='run P2-8 joint browser and audit checks')
     mode.add_argument('--access', action='store_true', help='check effective folder access')
     mode.add_argument('--handover',action='store_true',help='exercise normal handover and departure')
@@ -422,4 +427,4 @@ if __name__=='__main__':
             with fixture() as model:
                 exercise(args.binary,Path(tmp),args.browser,model=model,sharing_ui=args.sharing_ui)
         else:
-            exercise(args.binary,Path(tmp),args.browser,args.handover,args.recovery,args.departure_download,args.access,args.joint,args.share_preview,args.shares)
+            exercise(args.binary,Path(tmp),args.browser,args.handover,args.recovery,args.departure_download,args.access,args.joint,args.share_preview,args.shares,limits=args.limits)

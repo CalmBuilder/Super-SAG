@@ -215,6 +215,10 @@ In this example the expense guide inherits permissions from the travel expenses 
 
 ![A folder manager checks an employee’s effective access and inherited grants](/images/product-enterprise-access-en.png)
 
+In the candidate build, the file list hides **Upload file**, **Upload folder**, **Create folder** and **New document** when you have read-only access. These actions appear when you have edit or manage access. Only department owners and administrators can create top-level folders. If you lose read access, the workspace removes the open file when permissions refresh.
+
+![A reader sees the folder contents without write actions](/images/enterprise-readonly-en.png)
+
 ### Restrict original downloads
 
 Open **Enterprise management → Folder access** and switch **Require edit access to download originals** on or off. The setting defaults to off for each department. Only department owners or administrators who can manage every folder in that department can change it. Saving takes effect immediately and can interrupt active requests. If the version has changed, reopen the page and check the current setting before saving again.
@@ -573,13 +577,51 @@ A deployment operator can also copy a new directory into the current tenant's `w
 
 An administrator with tenant configuration access can enable or disable the current tenant's CLI access under **Settings → CLI**, configure its Jev using `super-sag config`, or re-enable CLI access with `super-sag config --enable`. Disabling it stops that tenant's active CLI queries; the API and MCP are unaffected by this switch. Other members can view its status but cannot change tenant configuration.
 
+## Enterprise sign-in and application access (candidate source)
+
+This section applies to enterprise candidate builds with control schema 7. Released version 0.1.11 uses schema 6 and has no such controls. Existing API keys and `/mcp` retain their local department scope. Web sharing does not grant an application access.
+
+### Configure sign-in and link an account
+
+1. Stop the service and all writers, back up the data and verify the backup. Run `./app.sh migrate` on an isolated copy first. Existing department permissions and web shares remain in place. Applications start without access. For rollback use the previous build with its pre-upgrade backup. Reconcile later freezes, revocations and file changes before reconnecting.
+2. Register `https://YOUR-HOST/enterprise/auth/oidc/callback` with the identity provider using the actual public host and port. Replace the example values and keep the file outside the repository, web root and data directory. Restrict it to the service account with `chmod 600` on Linux. Set `SAG_ENTERPRISE_OIDC_CONFIG` to its absolute path before startup. Leave it unset for local password sign-in alone.
+3. Configure the authorization code flow with PKCE S256, `client_secret_post` and RS256. Each signing key needs a unique `kid`. Use HTTPS for production. The client connects directly to the configured endpoints without following redirects. HTTP is limited to loopback testing. Exclude callback queries, cookies and authorization headers from proxy and application logs.
+
+```json
+{
+  "issuer": "https://id.example.org",
+  "authorization": "https://id.example.org/authorize",
+  "token": "https://id.example.org/token",
+  "jwks": "https://id.example.org/keys",
+  "client_id": "super-sag",
+  "client_secret": "REPLACE_BEFORE_USE"
+}
+```
+
+![Enterprise sign-in on the login page](/images/enterprise-sso-en.png)
+
+Sign in with your local password, select a department, then open **Enterprise management → Application access**. Re-enter your password, select **Link account** and sign in with your company. You can now use **Enterprise sign-in**. The issuer and subject identify the existing account. Email matches do not create accounts or accept invitations. Unlinking signs the account out. Freeze the local account when disabling someone at the identity provider.
+
+![Account linking and request review](/images/enterprise-access-en.png)
+
+### Grant one application one directory
+
+1. A system administrator opens **Enterprise management → Applications** and registers the name, purpose and exact HTTPS callback without credentials, query or fragment. Deliver the one-time secret to the business backend. Rotating or stopping the application removes its previous department enables.
+2. A receiving department owner or administrator enables it under **Application access → Department applications**. The folder manager selects the directory, recipient and application, checks the purpose and selects **Allow application**. Cross-department use requires an existing web share and approval by someone who manages both the source department and the directory. Rejoining a group requires fresh approval.
+3. The default grant only returns matching names. Excerpts, saving derived values and forwarding to one model have separate controls. For a share, choose a URL, model and proxy combination already approved on that share. Only the indexed files directly in the selected directory are eligible. Notes and subdirectories are excluded.
+4. Start a request in a trusted business app. Paste its ID in **Application access**, select **Review** and verify the app, callback, source and intended use. Approve one directory and return to the app, or decline. You can revoke access. Grants last up to 10 minutes. Signing out, switching departments or withdrawing permission invalidates affected grants. Recipients remain responsible for previously delivered data.
+
+See the [delegation API](/en/docs/api#employee-delegation-candidate-source). Offline review of a schema 7 restore clears bindings, sessions, requests, credentials, evidence and permissions. It disables applications and retains audit records. Verify each connection before enabling it again.
+
 ## Connect to the API and MCP
 
 In the current workspace, open **Settings → Remote service** to create an API key. Select folders you have permission to manage and optionally set an expiration. The list shows when each key was created, its expiration, and its last use. The full key is shown only once, when it is created. Store it securely; you can also copy an MCP connection configuration at that time.
 
+The candidate build accepts 1 to 1,000 distinct folders when you create a key or update its scope. You must have manage access to every selected folder. If any folder is out of scope, the entire change fails and an existing key keeps its previous scope. The JSON request body for these two operations is limited to 64 KiB. If set, the expiration must be a future time the browser can display.
+
 Each key belongs to the current tenant and its issuing member. It can only read files that are both within the selected folders and currently readable by that member. A restricted subfolder does not become accessible merely because its parent was selected. Changes to member permissions or the key scope take effect immediately and cancel in-flight requests. A revoked key cannot be restored.
 
-Use the service address on that page for the read-only `/v1/status`, `/v1/folders`, and `/v1/search` endpoints, or use the MCP address with the `folders`, `search`, and `match` tools. Requests authenticate with `Authorization: Bearer <API_KEY>`. Fast search and text matching do not require Jev. For remote access, use the HTTPS address configured above. See the [API reference](/en/docs/api) for request parameters.
+Use the service address on that page for the read-only `/v1/status`, `/v1/folders`, and `/v1/search` endpoints, or use the MCP address with the `folders`, `search`, `match`, `read`, `find-files`, and `show-image` tools. Requests authenticate with `Authorization: Bearer <API_KEY>`. Fast search and text matching do not require Jev. For remote access, use the HTTPS address configured above. See the [API reference](/en/docs/api) for request parameters.
 
 **Deep search.** The web app ranks readable files using the personal edition’s rules and keeps up to 100 distinct files. Several passages can match in one file. Answers use a limited set of evidence, and programmatic APIs still honor their request limits. Answers follow the same counting and citation instructions as the personal edition.
 

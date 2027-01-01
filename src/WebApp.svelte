@@ -5,7 +5,7 @@
  import {enterprise, enterpriseListen, enterpriseRequest, enterEnterprise, EnterpriseError,
    refreshSharedAccess,refreshEnterpriseAccess, handoverError, type EnterpriseSession} from './lib/enterprise-connection';
  import {icon,logo} from './lib/icons';
- import {t,setLanguage,resolveBrowserLanguage} from './lib/i18n';
+ import {t,language,setLanguage,resolveBrowserLanguage} from './lib/i18n';
  import Modal from './components/ui/Modal.svelte';
  import Handover from './components/Handover.svelte';
  import EnterpriseManagement from './components/EnterpriseManagement.svelte';
@@ -17,7 +17,7 @@
 
  let connected=false,checking=true,busy=false,requiresCode=true,code='',error='';
  let login='',password='',session:EnterpriseSession|undefined,generation=0;
- let accountOpen=false;
+ let accountOpen=false,oidc=false;
  let management:''|'users'|'members'|'organizations'='';
  function openManagement(start:'users'|'members'|'organizations'){
   closeAccount();
@@ -140,6 +140,8 @@
   if(enterprise){
    const abort=new AbortController();
    window.addEventListener('popstate',()=>{management='';},{signal:abort.signal});
+   void enterpriseRequest<{enabled:boolean}>('auth/status',undefined,undefined,abort.signal)
+    .then(result=>{if(!disposed)oidc=result.enabled}).catch(()=>{});
    void enterpriseRequest<EnterpriseSession>('session',undefined,undefined,abort.signal)
     .then(next=>{if(!disposed)useSession(next)})
     .catch(e=>{if(!disposed&&!(e instanceof EnterpriseError&&e.status===401))error='无法连接网页服务'})
@@ -211,6 +213,9 @@
    {/if}
    {#if error}<p class="form-error" role="alert">{$t(error)}</p>{/if}
    <button class="primary" disabled={busy||(enterprise?!login.trim()||!password:!code.trim())}>{$t(busy?'正在连接…':enterprise?'登录':'进入知识库')}</button>
+   {#if enterprise&&oidc}
+    <button type="button" disabled={busy} onclick={()=>location.assign('/enterprise/auth/oidc/login')}>{$language==='en'?'Enterprise sign-in':'企业统一登录'}</button>
+   {/if}
   </form>
  </main>
 {/if}

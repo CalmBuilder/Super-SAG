@@ -2,10 +2,11 @@
  import Handover from './Handover.svelte';
  import {onMount} from 'svelte';
  import {Button} from 'bits-ui';
- import {t} from '../lib/i18n';
+ import {t,language} from '../lib/i18n';
  import {icon} from '../lib/icons';
  import type {EnterpriseSession} from '../lib/enterprise-connection';
  import Select from './ui/Select.svelte';
+ import ApplicationAccess from './ApplicationAccess.svelte';
  import PlatformUsers from './PlatformUsers.svelte';
  import PlatformTenants from './PlatformTenants.svelte';
  import PlatformNetwork from './PlatformNetwork.svelte';
@@ -26,11 +27,13 @@
   ...(session.is_system_admin?[{title:$t('系统管理'),panels:[
    {value:'users',label:$t('用户管理'),glyph:'chat'},
    {value:'tenants',label:$t('租户管理'),glyph:'folder'},
+   {value:'apps',label:$language==='en'?'Applications':'应用管理',glyph:'network'},
    {value:'network',label:$t('数据源网络'),glyph:'network'},
   ]}]:[]),
   ...(member?[{title:member.name,panels:[
    {value:'organizations',label:$t('组织'),glyph:'network'},
    {value:'members',label:$t(manager?'成员管理':'我的交接清单'),glyph:'chat'},
+   {value:'access',label:$language==='en'?'Application access':'应用授权',glyph:'network'},
    {value:'folders',label:$t('目录授权'),glyph:'folder'},
   ]}]:[]),
  ];
@@ -80,6 +83,8 @@
       {/if}
       {#if active.value==='users'}<PlatformUsers bind:creating/>
       {:else if active.value==='tenants'}<PlatformTenants/>
+      {:else if active.value==='apps'||active.value==='access'}
+       {#key session.scope_version}<ApplicationAccess {session} platform={active.value==='apps'}/>{/key}
       {:else if active.value==='network'}<PlatformNetwork/>
       {:else if active.value==='organizations'&&member}<TenantOrganizations {member} {manager}/>
       {:else if active.value==='members'&&member}

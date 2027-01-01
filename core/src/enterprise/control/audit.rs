@@ -112,7 +112,7 @@ impl Filter {
             || args.get("actor_type").is_some_and(|t| {
                 !matches!(
                     t.as_str(),
-                    "user" | "member" | "deployment" | "unknown" | "api_key"
+                    "user" | "member" | "deployment" | "unknown" | "api_key" | "application"
                 )
             })
             || args

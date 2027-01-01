@@ -361,3 +361,42 @@ CREATE TABLE IF NOT EXISTS folder_share_operations (
     result_version INTEGER NOT NULL CHECK(result_version>=1),
     FOREIGN KEY(tenant_id,member_id) REFERENCES tenant_members(tenant_id,id)
 );
+CREATE TABLE IF NOT EXISTS access_bindings (
+    issuer TEXT NOT NULL, subject TEXT NOT NULL,
+    user_id TEXT NOT NULL UNIQUE REFERENCES users(id),
+    binding_id TEXT NOT NULL UNIQUE, PRIMARY KEY(issuer,subject)
+);
+CREATE TABLE IF NOT EXISTS access_apps (
+    id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE, purpose TEXT NOT NULL,
+    callback TEXT NOT NULL, digest TEXT UNIQUE, version INTEGER NOT NULL DEFAULT 1,
+    minute INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0, chars INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS access_enables (
+    id TEXT PRIMARY KEY NOT NULL, app TEXT NOT NULL REFERENCES access_apps(id),
+    tenant TEXT NOT NULL REFERENCES tenants(id), UNIQUE(app,tenant)
+);
+CREATE TABLE IF NOT EXISTS access_permits (
+    id TEXT PRIMARY KEY NOT NULL, enabled TEXT NOT NULL REFERENCES access_enables(id) ON DELETE CASCADE,
+    source TEXT NOT NULL, folder TEXT NOT NULL, share TEXT NOT NULL, receiver TEXT NOT NULL,
+    share_version INTEGER NOT NULL, evidence INTEGER NOT NULL CHECK(evidence IN (0,1)),
+    save INTEGER NOT NULL CHECK(save IN (0,1) AND save<=evidence),
+    target TEXT NOT NULL CHECK(target='' OR evidence=1),
+    FOREIGN KEY(source,folder) REFERENCES folders(tenant_id,id),
+    UNIQUE(enabled,source,folder,share)
+);
+CREATE TABLE IF NOT EXISTS access_flows (
+    id TEXT PRIMARY KEY NOT NULL, enabled TEXT NOT NULL REFERENCES access_enables(id) ON DELETE CASCADE,
+    member TEXT NOT NULL REFERENCES tenant_members(id), audience TEXT NOT NULL CHECK(audience IN ('rest','mcp')),
+    callback_state TEXT NOT NULL, challenge TEXT NOT NULL, snapshot TEXT NOT NULL,
+    expires INTEGER NOT NULL, permit TEXT REFERENCES access_permits(id) ON DELETE CASCADE,
+    session TEXT REFERENCES sessions(digest) ON DELETE CASCADE, scope_version INTEGER,
+    code TEXT UNIQUE, token TEXT UNIQUE, calls INTEGER NOT NULL DEFAULT 0, chars INTEGER NOT NULL DEFAULT 0,
+    CHECK((permit IS NULL AND session IS NULL AND code IS NULL AND token IS NULL) OR
+        (permit IS NOT NULL AND session IS NOT NULL AND scope_version IS NOT NULL AND ((code IS NULL)!=(token IS NULL))))
+);
+CREATE INDEX IF NOT EXISTS access_expiry ON access_flows(expires);
+CREATE TABLE IF NOT EXISTS access_evidence (
+    id TEXT PRIMARY KEY NOT NULL, flow TEXT NOT NULL REFERENCES access_flows(id) ON DELETE CASCADE,
+    proof TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS access_evidence_flow ON access_evidence(flow);
