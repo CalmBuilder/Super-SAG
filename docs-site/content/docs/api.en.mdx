@@ -232,7 +232,7 @@ Folder grants apply before retrieval and decision scoring, with the same restric
 
 ## Employee delegation
 
-These endpoints require [Enterprise with application access enabled](/en/docs/enterprise-web#enterprise-sign-in-and-application-access). Use the enterprise HTTPS origin and JSON. Use the application secret or delegated employee token as a Bearer credential as specified below. Existing API keys cannot access this interface. Employee mappings, permission checks and review links require control schema 8. In Enterprise 0.1.12 with schema 7, the backend supplies a member ID and the employee enters the request ID manually.
+These endpoints require [Enterprise with application access enabled](/en/docs/enterprise-web#enterprise-sign-in-and-application-access). Use the enterprise HTTPS origin and JSON. Use the application secret or delegated employee token as a Bearer credential as specified below. Existing API keys cannot access this interface. Employee mappings, permission checks and review links require Enterprise 0.1.13 with control schema 8. In Enterprise 0.1.12 with schema 7, the backend supplies a member ID and the employee enters the request ID manually.
 
 ### Map business accounts to department members
 
@@ -258,7 +258,7 @@ These endpoints require [Enterprise with application access enabled](/en/docs/en
 
 Use a random URL-safe verifier of 43–128 characters. The challenge is unpadded base64url of its SHA-256. Use 16–256 letters, digits, underscores or hyphens for random state. Bind the request ID, expected employee and department, state and verifier to the original business session.
 
-Give the employee a link to `approval_url`, preserving the `#delegation=…` fragment. After sign-in and department selection, the employee sees the request, reviews the source, purpose and permissions, then chooses one directory and approves. They can also enter `request_id` manually in **Application access**. When the registered callback receives `code` and `state`, check the original session and one-time state before redeeming the code within 60 seconds. Verify the returned member, department, application and audience. Confirm that `grant_id` matches the original request ID. Keep the secret, verifier and token on the backend.
+Give the employee a link to `approval_url`, preserving the `#delegation=…` fragment. After sign-in and department selection, the employee sees the request, reviews the source, purpose and permissions, then chooses one directory and approves. They can also enter `request_id` manually in **Application access**. If the wrong department is active, switch departments and reopen the link. When the registered callback receives `code` and `state`, check the original session and one-time state before redeeming the code within 60 seconds. Verify the returned member, department, application and audience. Confirm that `grant_id` matches the original request ID. Keep the secret, verifier and token on the backend.
 
 Use `rest` or `mcp` as audience. Only clients approved for a managed model may use the latter. Send authenticated JSON-RPC to `POST /v1/mcp`. Begin with `initialize` and `notifications/initialized`. Use `tools/list` and `tools/call` for `knowledge_scopes`, `knowledge_search`, `knowledge_evidence` and `knowledge_validate`. Arguments match the table above. Check `isError`. This endpoint offers no general OAuth discovery or arbitrary path tools.
 

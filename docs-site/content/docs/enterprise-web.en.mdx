@@ -5,7 +5,7 @@ description: "Start the Linux enterprise web app with LAN HTTPS and tenant and f
 
 ## Start the enterprise web app
 
-[Enterprise 0.1.12](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.12) provides a Linux x86_64 deployment bundle. Enterprise source is on `feature/enterprise-tenants` and the `enterprise-v0.1.12` tag; the default `main` branch contains the personal source. Check out the enterprise source before building that edition.
+[Enterprise 0.1.13](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.13) provides a Linux x86_64 deployment bundle. Enterprise source is on `feature/enterprise-tenants` and the `enterprise-v0.1.13` tag; the default `main` branch contains the personal source. Check out the enterprise source before building that edition.
 
 **Upgrading from 0.1.3** requires a maintenance window. Stop the service, keep the original deployment and an offline backup, then follow the enrollment and migration steps below. Do not initialize an existing data directory again. The full two-host concurrency test is still pending. Test with your workload before rollout.
 
@@ -358,9 +358,7 @@ Continue to the schema checks after seeing `ready`. Enrollment checks the contro
 
 ### migrate the control database
 
-**Enterprise 0.1.12 uses control schema 7.** For schemas 1 through 6, stop the service, create and verify a backup with the old version, then run the migration below with the new version. Applications start without grants. Roll back with the old program and the pre-upgrade backup.
-
-Candidate source uses schema 8. Upgrading from 7 also requires offline migration. Keep the 0.1.12 program and its verified pre-upgrade backup together.
+**Enterprise 0.1.13 uses control schema 8.** For schemas 1 through 7, stop the service, create and verify a backup using the previous version and run the migration below with the new program. Schema 7 keeps existing links and grants. Earlier schemas start without application grants. Use the previous program and pre-upgrade backup together for rollback.
 
 New instances of 0.1.6 use control schema version 6. Version 0.1.5 used schema version 2. Stop the service and all writers before upgrading. A `ready` maintenance record alone does not establish schema compatibility. Startup and normal administration commands do not upgrade the database.
 
@@ -583,11 +581,11 @@ An administrator with tenant configuration access can enable or disable the curr
 
 ## Enterprise sign-in and application access
 
-Enterprise 0.1.12 uses control schema 7. Version 0.1.11 uses schema 6 and has no such controls. Existing API keys and `/mcp` retain their local department scope. Web sharing does not grant an application access.
+Enterprise 0.1.13 supports browser configuration. Enterprise 0.1.12 uses control schema 7 and file configuration. Version 0.1.11 uses schema 6 and has no such controls. Existing API keys and `/mcp` retain their local department scope. Web sharing does not grant an application access.
 
 ### Configure sign-in and applications in the browser
 
-These steps apply to **candidate source with control schema 8**. The 0.1.12 download above uses schema 7 and the file instructions below. For the initial upgrade, stop the service, create and verify a backup and run `./app.sh migrate` on an isolated copy first. Existing bindings and grants carry over. Subsequent sign-in settings saved in the browser take effect without restarting the service.
+These steps apply to **Enterprise 0.1.13**. For 0.1.12, use the file instructions below. For the initial upgrade, stop the service, create and verify a backup and run `./app.sh migrate` on an isolated copy first. Existing bindings and grants carry over. Subsequent sign-in settings saved in the browser take effect without restarting the service.
 
 Suppose an Engineering employee uses a travel app to look up Finance policies. Sign-in identifies the employee. Delegation limits what the app may do on their behalf. You can use either separately. Open **Enterprise management → Help center** to search eight topics by task and role. Help ships with the web app and needs no external documentation site.
 
@@ -602,14 +600,14 @@ Suppose an Engineering employee uses a travel app to look up Finance policies. S
 
 ![Testing sign-in before enabling it](/images/enterprise-identity-en.png)
 
-Managed settings take precedence over `SAG_ENTERPRISE_OIDC_CONFIG` even when disabled. The file still works before any managed revision exists. Stored secrets are never displayed. Leave the secret blank to reuse it only when the client ID and trusted URLs are unchanged. Protect `.<data-directory-name>.maintenance/identity.key` beside the data directory separately. Backups omit this key. If settings become unreadable, sign in locally to reconfigure. Offline review after a restore clears managed settings, mappings and grants and disables apps. Check any old file environment variable, reconfigure and verify access before reconnecting.
+Managed settings take precedence over `SAG_ENTERPRISE_OIDC_CONFIG` even when disabled. The file still works before any managed revision exists. Stored secrets are never displayed. Leave the secret blank to reuse it only when the client ID and trusted URLs are unchanged. Protect `.<data-directory-name>.maintenance/identity.key` beside the data directory separately. Backups omit this key. If a lost key makes the settings unreadable after restart, new federated sign-ins are blocked. Existing employees may still be signed in. Freeze affected local accounts for immediate revocation. Reconfigure as a local administrator. Applying the replacement clears old links and related sessions. Offline review after a restore clears managed settings, mappings and grants and disables apps. Check any old file environment variable, reconfigure and verify access before reconnecting.
 
 #### Start a request from a travel app
 
 1. In **Applications**, the system administrator registers the app name, purpose and the backend's fixed HTTPS callback, such as `https://travel.example.org/sag/callback`. This callback returns the result to the travel app. Give its backend the app ID and the app secret shown once. Keep the identity provider's secret separate.
 2. An Engineering administrator enables the app under **Application access → Department applications**. In **Employee mappings and checks**, map the business employee ID (such as `Demo-1042`) to the correct Engineering member. The first mapping revokes existing requests and grants for this department and app. Future requests require mapping resolution even after removing every mapping. Have the developer [update the delegation integration](/en/docs/api#employee-delegation) first.
 3. Finance shares the policy directory and allows the Engineering travel app to use it for specific purposes as described below. An Engineering administrator can use **Check REST** or **Check MCP** to review prerequisites. Checks neither grant access nor fetch document contents.
-4. The employee opens the app's request link, signs in, selects Engineering and reviews the directory and purpose before approving or declining. Links open a preview only. Manual request IDs still work.
+4. The employee opens the app's request link, signs in, selects Engineering and reviews the directory and purpose before approving or declining. Links open a preview only. Manual request IDs still work. If the wrong department was active, switch to the department for the request and reopen the link from the business app.
 
 ![Checking an employee mapping](/images/enterprise-mappings-en.png)
 
@@ -645,7 +643,7 @@ Sign in with your local password, select a department, then open **Enterprise ma
 3. The default grant only returns matching names. Excerpts, saving derived values and forwarding to one model have separate controls. For a share, choose a URL, model and proxy combination already approved on that share. Only the indexed files directly in the selected directory are eligible. Notes and subdirectories are excluded.
 4. Start a request in a trusted business app. Paste its ID in **Application access**, select **Review** and verify the app, callback, source and intended use. Approve one directory and return to the app, or decline. You can revoke access. Grants last up to 10 minutes. Signing out, switching departments or withdrawing permission invalidates affected grants. Recipients remain responsible for previously delivered data.
 
-See the [delegation API](/en/docs/api#employee-delegation). Offline review of a schema 7 restore clears bindings, sessions, requests, credentials, evidence and permissions. It disables applications and retains audit records. Verify each connection before enabling it again.
+See the [delegation API](/en/docs/api#employee-delegation). Offline review of a schema 7 or 8 restore clears bindings, sessions, requests, credentials, evidence and permissions. It disables applications and retains audit records. Verify each connection before enabling it again.
 
 ## Connect to the API and MCP
 

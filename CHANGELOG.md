@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 0.1.13
+
+- **统一身份配置** 管理员可在网页发现身份服务地址、测试连接和登录。确认后立即生效，可停用或恢复上一版。更换签发者、客户端编号或信任端点后，员工需要重新绑定。
+- **应用接入** 部门管理员可核对员工编号与成员的映射，检查 REST 和 MCP 权限。员工可从业务链接预览申请，自行决定是否授权。首次保存映射会撤销本部门该应用已有的申请和委托，请先完成业务后端适配。
+- **帮助中心** 在企业管理中离线搜索八个中英文主题，查看不同角色的操作步骤、配置示例和问题排查方法。
+- **升级** 停服并用旧程序备份、验包，再用新程序执行 `./app.sh migrate` 升至控制库版本 8。网页管理的身份设置可在运行中更新。
+
+### English
+
+- **Single sign-on** Administrators can discover endpoints and test connectivity and sign-in in the browser. Apply, disable or restore settings without a restart. Employees must link again after changes to the issuer, client ID or trusted endpoints.
+- **Application access** Map employee IDs to department members and check REST and MCP permissions. Employees can follow a link to review and approve a request. Update the application backend before saving the first mapping, which revokes existing requests and grants for that app in the department.
+- **Help center** Search eight bilingual topics offline in Enterprise management for role-specific instructions, configuration examples and troubleshooting.
+- **Upgrade** Stop the service and create and verify a backup with the previous program. Run `./app.sh migrate` with the new version to reach control schema 8.
+
 ## 0.1.12
 
 - **统一登录** 员工可绑定已有账号并使用企业 OIDC 登录。本地口令仍可用。

@@ -230,7 +230,7 @@ HTTP MCP `search`（fast/deep）及 `/v1/search` 支持 `exclude` 数组：`{"qu
 
 ## 企业员工委托
 
-以下接口适用于[已启用应用授权的企业版](/zh/docs/enterprise-web#企业统一登录与应用授权)。使用企业网页的 HTTPS 基址和 JSON。应用密钥、一次性授权码、员工令牌彼此独立。原有 API Key 不能用于这些接口。员工映射、联调检查和申请链接需要控制库版本 8。使用版本 7 的企业版 0.1.12 仍须由业务后端提供成员 ID，员工手动输入申请编号。
+以下接口适用于[已启用应用授权的企业版](/zh/docs/enterprise-web#企业统一登录与应用授权)。使用企业网页的 HTTPS 基址和 JSON。应用密钥、一次性授权码、员工令牌彼此独立。原有 API Key 不能用于这些接口。员工映射、联调检查和申请链接需要企业版 0.1.13 的控制库版本 8。使用版本 7 的企业版 0.1.12 仍须由业务后端提供成员 ID，员工手动输入申请编号。
 
 ### 将业务账号对应到部门成员
 
@@ -256,7 +256,7 @@ HTTP MCP `search`（fast/deep）及 `/v1/search` 支持 `exclude` 数组：`{"qu
 
 业务后端使用随机、仅含 URL 安全字符的 verifier（43–128 字符），challenge 为其 SHA-256 的无填充 base64url。state 使用 16–256 位字母、数字、下划线或连字符。将申请编号、预期员工和部门、state、verifier 绑定到原业务会话。
 
-在业务页面向员工提供 `approval_url` 链接，保留 `#delegation=…` 片段。员工登录并选择对应部门后，网页自动预览申请，仍须本人核对资料来源、用途和权限，选择一个目录并同意。也可在 **应用授权** 手动输入 `request_id`。固定回调收到 `code` 和 `state` 后，业务后端须核实原会话和一次性 state，60 秒内兑换。核对返回的成员、部门、应用、受众和 `grant_id`（原申请编号）。密钥、verifier 和令牌只在后端保存。
+在业务页面向员工提供 `approval_url` 链接，保留 `#delegation=…` 片段。员工登录并选择对应部门后，网页自动预览申请，仍须本人核对资料来源、用途和权限，选择一个目录并同意。若当前部门不匹配，切到申请对应的部门后重新打开链接。也可在 **应用授权** 手动输入 `request_id`。固定回调收到 `code` 和 `state` 后，业务后端须核实原会话和一次性 state，60 秒内兑换。核对返回的成员、部门、应用、受众和 `grant_id`（原申请编号）。密钥、verifier 和令牌只在后端保存。
 
 受众为 `rest` 或 `mcp`。后者仅用于预先批准受管模型的客户端，向 `POST /v1/mcp` 发送带员工 Bearer 的 JSON-RPC。先调用 `initialize` 和 `notifications/initialized`。通过 `tools/list` 和 `tools/call` 使用 `knowledge_scopes`、`knowledge_search`、`knowledge_evidence`、`knowledge_validate`。参数与上表对应，请检查 `isError`。此入口不提供通用 OAuth 发现或任意路径工具。
 
