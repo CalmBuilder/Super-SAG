@@ -55,7 +55,7 @@ const HTTP_CONNECTION_LIMIT_ENV: &str = "SAG_ENTERPRISE_HTTP_CONNECTION_LIMIT";
 
 fn listener_limit(name: &str) -> Result<u16> {
     match std::env::var(name) {
-        Err(std::env::VarError::NotPresent) => Ok(64),
+        Err(std::env::VarError::NotPresent) => Ok(1024),
         value => value
             .ok()
             .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
@@ -256,7 +256,7 @@ async fn serve_enterprise_inner(
     let base = origin.clone().unwrap_or_else(|| format!("http://{}",listener.local_addr().unwrap()));
     let http = Arc::new(Http {
         identity: identity::Manager::load(&control, &base)?,
-        admission: admission::Admission::new(connection_limit),
+        admission: admission::Admission::load(&control, connection_limit)?,
         metrics: Default::default(),
         session_seconds,
         snapshots: Default::default(),
@@ -291,6 +291,7 @@ async fn serve_enterprise_inner(
                 "/enterprise/auth/oidc/callback" => "oidc_login",
                 "/enterprise/auth/oidc/bind" => "oidc_bound",
                 "/enterprise/auth/oidc/unbind" => "oidc_unbound",
+                "/enterprise/platform/concurrency" => "concurrency_management",
                 "/enterprise/platform/apps" => "application_management",
                 "/enterprise/platform/identity" => "identity_management",
                 "/enterprise/access" => "delegation_management",
@@ -359,8 +360,9 @@ async fn serve_enterprise_inner(
     let slots = Arc::new(Semaphore::new(usize::from(connection_limit)));
     #[cfg(target_os = "linux")]
     let monitor = if tls.is_some() && std::env::var_os("SAG_ENTERPRISE_MANAGED").as_deref() == Some(std::ffi::OsStr::new("1")) {
-        Some(operations::monitor(data.join(".launcher"), http.metrics.clone(), slots.clone(), connection_limit, online_stop.clone())?)
+        Some(operations::monitor(data.join(".launcher"), http.metrics.clone(), http.admission.clone(), slots.clone(), connection_limit, online_stop.clone())?)
     } else { None };
+    let checkpoint = tokio::spawn(admission::checkpoint(http.admission.clone(), http.control.clone(), online_stop.clone()));
     let result = match tls {
         Some(acceptor) => {
             listen_https(listener, stop, acceptor, slots, handler).await
@@ -375,6 +377,7 @@ async fn serve_enterprise_inner(
     online_scheduler.await?;
     artifact_scheduler.await?;
     http.library.finish().await?;
+    checkpoint.await??;
     result
 }
 
@@ -394,7 +397,7 @@ where
         tokio::select! {
             biased;
             _ = stop.cancelled() => break,
-            accepted = listener.accept() => {
+            accepted = super::accept_connection(&listener) => {
                 let (stream, peer) = accepted?;
                 let Ok(permit) = connections.clone().try_acquire_owned() else { continue };
                 let local = stream.local_addr()?;
@@ -843,6 +846,10 @@ async fn route(
             control.revoke_others(&session,request_id)?
         }
         (Method::GET, "/enterprise/session") => view(control, &session)?,
+        (Method::GET, "/enterprise/platform/concurrency") => http.admission.report(control, &session)?,
+        (Method::POST, "/enterprise/platform/concurrency") => {
+            http.admission.change(control, &session, body(request).await?, request_id)?
+        }
         (Method::GET, "/enterprise/platform/apps") => control::delegation::platform_access(control,&session,None,request_id,http.origin.is_some())?,
         (Method::POST, "/enterprise/platform/apps") => control::delegation::platform_access(control,&session,Some(body(request).await?),request_id,http.origin.is_some())?,
         (Method::GET, "/enterprise/platform/users") => control.platform_users(&session)?,
@@ -1987,7 +1994,7 @@ async fn library_route(
     let caller = http.control.scope(session, tenant, version)?;
     events::identify(request_id,Some(&caller.tenant_id),"member",&caller.member_id,false);
     let permit = if admission::metered(request.uri().path()) {
-        Some(http.admission.enter(&caller.tenant_id)?)
+        Some(http.admission.enter(&caller.tenant_id, request_id)?)
     } else {
         None
     };

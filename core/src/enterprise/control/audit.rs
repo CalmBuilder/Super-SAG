@@ -566,6 +566,40 @@ impl Control {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retention_keeps_cutoff_and_orders_equal_timestamps_by_id() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = root.path().join("data");
+        Control::initialize_with_admin(&data, "owner", "fixture-password", "fixture", None, true)?;
+        let control = Control::open(&data)?;
+        let db = Connection::open(data.join("control.sqlite"))?;
+        let cutoff = now() - 90 * 86400;
+        db.execute(
+            "WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x<1003)
+             INSERT INTO audit_logs(actor_type,actor_id,request_id,action,resource_id,created_at)
+             SELECT 'unknown','fixture',x,'retention','',
+                    CASE WHEN x<=1001 THEN ?1-1 WHEN x=1002 THEN ?1 ELSE ?1+1 END FROM seq",
+            [cutoff],
+        )?;
+        let remaining = || {
+            db.query_row(
+                "SELECT group_concat(request_id, ',') FROM
+                 (SELECT request_id FROM audit_logs WHERE action='retention' ORDER BY id)",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+        };
+        let before = generation(&db)?;
+        assert_eq!(control.purge_audit(cutoff)?, 1000);
+        assert_eq!(remaining()?, "1001,1002,1003");
+        assert_eq!(control.purge_audit(cutoff)?, 1);
+        assert_eq!(control.purge_audit(cutoff)?, 0);
+        assert_eq!(remaining()?, "1002,1003");
+        assert_eq!(generation(&db)?, before + 2);
+        Ok(())
+    }
+
     #[test]
     fn interrupt_after_fifty_thousand() -> Result<()> {
         let root = tempfile::tempdir()?;

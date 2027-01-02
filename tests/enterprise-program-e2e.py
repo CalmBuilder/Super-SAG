@@ -267,6 +267,26 @@ def main():
                         headers['Accept'] = 'application/json, text/event-stream'
                     return request(path, payload, headers, method)[:2]
 
+                # Verified API key callers share the department's admission count with SSE.
+                policy = 'platform/concurrency'
+                def department():
+                    return next(x for x in owner.call(policy, None, False)[1]['tenants'] if x['tenant_id'] == tenant)
+
+                def cap(value):
+                    assert owner.call(policy, dict(tenant_id=tenant, limit=value, version=department()['version']), False)[0] == 200
+
+                cap(1)
+                with urllib.request.urlopen(urllib.request.Request(
+                        base + '/enterprise/events', headers=owner.headers()), timeout=5) as events:
+                    assert events.readline().strip() == b': connected'
+                    for route, payload in (('/v1/folders', None), ('/mcp', {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})):
+                        code, error = program(route, payload)
+                        assert code == 429 and error['error']['code'] == 'busy', (route, code)
+                    assert department()['history']['denied'] == 2
+                    cap(0)
+                    assert program('/v1/folders')[0] == 200
+                print('PASS API key REST and MCP share department concurrency with browser streams')
+
                 assert program('/v1/folders', key='')[0] == 401
                 for route in ('member/handover?member_id=', 'platform/user/handover?user_id='):
                     status, result = program('/enterprise/' + route + invited['member_id'])

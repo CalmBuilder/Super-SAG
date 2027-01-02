@@ -141,28 +141,53 @@ The server runs at most two password calculations at once and tracks up to 10,00
 
 ### Handling busy requests
 
-Event streams, answers, searches, summaries, file folding, exploration, file uploads and downloads, chat image uploads and reads, and API/MCP requests share a budget for active requests. With the default 64 connections, the service admits up to 60 such requests, including at most 58 from one tenant. Each open page may hold an event stream. At either limit, new requests receive `429 busy` and `Retry-After: 1` without queuing. Close unused pages or wait for current work to finish. If the outcome of a write such as an upload is unclear, check whether it succeeded before submitting it again.
+Event streams, answers, searches, summaries, file folding, exploration, file uploads and downloads, chat image uploads and reads, and applicable API/MCP requests share a concurrency limit. With the candidate default of 1024 connections, the service admits up to 1020 such requests, including at most 1018 from one tenant. Enterprise 0.1.13 defaults to 64 connections with limits of 60 and 58 respectively. At either request limit, new requests under this policy on accepted connections receive `429 busy` and `Retry-After: 1` without queuing. Close unused pages or wait for current work to finish. If the outcome of a write such as an upload is unclear, check whether it succeeded before submitting it again.
 
-For both direct HTTPS and loopback HTTP, subtract one quarter of the configured connection limit, rounded down and capped at 4. For each tenant, subtract another eighth of the original limit, rounded down and capped at 2. Login, membership revocation and folder listings use no slots from this budget. They still require available connections. Idle connections and handshakes also count toward the listener limit.
+**Concurrent requests** count operations still in progress at the same instant. Ten open event streams and three quick searches in progress count as 13. When the searches finish, the count falls to 10. **Requests per minute** count all metered calls from one application during a calendar minute. These two limits work independently.
+
+For both direct HTTPS and loopback HTTP, subtract one quarter of the configured connection limit, rounded down and capped at 4. For each tenant, subtract another eighth of the original limit, rounded down and capped at 2. Login, membership revocation and folder listings do not count toward these concurrency limits. They still require available connections. Idle connections and handshakes also count toward the listener limit.
+
+The database, logs and source files also use file descriptors. To hold 1024 connections, the service process needs an open file limit above 1024. On Linux the listener pauses and retries when descriptors run out. New requests can still time out. Check the actual process limit and leave headroom.
+
+### Monitor department concurrency and set limits (candidate)
+
+As a system administrator, open **Enterprise management → Department concurrency**. Find a department by name or tenant ID. The visible page refreshes every three seconds. Select **Refresh** for an immediate update. Requests from the web, API keys and employee delegation share the same department limit. A cross-department read counts against the caller’s department.
+
+![An administrator reviews two test departments and edits the Engineering limit](/images/enterprise-concurrency-en.png)
+
+1. **Current / limit** shows how many controlled requests are still in progress and the effective department limit. For example, 1 / 5 means one active request and a maximum of five at once. The service limit applies across all departments.
+2. **All-time peak** records the highest concurrent count and when it was first reached. **Limit reached** counts new requests that brought usage up to the department limit. **Requests rejected** counts concurrency rejections at department and service level. Reaching the limit once and rejecting three more requests counts as one hit and three rejections.
+3. Select **Set limit**, enter an integer from 1 to the default department limit and select **Save limit**. Enter 0 to restore the default. Changes apply immediately to this department only. If the service connection limit drops, the new department default also caps any configured value.
+4. Lowering the limit from five to two lets three existing requests finish. New controlled requests receive `429 busy` until fewer than two are active. A single event stream can fill a very small limit. Close idle pages or raise the limit. Management and revocation still need an available connection.
+
+In **Platform audit**, filter by tenant ID and action. The policy update and its audit event commit or roll back together.
+
+| Audit action | Recorded details |
+| --- | --- |
+| `concurrency_limit_changed` | Administrator, old and new values. Zero selects the default |
+| `concurrency_reached` | Hits in the batch, last limit reached and time |
+| `concurrency_denied` | Rejection due to the department limit (`reason=tenant`) or service limit (`reason=global`). Both active and limit refer to the department |
+
+Concurrent counts fall as requests finish. Historical counters and limit hits are normally saved in batches every two seconds and again during orderly shutdown. A crash can lose the latest unsaved statistics. Detailed events follow the audit retention policy. Cumulative totals persist separately. Configure application requests per minute under **Applications**.
 
 ### Configure the direct HTTPS connection limit
 
-The enterprise direct HTTPS listener allows 64 simultaneous connections by default. Set `SAG_ENTERPRISE_TLS_CONNECTION_LIMIT` in the startup environment to an integer from 1 to 65535. Keep the existing data directory and IP settings when you restart the service. The following commands set a limit of 96.
+The candidate direct HTTPS listener allows 1024 simultaneous connections by default. Set `SAG_ENTERPRISE_TLS_CONNECTION_LIMIT` in the startup environment to an integer from 1 to 65535. Keep the existing data directory and IP settings when you restart the service. The following commands set a limit of 96.
 
 ```sh
 export SAG_ENTERPRISE_TLS_CONNECTION_LIMIT=96
 ./app.sh restart
 ```
 
-Include the same setting each time you start the service. Live event streams count toward the limit, and one account can open multiple connections. If the limit is invalid, `restart` reports an error and leaves the current service running. This setting applies when the enterprise service terminates HTTPS directly.
+Existing systemd units keep their configured value after an upgrade. Follow the steps below to regenerate the unit if needed. Include the same setting each time you start the service. Live event streams count toward the limit, and one account can open multiple connections. If the limit is invalid, `restart` reports an error and leaves the current service running. This setting applies when the enterprise service terminates HTTPS directly.
 
 ### Configure backend connections for a reverse proxy
 
 Set `SAG_ENTERPRISE_SESSION_TTL_SECONDS=3600` before starting the enterprise service to give new sign-ins one hour. The default is 43200 seconds (12 hours). Only integers from 900 to 43200 are accepted. Restart after changing the setting. Existing sessions keep their original expiry. The browser cookie and server session use the same lifetime. Unset the variable and restart to restore the default.
 
-If a reverse proxy terminates HTTPS, you can set `SAG_ENTERPRISE_HTTP_CONNECTION_LIMIT=96` before starting the enterprise loopback HTTP process. The default is 64. Values outside the integer range 1 to 65535 prevent that process from starting. After restarting, check the loopback HTTP limit in the startup log. Unset the variable and restart to restore the default.
+If a reverse proxy terminates HTTPS, you can set `SAG_ENTERPRISE_HTTP_CONNECTION_LIMIT=96` before starting the enterprise loopback HTTP process. The default is 1024 in the candidate and 64 in Enterprise 0.1.13. Values outside the integer range 1 to 65535 prevent that process from starting. After restarting, check the loopback HTTP limit in the startup log. Unset the variable and restart to restore the default.
 
-Keep the combined upstream pools of all proxy processes within the service limit and reserve room for local clients. At capacity the service can reset new connections and the proxy can return 502. Bound the queue wait at the proxy. This limit is independent of the direct HTTPS limit. The two limits do not add together.
+Idle connections also count toward the limit. Check available memory and open file limits before deployment. Set client concurrency according to measured latency. Keep the combined upstream pools of all proxy processes within the service limit and reserve room for local clients. At capacity the service can reset new connections and the proxy can return 502. Bound the queue wait at the proxy. This limit is independent of the direct HTTPS limit. The two limits do not add together.
 
 ## Online sources (in development)
 
@@ -376,13 +401,15 @@ New instances of 0.1.6 use control schema version 6. Version 0.1.5 used schema v
 
 Migration holds the exclusive maintenance lock and updates the control database in one transaction. Accounts, passwords, enabled states and existing audit IDs are preserved. Audit rows imported from version 1 use the `legacy` stage and an empty source. Disabled jobs with unknown reasons remain manually disabled. Migration leaves the service and jobs stopped and does not upgrade tenant indexes.
 
-After an interruption, retry `./app.sh migrate` in the same directory. An upgraded instance is only checked. For a lock conflict, check that other programs have exited. Investigate unfinished file operations or mismatched review records before proceeding. Never edit the schema version manually. Start and verify the service from the new deployment only after migration succeeds. Rollback requires the pre-upgrade backup.
+After an interruption, retry `./app.sh migrate` in the same directory. Once both schema and index updates are complete, this command only validates the database. For a lock conflict, check that other programs have exited. Investigate unfinished file operations or mismatched review records before proceeding. Never edit the schema version manually. Start and verify the service from the new deployment only after migration succeeds. Rollback requires the pre-upgrade backup.
 
 After these checks, keep the previous server address and port and run `./app.sh start`. Do not run `init` again for an existing deployment. Check administrator login, tenant permissions, documents and indexes before resuming other writers.
 
 For rollback, stop all writes and keep the upgraded instance intact. Use the matching deployment for the backup and follow the isolation steps below. Never open upgraded data with an older binary.
 
 ## Audit search and export
+
+The candidate uses smaller audit indexes and keeps all events, their IDs and the 90-day retention policy. New databases and migrations from earlier schema versions use these indexes automatically. Early schema 9 candidates also require offline migration. Stop the service, create and verify a backup, then run `./app.sh migrate` to add the department concurrency table and update existing indexes. Each department inherits the service default. Peak tracking starts when this feature is enabled. Allow free disk space for rebuilding indexes and temporary files. SQLite can reuse freed pages even if the database file stays the same size.
 
 Earlier version 2 databases may lack the `aborted` export stage. During a maintenance window, stop all writers, back up and verify the archive, then run `./app.sh migrate` as described above. Existing version 2 events retain their stages, sources and IDs.
 
@@ -404,7 +431,7 @@ A login or API key authentication that cannot save its audit event returns `503 
 
 Run `./app.sh status` to check whether the process is running. A failed probe while all connections are busy does not mean the service has stopped. Use `./app.sh diagnose` for a local JSON report. Outside the ready phase it reports only the maintenance state and operation ID. In ready it checks the process, HTTPS, instance lock, writable directories, database identities, Docling files, log rotation, storage, connection capacity and queues. Failures return a nonzero code with `reasons`. Keep at least 10% and 1 GiB free. A full connection pool or a current wait of one second or more triggers an alert. This threshold does not change request timeouts.
 
-Tenant counters cover active request handlers, waits for search and answer workers or history locks, rejected requests and retries since startup. They exclude request bodies and credentials. The public `GET /enterprise/health` requires the configured Host and returns only `{"status":"ok"}` without a database query. Both launch modes rotate `.launcher/enterprise.log` at 50 MiB and keep five archives.
+In the candidate, `active_requests` counts concurrent metered requests for each tenant, including open event streams. `concurrency_peak` is the historical peak and `concurrency_denied` counts cumulative concurrency rejections. Other counters cover waits for search and answer workers or history locks, rejections and retries since startup. They exclude request bodies and credentials. The public `GET /enterprise/health` requires the configured Host and returns only `{"status":"ok"}` without a database query. Both launch modes rotate `.launcher/enterprise.log` at 50 MiB and keep five archives.
 
 The built-in launcher works without systemd. For optional supervision, stop the existing service first. From the deployment directory, run the following in a Bash script as the service account with a working user manager and the deployment variables set. It refuses to overwrite an existing unit.
 
@@ -589,7 +616,7 @@ Enterprise 0.1.13 supports browser configuration. Enterprise 0.1.12 uses control
 
 These steps apply to **Enterprise 0.1.13**. For 0.1.12, use the file instructions below. For the initial upgrade, stop the service, create and verify a backup and run `./app.sh migrate` on an isolated copy first. Existing bindings and grants carry over. Subsequent sign-in settings saved in the browser take effect without restarting the service.
 
-Suppose an Engineering employee uses a travel app to look up Finance policies. Sign-in identifies the employee. Delegation limits what the app may do on their behalf. You can use either separately. Open **Enterprise management → Help center** to search eight topics by task and role. Help ships with the web app and needs no external documentation site.
+Suppose an Engineering employee uses a travel app to look up Finance policies. Sign-in identifies the employee. Delegation limits what the app may do on their behalf. You can use either separately. Open **Enterprise management → Help center** to search nine topics by task and role in the candidate. Help ships with the web app and needs no external documentation site.
 
 ![Role-specific guidance in the help center](/images/enterprise-help-en.png)
 

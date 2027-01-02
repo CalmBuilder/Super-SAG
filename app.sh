@@ -43,7 +43,7 @@ usage() {
 SAG_ENTERPRISE_DATA_DIR 设置企业数据目录，默认 .local/super-sag-enterprise。
 SAG_ENTERPRISE_LAN_IP 设置本机局域网 IPv4；SAG_ENTERPRISE_PORT 默认 8367。
 SAG_ENTERPRISE_DOCLING_BUNDLE 指向源码部署的完整文档组件目录，发布包固定使用随包组件。
-SAG_ENTERPRISE_TLS_CONNECTION_LIMIT 设置直连 HTTPS 连接上限，默认 64，修改后 restart。
+SAG_ENTERPRISE_TLS_CONNECTION_LIMIT 设置直连 HTTPS 连接上限，默认 1024，修改后 restart。
 diagnose 检查运行健康。diagnose --phase-only 只查维护阶段和操作 ID。
 certificate 显示首次访问需要信任的内网 CA 证书及指纹。
 personal 保留原有个人版 Web，SAG_WEB_HOST/PORT 和 SAG_DATA_DIR 保持原有含义。

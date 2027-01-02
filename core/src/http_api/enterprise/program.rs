@@ -28,7 +28,7 @@ pub(super) async fn handle(http: &Arc<Http>, mut request: Request<Incoming>, loc
             Err(error) if matches!(error.downcast_ref::<control::Rejected>(),Some(control::Rejected(401|403|409,_,_))) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let permit = worker.admission.enter(&caller.tenant_id)?;
+        let permit = worker.admission.enter(&caller.tenant_id, &request_id)?;
         let (service, access) = worker.library.search_access(&worker.control, &caller)?;
         Ok(Some((caller, service, access, permit)))
     }).await??;

@@ -44,7 +44,7 @@ def run(binary, root, legacy):
             assert result.returncode != 0 and LIMIT in result.stderr, value
         print("PASS invalid limits rejected")
     for limit in ([None] if legacy else [None, 1, 96]):
-        cap = limit or 64
+        cap = limit or (64 if legacy else 1024)
         ready = root / f"ready-{cap}"
         trace = root / f"trace-{cap}"
         with contextlib.ExitStack() as stack:

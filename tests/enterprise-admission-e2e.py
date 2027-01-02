@@ -71,9 +71,14 @@ def exercise(binary, direct, limit):
     with tempfile.TemporaryDirectory(prefix="sag-admission-") as tmp, contextlib.ExitStack() as stack:
         root = Path(tmp)
         cert, key = root / "cert", root / "key"
-        env = dict(os.environ, APPDATA=tmp, XDG_CONFIG_HOME=tmp,
-                   SAG_ENTERPRISE_TLS_CONNECTION_LIMIT=str(limit),
-                   SAG_ENTERPRISE_HTTP_CONNECTION_LIMIT=str(limit))
+        env = dict(os.environ, APPDATA=tmp, XDG_CONFIG_HOME=tmp)
+        for variable in ("SAG_ENTERPRISE_TLS_CONNECTION_LIMIT", "SAG_ENTERPRISE_HTTP_CONNECTION_LIMIT"):
+            if limit is None:
+                env.pop(variable, None)
+            else:
+                env[variable] = str(limit)
+        if limit is None:
+            limit = 1024
         cmd = [str(binary), "enterprise", "--data-dir", str(root / "data")]
         password = secrets.token_urlsafe(24)
         a, b = str(uuid.uuid4()), str(uuid.uuid4())
@@ -98,7 +103,7 @@ def exercise(binary, direct, limit):
                 ["node", str(Path(__file__).with_name("enterprise-p0-proxy.cjs"))],
                 text=True, stdin=subprocess.PIPE))
             stack.callback(proxy.terminate)
-            proxy.stdin.write(json.dumps(dict(backend=port, certificate=str(cert), key=str(key), ready=str(ready))))
+            proxy.stdin.write(json.dumps(dict(backend=port, maxSockets=limit, certificate=str(cert), key=str(key), ready=str(ready))))
             proxy.stdin.close()
             for _ in range(100):
                 if ready.exists():
@@ -175,3 +180,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     for direct in [True, False]:
         exercise(args.binary.resolve(), direct, 64)
+        exercise(args.binary.resolve(), direct, None)

@@ -90,7 +90,15 @@ fn check_organizations(db: &Connection, ddl: &str) -> Result<()> {
     Ok(())
 }
 
+fn concurrency_ddl() -> &'static str {
+    &DDL[DDL.find("CREATE TABLE IF NOT EXISTS tenant_concurrency (").unwrap()
+        ..DDL.find("CREATE TABLE IF NOT EXISTS audit_retention (").unwrap()]
+}
+
 pub(super) fn check(db: &Connection) -> Result<()> {
+    let expected = concurrency_ddl().trim().trim_end_matches(';').replace(" IF NOT EXISTS", "");
+    ensure!(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='tenant_concurrency' AND sql=?")?
+        .exists([expected])?, "部门并发配置表缺失或不匹配，请停服备份后执行 ./app.sh migrate");
     check_organizations(db, organization_ddl())?;
     check_access_objects(db, access_ddl())?;
     ensure!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?, "控制库关联无效");
@@ -278,9 +286,12 @@ mod linux {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version == VERSION {
+            let missing = !tx.prepare("SELECT 1 FROM sqlite_schema WHERE name='tenant_concurrency'")?.exists([])?;
+            tx.execute_batch(concurrency_ddl())?;
+            let changed = compact_audit_indexes(&tx)? || missing;
             validate(&tx)?;
             tx.commit()?;
-            return Ok(false);
+            return Ok(changed);
         }
         ensure!(matches!(version, 1..=8), "企业控制库版本不兼容");
         if version == 8 {
@@ -343,6 +354,7 @@ mod linux {
         if version < 4 {
             tx.execute_batch(&format!("ALTER TABLE tenants ADD COLUMN {}", download_column()))?;
         }
+        tx.execute_batch(concurrency_ddl())?;
         tx.execute_batch(share_ddl())?;
         if version == 5 {
             tx.execute_batch("INSERT INTO folder_shares(id,organization_id,source_tenant_id,source_membership_id,
@@ -355,6 +367,7 @@ mod linux {
                 DROP TABLE prior_scope;
                 DROP TABLE prior_shares;")?;
         }
+        compact_audit_indexes(&tx)?;
         validate(&tx)?;
         tx.pragma_update(None, "user_version", VERSION)?;
         #[cfg(feature = "test-fault-injection")]
@@ -362,6 +375,54 @@ mod linux {
             std::process::exit(86)
         }
         tx.commit()?;
+        Ok(true)
+    }
+
+    // id is the INTEGER PRIMARY KEY. SQLite already appends it to each index,
+    // and can scan an equality range backwards for newest-first pagination.
+    // Both layouts are readable by v9. Rebuild only during offline migration.
+    const LEGACY_AUDIT_INDEXES: [&str; 4] = [
+        "CREATE INDEX audit_tenant_page ON audit_logs(tenant_id,id DESC)",
+        "CREATE INDEX audit_cleanup ON audit_logs(created_at,id)",
+        "CREATE INDEX audit_actor_page ON audit_logs(actor_type,actor_id,id DESC)",
+        "CREATE INDEX audit_action_page ON audit_logs(action,id DESC)",
+    ];
+
+    fn check_audit_indexes(db: &Connection) -> Result<bool> {
+        let mut objects = db.prepare(
+            "SELECT sql FROM sqlite_schema WHERE tbl_name='audit_logs' AND type IN ('index','trigger')",
+        )?;
+        let mut count = 0;
+        let mut legacy = 0;
+        for definition in objects.query_map([], |r| r.get::<_, String>(0))? {
+            let definition = definition?;
+            if LEGACY_AUDIT_INDEXES.contains(&definition.as_str()) {
+                legacy += 1;
+            } else {
+                ensure!(
+                    audit_ddl()
+                        .split(';')
+                        .skip(1)
+                        .any(|sql| sql.trim().replace(" IF NOT EXISTS", "") == definition),
+                    "未知审计索引或触发器"
+                );
+            }
+            count += 1;
+        }
+        ensure!(count == LEGACY_AUDIT_INDEXES.len(), "缺少审计索引");
+        ensure!(legacy == 0 || legacy == count, "审计索引版本不一致");
+        Ok(legacy != 0)
+    }
+
+    fn compact_audit_indexes(tx: &Connection) -> Result<bool> {
+        if !check_audit_indexes(tx)? {
+            return Ok(false);
+        }
+        tx.execute_batch(
+            "DROP INDEX audit_tenant_page; DROP INDEX audit_cleanup;
+             DROP INDEX audit_actor_page; DROP INDEX audit_action_page;",
+        )?;
+        tx.execute_batch(audit_ddl().split_once(';').unwrap().1)?;
         Ok(true)
     }
 
@@ -380,22 +441,7 @@ mod linux {
         if !old_audit(tx)? {
             return Ok(());
         }
-        let mut count = 0;
-        {
-            let mut objects=tx.prepare("SELECT sql FROM sqlite_schema WHERE tbl_name='audit_logs' AND type IN ('index','trigger')")?;
-            for definition in objects.query_map([], |r| r.get::<_, String>(0))? {
-                let definition = definition?;
-                ensure!(
-                    audit_ddl()
-                        .split(';')
-                        .skip(1)
-                        .any(|sql| sql.trim().replace(" IF NOT EXISTS", "") == definition),
-                    "未知审计索引或触发器"
-                );
-                count += 1;
-            }
-        }
-        ensure!(count == 4, "缺少审计索引");
+        check_audit_indexes(tx)?;
         let high: i64 = tx.query_row(
             "SELECT coalesce(max(seq),0) FROM sqlite_sequence WHERE name='audit_logs'",
             [],

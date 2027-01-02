@@ -1,49 +1,8 @@
-// Bound expensive requests after authentication. No waiters hold sockets.
-use super::{Arc, BodyExt, HashMap, HttpResponse, Limit, Mutex};
-
-pub(super) struct Admission {
-    total: usize,
-    per_tenant: usize,
-    active: Mutex<Active>,
-}
-
-#[derive(Default)]
-struct Active {
-    total: usize,
-    tenants: HashMap<String, usize>,
-}
-
-pub(super) struct Permit {
-    admission: Arc<Admission>,
-    tenant: String,
-}
-
-impl Admission {
-    pub(super) fn new(limit: u16) -> Arc<Self> {
-        let limit = usize::from(limit);
-        let total = limit - (limit / 4).min(4);
-        Arc::new(Self {
-            total,
-            per_tenant: total - (limit / 8).min(2),
-            active: Mutex::default(),
-        })
-    }
-
-    pub(super) fn enter(self: &Arc<Self>, tenant: &str) -> Result<Permit, Limit> {
-        let mut active = self.active.lock().unwrap();
-        if active.total >= self.total
-            || active.tenants.get(tenant).copied().unwrap_or(0) >= self.per_tenant
-        {
-            return Err(Limit::Busy);
-        }
-        active.total += 1;
-        *active.tenants.entry(tenant.to_owned()).or_default() += 1;
-        Ok(Permit {
-            admission: self.clone(),
-            tenant: tenant.into(),
-        })
-    }
-}
+//! Streaming responses retain the permit until the response body is dropped.
+use super::{Arc, BodyExt, CancellationToken, Control, HttpResponse};
+pub(super) use crate::enterprise::control::concurrency::Admission;
+use crate::enterprise::control::concurrency::Permit;
+use std::time::Duration;
 
 impl Permit {
     pub(super) fn hold(self, response: HttpResponse) -> HttpResponse {
@@ -55,18 +14,6 @@ impl Permit {
             })
             .boxed()
         })
-    }
-}
-
-impl Drop for Permit {
-    fn drop(&mut self) {
-        let mut active = self.admission.active.lock().unwrap();
-        active.total -= 1;
-        let count = active.tenants.get_mut(&self.tenant).unwrap();
-        *count -= 1;
-        if *count == 0 {
-            active.tenants.remove(&self.tenant);
-        }
     }
 }
 
@@ -85,4 +32,27 @@ pub(super) fn metered(path: &str) -> bool {
             | "/enterprise/explore/graph"
             | "/enterprise/explore/evidence"
     )
+}
+
+// A single worker checkpoints changed departments. Flush once more after the
+// listener drains. Failed writes stay dirty and are retried on the next pass.
+pub(super) async fn checkpoint(
+    admission: Arc<Admission>,
+    control: Arc<Control>,
+    stop: CancellationToken,
+) -> anyhow::Result<()> {
+    loop {
+        let final_pass = tokio::select! {
+            _ = stop.cancelled() => true,
+            _ = tokio::time::sleep(Duration::from_secs(2)) => false,
+        };
+        let (state, db) = (admission.clone(), control.clone());
+        let result = tokio::task::spawn_blocking(move || state.flush(&db)).await?;
+        if final_pass {
+            return result;
+        }
+        if result.is_err() {
+            eprintln!("部门并发历史写入失败，将重试");
+        }
+    }
 }

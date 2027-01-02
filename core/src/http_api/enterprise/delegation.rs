@@ -96,7 +96,7 @@ pub(super) async fn handle(
     };
     let a = c.read(|db| d::resolve(db, &key, aud))?;
     events::identify(req, Some(&a.tenant), "member", &a.member, false);
-    let permit = http.admission.enter(&a.tenant)?;
+    let permit = http.admission.enter(&a.tenant, req)?;
     let mut args: Value = if expected == Method::POST {
         body(request).await?
     } else {

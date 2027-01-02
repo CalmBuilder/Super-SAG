@@ -62,7 +62,7 @@ impl Metrics {
     }
 
     #[cfg(target_os = "linux")]
-    fn snapshot(&self) -> Value {
+    fn snapshot(&self, admission: &admission::Admission) -> Value {
         let mut tenants = serde_json::Map::new();
         for (id, counts) in self.tenants.lock().unwrap().iter() {
             let oldest = counts
@@ -78,10 +78,7 @@ impl Metrics {
                 }),
             );
         }
-        for id in events::active_tenants() {
-            let row = tenants.entry(id).or_insert_with(|| json!({}));
-            row["active_requests"] = json!(row["active_requests"].as_u64().unwrap_or(0) + 1);
-        }
+        admission.diagnostics(&mut tenants);
         Value::Object(tenants)
     }
 }
@@ -123,6 +120,7 @@ fn rotate(directory: &std::path::Path) -> std::io::Result<()> {
 pub(super) fn monitor(
     directory: PathBuf,
     metrics: Arc<Metrics>,
+    admission: Arc<admission::Admission>,
     slots: Arc<Semaphore>,
     limit: u16,
     stop: CancellationToken,
@@ -171,7 +169,7 @@ pub(super) fn monitor(
                             "{}",
                             json!({
                                 "connections": usize::from(limit) - slots.available_permits(),
-                                "limit": limit, "log_ok": log_ok, "tenants": metrics.snapshot(),
+                                "limit": limit, "log_ok": log_ok, "tenants": metrics.snapshot(&admission),
                             })
                         );
                     }

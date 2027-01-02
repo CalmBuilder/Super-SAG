@@ -150,9 +150,11 @@ async function watchWorkspace(scope: Connection) {
     changed(scope)
     emit('data-changed')
   }
+  let reconnectDelay = 500
   while (!signal.aborted) {
     try {
       const response = await retrieve('events', scope.session, undefined, signal)
+      reconnectDelay = 500
       void (async () => {
         await refresh()
         if (signal.aborted) return
@@ -174,8 +176,12 @@ async function watchWorkspace(scope: Connection) {
       })
     } catch (error) {
       if (signal.aborted || error instanceof EnterpriseError && (error.status === 401 || error.code === 'scope_changed')) return
+      // Busy event streams must not retry faster than the server's Retry-After.
+      if (error instanceof EnterpriseError && error.status === 429) {
+        reconnectDelay = Math.min(8000, reconnectDelay * 2)
+      }
     }
-    if (!signal.aborted) await new Promise(resolve => setTimeout(resolve, 500))
+    if (!signal.aborted) await new Promise(resolve => setTimeout(resolve, reconnectDelay))
   }
 }
 

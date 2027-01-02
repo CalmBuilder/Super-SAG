@@ -309,7 +309,7 @@ def render_unit(args, data):
     print('[Unit]\nDescription=Super-SAG enterprise\nStartLimitIntervalSec=60\nStartLimitBurst=3')
     print('[Service]\nType=exec\nUMask=0077\nRestart=on-failure\nRestartSec=5s')
     print('RestartPreventExitStatus=78\nTimeoutStartSec=135s\nTimeoutStopSec=35s')
-    for key, default in [('SAG_ENTERPRISE_TLS_CONNECTION_LIMIT', '64'),
+    for key, default in [('SAG_ENTERPRISE_TLS_CONNECTION_LIMIT', '1024'),
                          ('SAG_ENTERPRISE_SESSION_TTL_SECONDS', '43200'),
                          ('SAG_ENTERPRISE_DOCLING_BUNDLE', None)]:
         value = os.environ.get(key, default)

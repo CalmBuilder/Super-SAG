@@ -108,6 +108,47 @@ def exercise(root, args):
     run('backup', '--output', root / 'bad-policy.tar', fail=True)
     print('PASS default off, invalid policy values and v9 missing constraint rejected')
 
+    # Pre-compaction v9 used the same table, but included id a second time in each index.
+    data = root / 'early-v9'
+    run(*init)
+    control = data / 'control.sqlite'
+    with closing(sqlite3.connect(control)) as db:
+        db.executescript("""
+            DROP TABLE tenant_concurrency;
+            DROP INDEX audit_tenant_page;
+            DROP INDEX audit_cleanup;
+            DROP INDEX audit_actor_page;
+            DROP INDEX audit_action_page;
+            CREATE INDEX audit_tenant_page ON audit_logs(tenant_id,id DESC);
+            CREATE INDEX audit_cleanup ON audit_logs(created_at,id);
+            CREATE INDEX audit_actor_page ON audit_logs(actor_type,actor_id,id DESC);
+            CREATE INDEX audit_action_page ON audit_logs(action,id DESC);
+            INSERT INTO audit_logs(actor_type,actor_id,request_id,action,resource_id,created_at)
+                VALUES('deployment','fixture','audit-id','test','fixture',0);
+            UPDATE sqlite_sequence SET seq=seq+500 WHERE name='audit_logs';
+        """)
+        logs = list(db.execute('SELECT * FROM audit_logs ORDER BY id'))
+        high = db.execute("SELECT seq FROM sqlite_sequence WHERE name='audit_logs'").fetchone()
+        # Force post-rebuild validation failure to check transactional rollback.
+        index = db.execute("SELECT sql FROM sqlite_schema WHERE name='folder_share_current'").fetchone()[0]
+        db.execute('DROP INDEX folder_share_current')
+        old = schema(db)
+    run('migrate', fail=True)
+    with closing(sqlite3.connect(control)) as db:
+        assert schema(db) == old
+        db.execute(index)
+        db.execute('CREATE INDEX unexpected ON audit_logs(result)')
+    run('migrate', fail=True)
+    with closing(sqlite3.connect(control)) as db:
+        db.execute('DROP INDEX unexpected')
+    assert '迁移至版本 9' in run('migrate')
+    assert '无需迁移' in run('migrate')
+    with closing(sqlite3.connect(control)) as db:
+        assert schema(db) == reference
+        assert list(db.execute('SELECT * FROM audit_logs ORDER BY id')) == logs
+        assert db.execute("SELECT seq FROM sqlite_sequence WHERE name='audit_logs'").fetchone() == high
+    print('PASS v9 audit index rollback, unknown index refusal, idempotence, events and sequence')
+
     for version, binary in ((7, args.v7), (8, args.v8)):
         if not binary:
             continue

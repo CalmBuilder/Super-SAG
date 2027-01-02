@@ -230,9 +230,9 @@ async function run(input) {
         stage = 'select tenant';
         await page.locator('#enterprise-tenant').selectOption(account.tenantId);
         stage = 'open folder';
-        const library = page.getByRole('region', { name: '文件列表' });
+        const library = page.getByRole('region', { name: /^(文件列表|网格视图)$/ });
         const heading = library.getByRole('heading', { name: account.folder, exact: true });
-        const folderButton = library.getByRole('button', { name: account.folder, exact: true });
+        const folderButton = page.locator('#workspace-sidebar').getByRole('button', { name: account.folder, exact: true });
         await heading.or(folderButton).first().waitFor();
         if (!await heading.isVisible()) await folderButton.click();
         await heading.waitFor();

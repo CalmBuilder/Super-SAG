@@ -16,11 +16,11 @@ function forwardHeaders(headers) {
   return result;
 }
 
-const { backend, host = '127.0.0.1', certificate, key, ready, trace } = JSON.parse(readFileSync(0, 'utf8'));
+const { backend, host = '127.0.0.1', certificate, key, ready, trace, maxSockets = 96 } = JSON.parse(readFileSync(0, 'utf8'));
 if (!Number.isInteger(backend) || backend < 1 || backend > 65535) throw Error('Invalid loopback backend port');
 if (trace) monitorLoop(gap => appendFileSync(trace + '.gaps', JSON.stringify(gap) + '\n', { mode: 0o600 }));
 const connections = new Set();
-const agent = pool(Agent, { maxSockets: 96, maxFreeSockets: 16 });
+const agent = pool(Agent, { maxSockets, maxFreeSockets: 16 });
 const proxy = createServer({ cert: readFileSync(certificate), key: readFileSync(key) }, (incoming, outgoing) => {
   const id = trace ? incoming.headers['x-sag-benchmark-id'] : null;
   const record = typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id) ? {

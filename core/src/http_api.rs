@@ -585,6 +585,28 @@ async fn listen(
     }).await
 }
 
+// A full descriptor table is temporary. Keep existing sessions alive while
+// waiting for handles to be released. The outer select still handles shutdown.
+async fn accept_connection(
+    listener: &TcpListener,
+) -> std::io::Result<(tokio::net::TcpStream, SocketAddr)> {
+    #[cfg(target_os = "linux")]
+    let mut warned = false;
+    loop {
+        match listener.accept().await {
+            #[cfg(target_os = "linux")]
+            Err(error) if matches!(error.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => {
+                if !warned {
+                    eprintln!("监听器暂时无法接入新连接，请检查打开文件数上限：{error}");
+                    warned = true;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
 async fn listen_http<F, H>(listener: TcpListener, stop: CancellationToken, connection_limit: u16, handler: F) -> Result<()>
 where
     F: Fn(Request<Incoming>, CancellationToken, SocketAddr) -> H + Clone + Send + 'static,
@@ -596,7 +618,7 @@ where
         tokio::select! {
             biased;
             _=stop.cancelled()=>break,
-            accepted=listener.accept()=>{
+            accepted=accept_connection(&listener)=>{
                 let (stream,peer)=accepted?;
                 let Ok(permit)=connections.clone().try_acquire_owned() else {continue};
                 let local=stream.local_addr()?;

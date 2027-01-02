@@ -19,6 +19,7 @@ struct Context {
     actor: Option<(&'static str, String)>,
     policy: bool,
     export_started: bool,
+    concurrency: Option<String>,
     target: String,
 }
 
@@ -59,9 +60,11 @@ pub(crate) fn request_tenant(request: &str) -> Option<String> {
     ACTIVE.lock().unwrap().get(request)?.tenant.clone()
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn active_tenants() -> Vec<String> {
-    ACTIVE.lock().unwrap().values().filter_map(|ctx| ctx.tenant.clone()).collect()
+pub(crate) fn concurrency_denied(request: &str, tenant: &str, reason: &str, current: usize, limit: usize) {
+    if let Some(ctx) = ACTIVE.lock().unwrap().get_mut(request) {
+        ctx.tenant = Some(tenant.into());
+        ctx.concurrency = Some(format!("reason={reason} active={current} limit={limit}"));
+    }
 }
 
 pub(crate) fn identify(
@@ -204,12 +207,13 @@ pub(crate) async fn rejection(
             || action == "login"
             || (actor.0 == "unknown" && status == 401)
             || (status == 429 && matches!(action, "password_changed" | "password_reset"));
+        let details = ctx.concurrency.as_ref().map(|info| format!("{info} operation={action}"));
         let event = Event {
             tenant: ctx.tenant.as_deref(),
             actor,
             request: &request,
-            action,
-            resource: &ctx.target,
+            action: if details.is_some() { "concurrency_denied" } else { action },
+            resource: details.as_deref().unwrap_or(&ctx.target),
             stage: if action == "audit_export" {
                 "aborted"
             } else if auth {

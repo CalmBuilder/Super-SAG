@@ -155,6 +155,12 @@ CREATE TABLE IF NOT EXISTS enterprise_job_stop_reasons (
 CREATE INDEX IF NOT EXISTS jobs_by_member ON enterprise_online_jobs(tenant_id,member_id,state);
 CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions(user_id,expires_at);
 CREATE INDEX IF NOT EXISTS keys_by_user ON enterprise_api_keys(user_id,revoked_at);
+CREATE TABLE IF NOT EXISTS tenant_concurrency (
+    tenant_id TEXT PRIMARY KEY NOT NULL REFERENCES tenants(id),
+    request_limit INTEGER NOT NULL DEFAULT 0 CHECK(request_limit BETWEEN 0 AND 65535),
+    version INTEGER NOT NULL DEFAULT 0 CHECK(version>=0),
+    history TEXT
+);
 CREATE TABLE IF NOT EXISTS audit_retention (
     id INTEGER PRIMARY KEY CHECK(id=1),
     generation INTEGER NOT NULL CHECK(generation>=0)
@@ -173,10 +179,10 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     stage TEXT NOT NULL DEFAULT 'completed' CHECK(stage IN ('legacy','authentication','authorization','started','completed','aborted')),
     source TEXT NOT NULL DEFAULT ''
 );
-CREATE INDEX IF NOT EXISTS audit_tenant_page ON audit_logs(tenant_id,id DESC);
-CREATE INDEX IF NOT EXISTS audit_cleanup ON audit_logs(created_at,id);
-CREATE INDEX IF NOT EXISTS audit_actor_page ON audit_logs(actor_type,actor_id,id DESC);
-CREATE INDEX IF NOT EXISTS audit_action_page ON audit_logs(action,id DESC);
+CREATE INDEX IF NOT EXISTS audit_tenant_page ON audit_logs(tenant_id);
+CREATE INDEX IF NOT EXISTS audit_cleanup ON audit_logs(created_at);
+CREATE INDEX IF NOT EXISTS audit_actor_page ON audit_logs(actor_type,actor_id);
+CREATE INDEX IF NOT EXISTS audit_action_page ON audit_logs(action);
 CREATE TABLE IF NOT EXISTS enterprise_file_intents (
     tenant_id TEXT NOT NULL REFERENCES tenants(id),
     member_id TEXT NOT NULL,

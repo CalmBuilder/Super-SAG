@@ -114,6 +114,11 @@ def main():
         init = command('init', '--login', 'owner', '--tenant', '甲', '--password-stdin', input=password+'\n')
         tenant = init.strip().split()[-1]
         assert uuid.UUID(tenant)
+        for override, expected in [(None, 1024), ('96', 96)]:
+            extra = {TLS_CONNECTION_LIMIT: override} if override else {}
+            unit = command('systemd-unit', extra_env=extra)
+            assert f'Environment="{TLS_CONNECTION_LIMIT}={expected}"' in unit
+        print('PASS systemd unit default 1024 and explicit 96')
         assert (data/'docling/active.json').is_file()
         assert not (data/'tenants'/tenant/'docling').exists()
         ca = data/'tls/enterprise-ca.crt'
@@ -144,7 +149,7 @@ def main():
             tls_context = ssl.create_default_context(cafile=str(ca))
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                 urllib.request.HTTPSHandler(context=tls_context))
-            check_connection_limit(address, port, tls_context, 64, data)
+            check_connection_limit(address, port, tls_context, 1024, data)
 
             def request(path, payload=None, headers=None):
                 headers = dict(headers or {})
@@ -250,7 +255,7 @@ def main():
             assert ca.read_bytes() == fingerprint and request('/')[0] == 200
             check_connection_limit(address, port, tls_context, 96, data)
             assert request('/')[0] == 200
-            print('PASS: direct HTTPS limits 64 and 96, with invalid restart leaving the old service running.')
+            print('PASS: direct HTTPS limits 1024 and 96, with invalid restart leaving the old service running.')
             command('stop')
             command('status', ok=False)
             error = command('enterprise', '--data-dir', str(data), 'serve', '--host', address,

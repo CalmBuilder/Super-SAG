@@ -1,5 +1,5 @@
 // Included in the enterprise web bundle. Reading and searching never uses a server.
-export type HelpTopic = 'start'|'identity'|'apps'|'folders'|'sharing'|'delegation'|'api'|'faq';
+export type HelpTopic = 'start'|'identity'|'apps'|'folders'|'sharing'|'delegation'|'api'|'faq'|'concurrency';
 export type Guide = {
  id:HelpTopic;
  title:string;
@@ -93,6 +93,17 @@ export const zh:Guide[]=[
   ],
   result:'填单后端可核实报销依据和保存权限。REST 与 MCP 令牌分开使用。',
   fix:'401 检查凭证和受众，403 检查用途，404 检查范围和映射，409 重新核对版本，429 等待限额恢复。日志只留请求编号和结果。',
+ },
+ {
+  id:'concurrency',title:'部门并发',role:'系统管理员',where:'企业管理 → 部门并发',
+  steps:[
+   ['查看当前并发','统计还没结束的受控请求，包括持续打开的网页事件流。10 条事件流加上 3 次正在处理的搜索，当前并发请求数就是 13。每 3 秒刷新一次。'],
+   ['查看历史记录','历史峰值是同时处理过的最多请求数。新请求使部门达到生效上限时，触顶次数增加 1。部门或整个服务达到上限后被拒绝的请求另计。'],
+   ['设置并发上限','找到部门，点“设置上限”。填写 1 到默认上限之间的整数，或填 0 恢复默认。保存后新请求立即按新上限判断，已有请求继续执行。'],
+   ['追查异常','在平台审计中按部门 ID 和动作查询。concurrency_reached 汇总触顶，concurrency_denied 记录并发拒绝，concurrency_limit_changed 记录上限修改。']
+  ],
+  result:'只影响这个部门的受控请求。租户共用的应用每分钟请求上限仍然单独计算。',
+  fix:'调低前先查看当前并发数。事件流也会占用并发。若新请求持续返回 429 busy，可关闭闲置页面或在管理页调高上限。'
  },
  {
   id:'faq',title:'常见问题',role:'所有角色',where:'先确认当前账号和部门，再查看对应管理页',
@@ -191,6 +202,17 @@ export const en:Guide[]=[
   ],
   result:'The app can check the source and permission to save. Use separate tokens for REST and MCP.',
   fix:'For 401 check credentials and audience, 403 permissions, 404 scope and mapping, 409 revisions and 429 limits. Log request IDs and outcomes only.',
+ },
+ {
+  id:'concurrency',title:'Department concurrency',role:'System administrators',where:'Enterprise management → Department concurrency',
+  steps:[
+   ['Check current usage','Open event streams count until closed. Ten streams and three ongoing searches count as 13 concurrent requests. The page updates every three seconds.'],
+   ['Review history','The peak is the highest concurrent count observed. Reaching the department limit on admission counts as one hit. Rejections due to department or service limits are counted separately.'],
+   ['Set a limit','Choose Set limit. Enter a number from 1 to the default limit or 0 to restore the default. Saving affects new requests immediately and lets existing requests finish.'],
+   ['Investigate','Filter platform audit by tenant ID and action. Use concurrency_reached for grouped hits, concurrency_denied for rejections and concurrency_limit_changed for policy changes.']
+  ],
+  result:'Only requests from this department are affected. Per-minute application limits are independent.',
+  fix:'Check current usage before lowering the limit. Close unused pages or raise the limit if new requests keep receiving 429 busy.'
  },
  {
   id:'faq',title:'Troubleshooting',role:'All roles',where:'Check your account and department before opening the relevant management page',

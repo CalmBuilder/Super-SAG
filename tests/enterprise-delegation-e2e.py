@@ -54,7 +54,12 @@ parser.add_argument(
 parser.add_argument("--barrier", action="store_true", help="requires the fault-injection test binary")
 parser.add_argument("--screenshots", type=Path)
 parser.add_argument("--managed-identity", action="store_true", help="Test managed SSO, mapped business login and live revocation together")
+parser.add_argument("--capacity", choices=["expiry", "burst", "soak", "sustained", "storage", "contention", "large", "pilot"],
+                    help="Run an isolated capacity or real-time expiry scenario")
 args = parser.parse_args()
+if args.capacity and (args.boundaries or args.wall_clock or args.browser_submit or args.barrier
+                      or args.screenshots or args.managed_identity):
+    parser.error("--capacity runs independently")
 if args.managed_identity and (args.boundaries or args.wall_clock or args.browser_submit or args.barrier):
     parser.error("--managed-identity runs independently")
 binary = args.binary.resolve(strict=True)
@@ -360,6 +365,12 @@ with tempfile.TemporaryDirectory(prefix="sag-delegation-") as temp, ExitStack() 
         e.call("access", {"action": "deny", "request_id": rid})
         e.call("access", {"action": "preview", "request_id": rid}, 404)
         passed("T2/T4 web share alone insufficient, wrong recipient, application, model and decline")
+
+        if args.capacity:
+            import enterprise_delegation_capacity as capacity
+
+            capacity.run(args.capacity, locals())
+            raise SystemExit(0)
 
         # The first organization approves a model, the second approves only
         # the other application. These decisions cannot be combined.

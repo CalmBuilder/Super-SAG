@@ -12,6 +12,7 @@
  import type {HelpTopic} from '../lib/enterprise-help';
  import PlatformUsers from './PlatformUsers.svelte';
  import PlatformTenants from './PlatformTenants.svelte';
+ import DepartmentConcurrency from './DepartmentConcurrency.svelte';
  import PlatformNetwork from './PlatformNetwork.svelte';
  import TenantOrganizations from './TenantOrganizations.svelte';
  import TenantMembers from './TenantMembers.svelte';
@@ -22,7 +23,7 @@
  export let request_id='';
  export let onBack:()=>void;
  let help:EnterpriseHelp;
- const guides:Record<string,HelpTopic>={identity:'identity',apps:'apps',access:'delegation',organizations:'sharing',folders:'folders',members:'start',users:'start',tenants:'start',network:'faq'};
+ const guides:Record<string,HelpTopic>={identity:'identity',apps:'apps',access:'delegation',organizations:'sharing',folders:'folders',members:'start',users:'start',tenants:'start',network:'faq',concurrency:'concurrency'};
  type Panel={value:string;label:string;glyph:string};
  let page:string=initial,creating=false;
  let root:HTMLElement;
@@ -35,6 +36,7 @@
    {value:'tenants',label:$t('租户管理'),glyph:'folder'},
    {value:'identity',label:$language==='en'?'Single sign-on':'统一身份认证',glyph:'lock'},
    {value:'apps',label:$language==='en'?'Applications':'应用管理',glyph:'plug'},
+   {value:'concurrency',label:$language==='en'?'Department concurrency':'部门并发',glyph:'network'},
    {value:'network',label:$t('数据源网络'),glyph:'network'},
   ]}]:[]),
   ...(member?[{title:member.name,panels:[
@@ -94,6 +96,7 @@
       {:else if active.value==='identity'}<IdentitySettings onHelp={()=>help.open('identity')}/>
       {:else if active.value==='apps'||active.value==='access'}
        {#key session.scope_version}<ApplicationAccess {session} platform={active.value==='apps'} request_id={active.value==='access'?request_id:''}/>{/key}
+      {:else if active.value==='concurrency'}<DepartmentConcurrency/>
       {:else if active.value==='network'}<PlatformNetwork/>
       {:else if active.value==='organizations'&&member}<TenantOrganizations {member} {manager}/>
       {:else if active.value==='members'&&member}

@@ -47,7 +47,7 @@ async function help(page,en){
   const search=guide.locator('input[type=search]');
   await search.waitFor();
   assert(await search.evaluate(el=>el===document.activeElement));
-  assert.equal(await guide.locator('nav button').count(),8);
+  assert.equal(await guide.locator('nav button').count(),9);
   assert.equal(await guide.locator('article h3').textContent(),en?'Single sign-on':'统一身份认证');
   await capture(page,en?'enterprise-help-en':'enterprise-help');
   await search.fill('PKCE');
@@ -59,7 +59,7 @@ async function help(page,en){
   await button(guide,en?'Clear search':'清空搜索').click();
   await page.setViewportSize({width:320,height:640});
   const selector=guide.locator('select');
-  for(const topic of ['start','identity','apps','folders','sharing','delegation','api','faq']){
+  for(const topic of ['start','identity','apps','folders','sharing','delegation','api','concurrency','faq']){
    await selector.selectOption(topic);
    await guide.locator('article h3').waitFor();
    assert(await guide.locator('article').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
@@ -116,7 +116,7 @@ async function exercise(browser){
  await capture(english,'enterprise-identity-empty-en');
  await help(english,true);
  await english.close();
- console.log('PASS help center offline, all eight topics, bilingual search, focus, 320/390/680/681/900px');
+ console.log('PASS help center offline, all nine topics, bilingual search, focus, 320/390/680/681/900px');
  stage='copy callback';
  await page.context().grantPermissions(['clipboard-read','clipboard-write'],{origin});
  await button(page,'复制回调地址').click();

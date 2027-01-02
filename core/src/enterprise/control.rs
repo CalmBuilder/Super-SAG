@@ -19,6 +19,7 @@ use uuid::Uuid;
 pub(crate) const DEFAULT_SESSION_SECONDS: u32 = 43_200;
 
 pub(crate) mod attempts;
+pub(crate) mod concurrency;
 pub(crate) mod delegation;
 pub(crate) mod events;
 pub(crate) mod audit;
