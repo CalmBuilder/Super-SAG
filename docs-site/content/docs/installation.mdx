@@ -16,6 +16,18 @@ description: "Super-SAG 企业版、个人桌面端和 CLI 的安装入口。"
 - **Windows x64**：安装包未经代码签名，Windows 可能显示发布者未知等提示。
 - **macOS Apple Silicon / Intel 测试包**：打开对应的 DMG，将 `Super-SAG.app` 拖入 **Applications** 文件夹。测试包仅使用 ad-hoc 临时签名，未经 Apple Developer ID 签名或公证；macOS Gatekeeper 默认会拒绝打开。仅在了解此限制的测试环境中使用，相关选项见 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
 
+### Windows 原位升级
+
+从 0.1.14 起，桌面程序名为 `super-sag-desktop.exe`。请先保存工作并退出桌面端，再选择原来的 Super-SAG 安装目录。若安装器无法确认目录归属，请先检查安装位置，或选择空目录。
+
+如果 Windows 同时列出 SAG Wiki 和 Super-SAG，且两者都指向同一个 Super-SAG 卸载程序，请勿点击任一卸载按钮。备份数据后，在安装包所在目录打开 PowerShell，运行下面的命令跳过卸载步骤。若安装向导询问是否移除旧版，请保留旧版并继续安装。
+
+```powershell
+.\Super-SAG-0.1.14-Windows-x64-setup.exe /UPDATE
+```
+
+安装成功后，重新打开 Windows 的“已安装的应用”，确认只剩一个 Super-SAG 入口。安装在其他目录的 SAG Wiki 和原有用户数据会保留。
+
 ## 只安装 CLI
 
 当前未发布独立的 Super-SAG npm 包。桌面端可初始化随附 CLI；开发者也可参阅[开发指南](/zh/docs/development)从源码构建。初始化后在新终端运行：

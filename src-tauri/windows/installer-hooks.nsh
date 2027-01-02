@@ -2,6 +2,8 @@
 !define MUI_LANGDLL_ALWAYSSHOW
 !define MUI_LANGDLL_ALLLANGUAGES
 
+!include "${__FILEDIR__}\installation-owner.nsh"
+
 !macro SAG_STOP_INSTALLED_COMPONENTS
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
   ${If} ${FileExists} "$INSTDIR\bin\sag.exe"
@@ -15,6 +17,7 @@
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
+  !insertmacro SAG_REQUIRE_OWNER
   !insertmacro SAG_STOP_INSTALLED_COMPONENTS
 !macroend
 
@@ -65,6 +68,7 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  !insertmacro SAG_VERIFY_UPGRADE
   !insertmacro SAG_UPDATE_SHORTCUT_ICON "$DESKTOP\${PRODUCTNAME}.lnk"
   !insertmacro SAG_UPDATE_SHORTCUT_ICON "$SMPROGRAMS\${PRODUCTNAME}.lnk"
 !macroend

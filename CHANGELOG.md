@@ -1,5 +1,13 @@
 # 更新日志 / Changelog
 
+## 0.1.14
+
+- **Windows 原位升级** 桌面程序改用 `super-sag-desktop.exe`。安装前检查目录和程序归属。确认两个卸载入口共用当前 Super-SAG 目录后，升级完成会移除失效的 SAG Wiki 入口，保留知识库、设置和会话。
+
+### English
+
+- **Windows in-place upgrades** The desktop executable is now `super-sag-desktop.exe`. Setup checks the folder and installed app before copying files. When both uninstall entries point to the same verified Super-SAG installation, setup removes the stale SAG Wiki entry after the upgrade and preserves libraries, settings and chats.
+
 ## 0.1.13
 
 - **单文件问答** 从文件进入对话，提问框显示文件名。可直接移除文件限制，或切换目录并清除旧引用。

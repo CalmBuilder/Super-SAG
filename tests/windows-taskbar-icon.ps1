@@ -10,7 +10,7 @@ public static class SagWindowIcon {
         uint flags, uint timeout, out UIntPtr result);
 }
 '@
-$app = Get-Process -Name 'sag-desktop' | Where-Object { $_.MainWindowHandle -ne 0 }
+$app = Get-Process -Name 'super-sag-desktop' | Where-Object { $_.MainWindowHandle -ne 0 }
 if (@($app).Count -ne 1) { throw 'Open exactly one packaged Super-SAG desktop window.' }
 [UIntPtr]$icon = [UIntPtr]::Zero
 # WM_GETICON / ICON_BIG: query the actual running window, not the EXE or shortcut.

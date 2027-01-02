@@ -16,6 +16,18 @@ Download available installers from the [latest personal Super-SAG release](https
 - **Windows x64**: the installer is unsigned, so Windows may display an unknown publisher warning.
 - **macOS Apple Silicon / Intel test builds**: open the appropriate DMG and drag `Super-SAG.app` into **Applications**. These builds are ad-hoc signed, without Apple Developer ID signing or notarization; macOS Gatekeeper rejects them by default. Use them only in a test environment if you accept this limitation; see [Apple's guidance](https://support.apple.com/en-us/102445) for available options.
 
+### Upgrade in place on Windows
+
+Starting with 0.1.14, the desktop program is `super-sag-desktop.exe`. Save your work, exit the app and choose your existing Super-SAG folder. If setup cannot verify the folder, check the installation path or choose an empty directory.
+
+If Windows lists SAG Wiki and Super-SAG with the same Super-SAG uninstaller, leave both uninstall buttons alone. Back up your data, open PowerShell in the download folder and run this command to skip uninstallation. If prompted, keep the previous version and continue installing.
+
+```powershell
+.\Super-SAG-0.1.14-Windows-x64-setup.exe /UPDATE
+```
+
+Reopen Installed apps in Windows and check for a single Super-SAG entry. Setup preserves the existing user data and any SAG Wiki installation in a separate directory.
+
 ## CLI only
 
 A standalone Super-SAG npm package has not been published. The desktop app can initialize its bundled CLI; developers can also follow the [development guide](/en/docs/development) to build from source. After initialization, open a new terminal and run:

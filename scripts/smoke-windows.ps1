@@ -53,7 +53,7 @@ $smokeDirectory = Join-Path ([IO.Path]::GetFullPath($env:RUNNER_TEMP)) ('sag-win
 $installDirectory = Join-Path $smokeDirectory 'installation'
 $dataDirectory = Join-Path $smokeDirectory 'data'
 New-Item -ItemType Directory -Path $dataDirectory -Force | Out-Null
-$desktopPath = Join-Path $installDirectory 'sag-desktop.exe'
+$desktopPath = Join-Path $installDirectory 'super-sag-desktop.exe'
 $cliPath = Join-Path $installDirectory 'bin\sag.exe'
 $environmentNames = @('SAG_DATA_DIR', 'SAG_DESKTOP_DATA_DIR', 'WEBVIEW2_USER_DATA_FOLDER')
 $previousEnvironment = @{}
