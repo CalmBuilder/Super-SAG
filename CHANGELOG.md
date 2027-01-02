@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 0.1.14
+
+- **应用委托** REST 和 MCP 返回完整的授权命中片段。取消单次 1,024 字符、每份委托 60 次操作和 8,192 字符、每应用每分钟 32,768 字符的限制。每应用每分钟请求上限默认不限，管理员可单独设置。委托有效期默认 10 分钟，可设为 1 至 720 分钟。
+- **部门并发** 系统管理员可查看当前并发、历史峰值和拒绝原因，按部门设置同时处理的请求数。保存后立即生效，填 0 恢复默认值。网页事件流持续计入并发，达到上限后自动延迟重连。
+- **连接与审计** 默认最多同时建立 1,024 条连接，保留显式配置。默认最多同时处理 1,020 个受控请求，其中单部门最多 1,018 个。缩小审计索引，保留记录和编号。
+- **升级** 首次升级需停服，用旧程序备份并验包，随后用新程序执行 `./app.sh migrate` 升至控制库版本 9。早期版本 9 测试库也需执行迁移。
+
+### English
+
+- **Delegation** REST and MCP return the complete authorized search excerpt. We removed the 1,024-character read limit, the 60-operation and 8,192-character limits per grant, and the 32,768-character limit per application per minute. Administrators can set a request limit per application per minute. The default is unlimited. Grant lifetimes default to 10 minutes and can range from 1 to 720 minutes.
+- **Department concurrency** System administrators can monitor current requests, peaks and rejections, and set a limit per department. Changes take effect immediately. Enter 0 to restore the default. Open event streams count until they close and retry with a delay after a rejection.
+- **Connections and audit** The default is 1,024 simultaneous connections. Existing explicit settings still apply. By default the service admits up to 1,020 concurrent controlled requests, including up to 1,018 per department. Smaller audit indexes retain the records and their IDs.
+- **Upgrade** Stop the service and create and verify a backup with the old program. Run `./app.sh migrate` with the new program to reach control schema 9. Early schema 9 test installations also require migration.
+
 ## 0.1.13
 
 - **统一身份配置** 管理员可在网页发现身份服务地址、测试连接和登录。确认后立即生效，可停用或恢复上一版。更换签发者、客户端编号或信任端点后，员工需要重新绑定。

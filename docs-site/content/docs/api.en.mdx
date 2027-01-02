@@ -272,8 +272,8 @@ Before forwarding, validate the exact approved URL, model and proxy. Use `read` 
 }
 ```
 
-**Control schema 9 (candidate)** removes per-grant operation and character quotas and per-application character quotas. In **Applications**, the platform administrator can set requests per minute. Zero (default) means unlimited. Positive limits apply per application across departments, employees, REST and MCP in each clock minute. Starts, mapping lookups (including misses) and successful identity, scope, search, excerpt and validation deliveries count. For `429 quota_exceeded`, retry in the next minute. Revocation does not consume this allowance.
+**Enterprise 0.1.14 (control schema 9)** removes per-grant operation and character quotas and per-application character quotas. In **Applications**, the platform administrator can set requests per minute. Zero (default) means unlimited. Positive limits apply per application across departments, employees, REST and MCP in each clock minute. Starts, mapping lookups (including misses) and successful identity, scope, search, excerpt and validation deliveries count. For `429 quota_exceeded`, retry in the next minute. Revocation does not consume this allowance.
 
-**Released Enterprise 0.1.13** still allows 120 counted requests and 32,768 characters per application per minute, 60 operations and 8,192 characters per grant, and 1,024 characters per excerpt. Grants last up to 10 minutes.
+**Earlier release 0.1.13** still allows 120 counted requests and 32,768 characters per application per minute, 60 operations and 8,192 characters per grant, and 1,024 characters per excerpt. Grants last up to 10 minutes.
 
 Stop on errors including 401, 403, 404, 409, 429 and 503. Never fall back to cached data. Correlate audit records using `X-Request-Id`.

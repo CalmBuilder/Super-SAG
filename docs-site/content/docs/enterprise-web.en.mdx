@@ -5,7 +5,7 @@ description: "Start the Linux enterprise web app with LAN HTTPS and tenant and f
 
 ## Start the enterprise web app
 
-[Enterprise 0.1.13](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.13) provides a Linux x86_64 deployment bundle. Enterprise source is on `feature/enterprise-tenants` and the `enterprise-v0.1.13` tag; the default `main` branch contains the personal source. Check out the enterprise source before building that edition.
+[Enterprise 0.1.14](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.14) provides a Linux x86_64 deployment bundle. Enterprise source is on `feature/enterprise-tenants` and the `enterprise-v0.1.14` tag; the default `main` branch contains the personal source. Check out the enterprise source before building that edition.
 
 **Upgrading from 0.1.3** requires a maintenance window. Stop the service, keep the original deployment and an offline backup, then follow the enrollment and migration steps below. Do not initialize an existing data directory again. The full two-host concurrency test is still pending. Test with your workload before rollout.
 
@@ -141,7 +141,7 @@ The server runs at most two password calculations at once and tracks up to 10,00
 
 ### Handling busy requests
 
-Event streams, answers, searches, summaries, file folding, exploration, file uploads and downloads, chat image uploads and reads, and applicable API/MCP requests share a concurrency limit. With the candidate default of 1024 connections, the service admits up to 1020 such requests, including at most 1018 from one tenant. Enterprise 0.1.13 defaults to 64 connections with limits of 60 and 58 respectively. At either request limit, new requests under this policy on accepted connections receive `429 busy` and `Retry-After: 1` without queuing. Close unused pages or wait for current work to finish. If the outcome of a write such as an upload is unclear, check whether it succeeded before submitting it again.
+Event streams, answers, searches, summaries, file folding, exploration, file uploads and downloads, chat image uploads and reads, and applicable API/MCP requests share a concurrency limit. With the default of 1024 connections, the service admits up to 1020 such requests, including at most 1018 from one tenant. Enterprise 0.1.13 defaults to 64 connections with limits of 60 and 58 respectively. At either request limit, new requests under this policy on accepted connections receive `429 busy` and `Retry-After: 1` without queuing. Close unused pages or wait for current work to finish. If the outcome of a write such as an upload is unclear, check whether it succeeded before submitting it again.
 
 **Concurrent requests** count operations still in progress at the same instant. Ten open event streams and three quick searches in progress count as 13. When the searches finish, the count falls to 10. **Requests per minute** count all metered calls from one application during a calendar minute. These two limits work independently.
 
@@ -149,7 +149,7 @@ For both direct HTTPS and loopback HTTP, subtract one quarter of the configured 
 
 The database, logs and source files also use file descriptors. To hold 1024 connections, the service process needs an open file limit above 1024. On Linux the listener pauses and retries when descriptors run out. New requests can still time out. Check the actual process limit and leave headroom.
 
-### Monitor department concurrency and set limits (candidate)
+### Monitor department concurrency and set limits
 
 As a system administrator, open **Enterprise management → Department concurrency**. Find a department by name or tenant ID. The visible page refreshes every three seconds. Select **Refresh** for an immediate update. Requests from the web, API keys and employee delegation share the same department limit. A cross-department read counts against the caller’s department.
 
@@ -172,7 +172,7 @@ Concurrent counts fall as requests finish. Historical counters and limit hits ar
 
 ### Configure the direct HTTPS connection limit
 
-The candidate direct HTTPS listener allows 1024 simultaneous connections by default. Set `SAG_ENTERPRISE_TLS_CONNECTION_LIMIT` in the startup environment to an integer from 1 to 65535. Keep the existing data directory and IP settings when you restart the service. The following commands set a limit of 96.
+The direct HTTPS listener allows 1024 simultaneous connections by default. Set `SAG_ENTERPRISE_TLS_CONNECTION_LIMIT` in the startup environment to an integer from 1 to 65535. Keep the existing data directory and IP settings when you restart the service. The following commands set a limit of 96.
 
 ```sh
 export SAG_ENTERPRISE_TLS_CONNECTION_LIMIT=96
@@ -185,7 +185,7 @@ Existing systemd units keep their configured value after an upgrade. Follow the 
 
 Set `SAG_ENTERPRISE_SESSION_TTL_SECONDS=3600` before starting the enterprise service to give new sign-ins one hour. The default is 43200 seconds (12 hours). Only integers from 900 to 43200 are accepted. Restart after changing the setting. Existing sessions keep their original expiry. The browser cookie and server session use the same lifetime. Unset the variable and restart to restore the default.
 
-If a reverse proxy terminates HTTPS, you can set `SAG_ENTERPRISE_HTTP_CONNECTION_LIMIT=96` before starting the enterprise loopback HTTP process. The default is 1024 in the candidate and 64 in Enterprise 0.1.13. Values outside the integer range 1 to 65535 prevent that process from starting. After restarting, check the loopback HTTP limit in the startup log. Unset the variable and restart to restore the default.
+If a reverse proxy terminates HTTPS, you can set `SAG_ENTERPRISE_HTTP_CONNECTION_LIMIT=96` before starting the enterprise loopback HTTP process. The default is 1024 in Enterprise 0.1.14 and 64 in Enterprise 0.1.13. Values outside the integer range 1 to 65535 prevent that process from starting. After restarting, check the loopback HTTP limit in the startup log. Unset the variable and restart to restore the default.
 
 Idle connections also count toward the limit. Check available memory and open file limits before deployment. Set client concurrency according to measured latency. Keep the combined upstream pools of all proxy processes within the service limit and reserve room for local clients. At capacity the service can reset new connections and the proxy can return 502. Bound the queue wait at the proxy. This limit is independent of the direct HTTPS limit. The two limits do not add together.
 
@@ -383,9 +383,7 @@ Continue to the schema checks after seeing `ready`. Enrollment checks the contro
 
 ### migrate the control database
 
-**The application policy candidate uses control schema 9.** For schemas 1–8, stop the service, create and verify a backup with the old program, then run the migration below with the candidate. Schemas 7 and 8 retain existing applications and grants with no rate limit by default. Roll back with the old program and pre-upgrade backup together.
-
-**Enterprise 0.1.13 uses control schema 8.** For schemas 1 through 7, stop the service, create and verify a backup using the previous version and run the migration below with the new program. Schema 7 keeps existing links and grants. Earlier schemas start without application grants. Use the previous program and pre-upgrade backup together for rollback.
+**Enterprise 0.1.14 uses control schema 9.** For schemas 1–8, stop the service, create and verify a backup with the old program, then run the migration below with the new program. Schemas 7 and 8 retain existing applications and grants with no rate limit by default. Roll back with the old program and pre-upgrade backup together.
 
 New instances of 0.1.6 use control schema version 6. Version 0.1.5 used schema version 2. Stop the service and all writers before upgrading. A `ready` maintenance record alone does not establish schema compatibility. Startup and normal administration commands do not upgrade the database.
 
@@ -409,7 +407,7 @@ For rollback, stop all writes and keep the upgraded instance intact. Use the mat
 
 ## Audit search and export
 
-The candidate uses smaller audit indexes and keeps all events, their IDs and the 90-day retention policy. New databases and migrations from earlier schema versions use these indexes automatically. Early schema 9 candidates also require offline migration. Stop the service, create and verify a backup, then run `./app.sh migrate` to add the department concurrency table and update existing indexes. Each department inherits the service default. Peak tracking starts when this feature is enabled. Allow free disk space for rebuilding indexes and temporary files. SQLite can reuse freed pages even if the database file stays the same size.
+Enterprise 0.1.14 uses smaller audit indexes and keeps all events, their IDs and the 90-day retention policy. New databases and migrations from earlier schema versions use these indexes automatically. Early schema 9 candidates also require offline migration. Stop the service, create and verify a backup, then run `./app.sh migrate` to add the department concurrency table and update existing indexes. Each department inherits the service default. Peak tracking starts when this feature is enabled. Allow free disk space for rebuilding indexes and temporary files. SQLite can reuse freed pages even if the database file stays the same size.
 
 Earlier version 2 databases may lack the `aborted` export stage. During a maintenance window, stop all writers, back up and verify the archive, then run `./app.sh migrate` as described above. Existing version 2 events retain their stages, sources and IDs.
 
@@ -431,7 +429,7 @@ A login or API key authentication that cannot save its audit event returns `503 
 
 Run `./app.sh status` to check whether the process is running. A failed probe while all connections are busy does not mean the service has stopped. Use `./app.sh diagnose` for a local JSON report. Outside the ready phase it reports only the maintenance state and operation ID. In ready it checks the process, HTTPS, instance lock, writable directories, database identities, Docling files, log rotation, storage, connection capacity and queues. Failures return a nonzero code with `reasons`. Keep at least 10% and 1 GiB free. A full connection pool or a current wait of one second or more triggers an alert. This threshold does not change request timeouts.
 
-In the candidate, `active_requests` counts concurrent metered requests for each tenant, including open event streams. `concurrency_peak` is the historical peak and `concurrency_denied` counts cumulative concurrency rejections. Other counters cover waits for search and answer workers or history locks, rejections and retries since startup. They exclude request bodies and credentials. The public `GET /enterprise/health` requires the configured Host and returns only `{"status":"ok"}` without a database query. Both launch modes rotate `.launcher/enterprise.log` at 50 MiB and keep five archives.
+In Enterprise 0.1.14, `active_requests` counts concurrent metered requests for each tenant, including open event streams. `concurrency_peak` is the historical peak and `concurrency_denied` counts cumulative concurrency rejections. Other counters cover waits for search and answer workers or history locks, rejections and retries since startup. They exclude request bodies and credentials. The public `GET /enterprise/health` requires the configured Host and returns only `{"status":"ok"}` without a database query. Both launch modes rotate `.launcher/enterprise.log` at 50 MiB and keep five archives.
 
 The built-in launcher works without systemd. For optional supervision, stop the existing service first. From the deployment directory, run the following in a Bash script as the service account with a working user manager and the deployment variables set. It refuses to overwrite an existing unit.
 
@@ -610,13 +608,13 @@ An administrator with tenant configuration access can enable or disable the curr
 
 ## Enterprise sign-in and application access
 
-Enterprise 0.1.13 supports browser configuration. Enterprise 0.1.12 uses control schema 7 and file configuration. Version 0.1.11 uses schema 6 and has no such controls. Existing API keys and `/mcp` retain their local department scope. Web sharing does not grant an application access.
+Browser configuration is available from Enterprise 0.1.13 onward. Enterprise 0.1.12 uses control schema 7 and file configuration. Version 0.1.11 uses schema 6 and has no such controls. Existing API keys and `/mcp` retain their local department scope. Web sharing does not grant an application access.
 
 ### Configure sign-in and applications in the browser
 
-These steps apply to **Enterprise 0.1.13**. For 0.1.12, use the file instructions below. For the initial upgrade, stop the service, create and verify a backup and run `./app.sh migrate` on an isolated copy first. Existing bindings and grants carry over. Subsequent sign-in settings saved in the browser take effect without restarting the service.
+These steps apply to **Enterprise 0.1.14**. For 0.1.12, use the file instructions below. For the initial upgrade, stop the service, create and verify a backup and run `./app.sh migrate` on an isolated copy first. Existing bindings and grants carry over. Subsequent sign-in settings saved in the browser take effect without restarting the service.
 
-Suppose an Engineering employee uses a travel app to look up Finance policies. Sign-in identifies the employee. Delegation limits what the app may do on their behalf. You can use either separately. Open **Enterprise management → Help center** to search nine topics by task and role in the candidate. Help ships with the web app and needs no external documentation site.
+Suppose an Engineering employee uses a travel app to look up Finance policies. Sign-in identifies the employee. Delegation limits what the app may do on their behalf. You can use either separately. Open **Enterprise management → Help center** to search nine topics by task and role. Help ships with the web app and needs no external documentation site.
 
 ![Role-specific guidance in the help center](/images/enterprise-help-en.png)
 
@@ -672,7 +670,7 @@ Sign in with your local password, select a department, then open **Enterprise ma
 3. The default grant only returns matching names. Excerpts, saving derived values and forwarding to one model have separate controls. For a share, choose a URL, model and proxy combination already approved on that share. Only the indexed files directly in the selected directory are eligible. Notes and subdirectories are excluded.
 4. Start a request in a trusted business app. Paste its ID in **Application access**, select **Review** and verify the app, callback, source and intended use. Approve one directory and return to the app, or decline. You can revoke access. Check the grant lifetime before approving. The default is 10 minutes. Signing out, switching departments or withdrawing permission invalidates affected grants. Recipients remain responsible for previously delivered data.
 
-### Requests per minute and grant lifetime (control schema 9 candidate)
+### Requests per minute and grant lifetime (control schema 9)
 
 In **Enterprise management → Applications**, a platform administrator selects the app, enters both values and clicks **Save policy**. No restart is needed. Store the one-time secret before saving.
 

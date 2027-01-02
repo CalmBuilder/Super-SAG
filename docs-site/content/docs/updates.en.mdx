@@ -7,7 +7,14 @@ description: "Major features and improvements by version."
 
 Major changes by version. See the feature guides for instructions and the [Installation page](/en/docs/installation) for downloads.
 
-<span data-docs-changelog-sha="c5ce58d6f7e3c260f537665edcf287f3b58ccf88d2c9b501e18f5a794b04f1a5" aria-hidden="true" />
+<span data-docs-changelog-sha="2122ba4c6fe03d741be167eef905eccccbb234d8d964a30337425bb16a9fe8b0" aria-hidden="true" />
+
+## 0.1.14
+
+- **Delegation** REST and MCP return the complete authorized search excerpt. We removed the 1,024-character read limit, the 60-operation and 8,192-character limits per grant, and the 32,768-character limit per application per minute. Administrators can set a request limit per application per minute. The default is unlimited. Grant lifetimes default to 10 minutes and can range from 1 to 720 minutes.
+- **Department concurrency** System administrators can monitor current requests, peaks and rejections, and set a limit per department. Changes take effect immediately. Enter 0 to restore the default. Open event streams count until they close and retry with a delay after a rejection.
+- **Connections and audit** The default is 1,024 simultaneous connections. Existing explicit settings still apply. By default the service admits up to 1,020 concurrent controlled requests, including up to 1,018 per department. Smaller audit indexes retain the records and their IDs.
+- **Upgrade** Stop the service and create and verify a backup with the old program. Run `./app.sh migrate` with the new program to reach control schema 9. Early schema 9 test installations also require migration.
 
 ## 0.1.13
 
