@@ -1,82 +1,71 @@
-<p align="center"><img src="assets/branding/super-sag-icon.svg" alt="Super-SAG logo" width="88" /></p>
+<p align="center"><img src="assets/branding/super-sag-icon.svg" alt="Super-SAG" width="72" /></p>
 
 <h1 align="center">Super-SAG</h1>
 
-<p align="center"><strong>An enterprise AI knowledge base for teams and individuals</strong></p>
-<p align="center">Bring sources together · Find evidence · Ask with citations · Connect agents</p>
+<p align="center"><strong>Search your files, ask questions and check the original passages behind each answer.</strong></p>
 <p align="center"><a href="README.md">简体中文</a> · English</p>
-<p align="center"><a href="#choose-an-edition">Editions</a> · <a href="#capabilities">Capabilities</a> · <a href="#get-started">Get started</a> · <a href="docs-site/content/docs/index.en.mdx">Docs</a> · <a href="https://github.com/CalmBuilder/Super-SAG/issues">Feedback</a></p>
+<p align="center"><a href="https://github.com/CalmBuilder/Super-SAG/releases?q=enterprise">Enterprise releases</a> · <a href="https://github.com/CalmBuilder/Super-SAG/releases/latest">Personal download</a> · <a href="#demo">Demo</a> · <a href="#quick-start">Quick start</a> · <a href="https://github.com/CalmBuilder/Super-SAG/issues">Feedback</a></p>
 
-## Choose an edition
+Super-SAG is an AI knowledge base for individuals and teams. Add a project folder to search PDFs, Office documents, spreadsheets, Markdown and source code. **Indexing and quick search work without a model key.** Configure an answer model to ask questions across files and open the passages cited in a reply.
 
-**Enterprise · Team knowledge**<br />
-Manage members and folder permissions, transfer responsibilities and share read-only knowledge across departments from a browser.<br />
-[Download Enterprise 0.1.11 · Linux x86_64](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.11)
+| What you need | Edition | Download |
+| --- | --- | --- |
+| Share documents, manage folder access by department and hand work over to a colleague | **Enterprise** · Linux x86_64 server, browser access | [Enterprise releases](https://github.com/CalmBuilder/Super-SAG/releases?q=enterprise) |
+| Search your own files and keep your existing folder structure | **Personal** · Windows x64, macOS Apple Silicon or Intel | [Latest personal release](https://github.com/CalmBuilder/Super-SAG/releases/latest) |
 
-**Personal · Independent use**<br />
-Organize files in the desktop or personal web app; desktop use does not require an enterprise login.<br />
-[Download the latest personal edition · Windows / macOS](https://github.com/CalmBuilder/Super-SAG/releases/latest)
+## Demo
 
-Both editions use the same workspace and underlying capabilities, with separate deployments. The repository's default `main` branch contains the personal source; enterprise source lives on `feature/enterprise-tenants`, with independent `enterprise-v*` release tags.
+**When and where should the press check in?** A search for “媒体签到” (press check-in) finds two files in the enterprise workspace. Compare the meeting notes with the event handbook, then open the schedule to verify the time and entrance.
 
-<p align="center"><img src="docs-site/public/images/product-chat-en.png" alt="The Super-SAG workspace answering a question with source citations" width="960" /></p>
-<p align="center"><sub>Personal workspace example; the enterprise web app uses the same workspace.</sub></p>
+[![Search two project files and verify the 9:30 AM check-in at the east entrance of Hall A](docs-site/public/images/super-sag-search-preview.webp)](docs-site/public/videos/super-sag-search.mp4?raw=true)
 
-## Capabilities
+[Download the full video](docs-site/public/videos/super-sag-search.mp4?raw=true) · 25 seconds · English and Chinese captions · Silent recording with fictional project files
 
-**Manage knowledge across teams.** The enterprise edition provides system administrators, tenants, members, folder permissions and tenant data isolation. One shared Docling document component runs on the server for all tenants. [Enterprise guide](docs-site/content/docs/enterprise-web.en.mdx)
+## Quick start
 
-**Index different kinds of files.** Bring together text, Markdown, code, PDF, Office files, spreadsheets, EPUB and CHM. Indexing requires neither an LLM nor an embedding model, and file changes can be indexed incrementally. The enterprise edition indexes hidden Excel rows by default; this can be changed in settings. [Files and indexing](docs-site/content/docs/files.en.mdx)
+### Personal
 
-**Move from search to checkable answers.** Quick search needs no model key. Configure Jev for SAG2 deep search; configure an answer model for questions with citations back to source documents. Jev is optional. [Search](docs-site/content/docs/search.en.mdx) · [Q&A](docs-site/content/docs/chat.en.mdx)
+1. [Download the installer](https://github.com/CalmBuilder/Super-SAG/releases/latest), open the app and add a folder. Originals stay in place. Super-SAG can index changes incrementally.
+2. Open **Search** and enter a phrase from a document. Select a result to see the matching text in context.
+3. Configure an answer model in [model settings](docs-site/content/docs/models.en.mdx). Try asking “What tasks are still open for the launch? List their owners and cite your sources.” Add Jev if you need deeper retrieval.
 
-**Let people and agents use the same knowledge.** Use the desktop, web or CLI; applications and agents can access authorized material through the API or MCP. Enterprise API/MCP access is limited by member and folder permissions. [Agent integration](docs-site/content/docs/agents.en.mdx) · [MCP guide](docs-site/content/docs/mcp-guide.en.mdx)
+The Windows installer is unsigned. The macOS test builds are not notarized. If SAG Wiki and Super-SAG share the same uninstaller, follow the [Windows in-place upgrade instructions](docs-site/content/docs/installation.en.mdx) before using either uninstall entry.
 
-**Connect online sources as needed.** The personal edition can configure sources such as Feishu, Notion, Yuque, GitHub and GitLab. Enterprise online sources are still being integrated individually; Feishu and Lark are not yet available, and internal API access is disabled by default under system administrator control. [Data sources](docs-site/content/docs/data-sources.en.mdx) · [Enterprise data sources](docs-site/content/docs/enterprise-web.en.mdx)
+To work across devices, enable the [personal web app](docs-site/content/docs/remote-access.en.mdx) under **Settings → Remote services**. It uses a shared access code and serves plain HTTP. Use a trusted network or an HTTPS reverse proxy.
 
-## Get started
+### Enterprise
 
-### Enterprise: deploy on a Linux server
+Choose a stable version from [Enterprise releases](https://github.com/CalmBuilder/Super-SAG/releases?q=enterprise). For that Linux x86_64 release, put every `*.tar.gz.part-*` file and the matching `*.bundle-info.json`, `*.SHA256SUMS` and `*.README.txt` files in one empty directory. Verify and extract the bundle as described in its README. GitHub’s Source code archives contain only the source tree.
 
-**Upgrading from 0.1.5?** Stop the service, back up with the old version and verify the archive. Point the new version at the same data directory, run `./app.sh migrate` and then `./app.sh start`. Keep the old program and backup together for rollback. The old program cannot open control schema version 6.
-
-**New installation**
-
-1. Open the [Enterprise 0.1.11 release](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.11). Download the Linux x86_64 archive, `bundle-info.json`, `SHA256SUMS` and `README.txt` into the same empty directory.
-2. This release has **one archive file**: `.tar.gz.part-0000` is the complete package. The GitHub Source code assets are source snapshots. Follow the release README to verify and extract the archive.
-3. Ensure OpenSSL is installed, the data directory is writable by the service account, and the example IP is replaced with the server's LAN IPv4 address:
+**For a new instance**, install OpenSSL and provide a writable data directory. Run the following commands from the extracted folder, replacing the example IP with the server’s LAN address.
 
 ```sh
 export SAG_ENTERPRISE_DATA_DIR=/srv/super-sag-enterprise
 export SAG_ENTERPRISE_LAN_IP=192.168.1.20
-./app.sh init --login admin --tenant Workspace
+./app.sh init --login admin --tenant "Team Library"
 ./app.sh start
 ./app.sh status
 ./app.sh certificate
 ```
 
-Set the first system administrator's password during initialization. Open the HTTPS address shown by `status`; a computer or phone must be able to reach the server and trust the local CA shown by `certificate`. The server installs the bundled shared Docling component on first start.
+Set the first administrator’s password when prompted. Trust the local CA on each client, then open the HTTPS address shown by `status`. Administrators can set up departments, add members and grant folder access.
 
-[Enterprise deployment, administration and backup](docs-site/content/docs/enterprise-web.en.mdx) · [Release notes](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.11)
+**For an existing instance**, stop the service, create and verify a backup with the previous version, and follow the target release’s migration instructions. Never run `init` again on an existing data directory. See the [enterprise deployment and migration guide](https://github.com/CalmBuilder/Super-SAG/blob/feature/enterprise-tenants/docs-site/content/docs/enterprise-web.en.mdx).
 
-### Personal: desktop and web
+## From files to answers
 
-1. Download the Windows or macOS installer from the [latest personal release](https://github.com/CalmBuilder/Super-SAG/releases/latest). Windows x64 installers are unsigned; macOS Apple Silicon and Intel packages are test builds without notarization. Read the [installation guide](docs-site/content/docs/installation.en.mdx) first.
-2. Open the app, add a folder and wait for indexing. Quick search needs no model key; configure an answer model in settings for Q&A.
-3. To use the personal web app from a computer or phone, enable **Settings → Remote services → Web service**, then open the host's actual address and enter its access code. The device and host must be able to reach each other.
+![A cited answer and the matching source passage in the personal workspace](docs-site/public/images/product-chat-en.png)
 
-On a host without a desktop, build the CLI from source and follow the personal web guide to start it. The personal web app uses a shared access code and its built-in HTTP is not encrypted. Use a trusted network or a controlled HTTPS reverse proxy for access from other devices. [Personal web guide](docs-site/content/docs/remote-access.en.mdx) · [Model setup](docs-site/content/docs/models.en.mdx)
+- **Bring in documents.** See [files and indexing](docs-site/content/docs/files.en.mdx) for supported formats and index status. Personal users can also connect [online sources](docs-site/content/docs/data-sources.en.mdx) such as Notion and GitHub.
+- **Check an answer.** Use [quick search](docs-site/content/docs/search.en.mdx) to find a phrase. Limit [Q&A](docs-site/content/docs/chat.en.mdx) to a file or folder to verify dates, figures and references.
+- **Connect apps and agents.** Query the library through the [CLI](docs-site/content/docs/cli.en.mdx), [API](docs-site/content/docs/api-guide.en.mdx) or [MCP](docs-site/content/docs/mcp-guide.en.mdx). Enterprise access depends on the tenant and permissions granted.
 
-## Data and permissions
-
-- **Enterprise:** projects and originals uploaded through the web live on the server under `<enterprise-data-directory>/tenants/<tenant-id>/web-library/`; tenant data and indexes are separate. The selected tenant and folder permissions determine what a member can access.
-- **Personal:** folders and originals created through the personal web app live under `<application-data-directory>/web-library/` on the host; existing folders added to the knowledge base remain in place. The web access code is shared, and API key folder scopes do not provide per-user web permissions.
-- **Models and privacy:** quick search needs no network model. Deep search, Q&A and optional cloud parsing send the required data to the services you configure. Check important conclusions, especially counts, against the source. [Data and privacy](docs-site/content/docs/privacy.en.mdx)
+Enterprise uploads stay on the organization’s server. Personal web uploads stay on the host computer. Deep retrieval, Q&A and optional cloud parsing send the required content to the services you configure. Read [data and privacy](docs-site/content/docs/privacy.en.mdx) before connecting a provider.
 
 ## Documentation and development
 
-[Quick start](docs-site/content/docs/quick-start.en.mdx) · [Enterprise](docs-site/content/docs/enterprise-web.en.mdx) · [CLI](docs-site/content/docs/cli.en.mdx) · [API](docs-site/content/docs/api-guide.en.mdx) · [Architecture](docs-site/content/docs/architecture.en.mdx) · [Development](docs-site/content/docs/development.en.mdx)
+[Documentation](docs-site/content/docs/index.en.mdx) · [Getting started](docs-site/content/docs/quick-start.en.mdx) · [Agent setup](docs-site/content/docs/agents.en.mdx) · [Development](docs-site/content/docs/development.en.mdx) · [Architecture](docs-site/content/docs/architecture.en.mdx) · [Contributing](CONTRIBUTING.md)
 
-With Node.js and Rust installed, run `npm ci` and `npm run check` for development. A standalone npm package and an independent signed update channel have not been published. See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
+The default branch, `main`, contains the personal edition. [Enterprise source](https://github.com/CalmBuilder/Super-SAG/tree/feature/enterprise-tenants) is maintained separately with `enterprise-v*` release tags. For personal development, install Node.js and Rust, then run `npm ci` and `npm run check`.
 
-Super-SAG is distributed under the [MIT License](LICENSE). Third-party licenses are retained in `src-tauri/licenses/` and the relevant dependency directories.
+Super-SAG uses the [MIT License](LICENSE). Third-party licenses are in `src-tauri/licenses/` and the relevant dependency directories.

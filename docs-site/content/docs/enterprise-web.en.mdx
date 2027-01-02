@@ -5,7 +5,9 @@ description: "Start the Linux enterprise web app with LAN HTTPS and tenant and f
 
 ## Start the enterprise web app
 
-[Enterprise 0.1.11](https://github.com/CalmBuilder/Super-SAG/releases/tag/enterprise-v0.1.11) provides a Linux x86_64 deployment bundle. Enterprise source is on `feature/enterprise-tenants` and the `enterprise-v0.1.11` tag; the default `main` branch contains the personal source. Check out the enterprise source before building that edition.
+Get the Linux x86_64 bundle from [Enterprise releases](https://github.com/CalmBuilder/Super-SAG/releases?q=enterprise). The enterprise source and [current deployment guide](https://github.com/CalmBuilder/Super-SAG/blob/feature/enterprise-tenants/docs-site/content/docs/enterprise-web.en.mdx) live on `feature/enterprise-tenants`. The default branch, `main`, contains the personal edition.
+
+> This page retains deployment and migration steps for earlier versions. Before upgrading, check the target release notes and its `README.txt` for the required control database version and backup and recovery steps.
 
 **Upgrading from 0.1.3** requires a maintenance window. Stop the service, keep the original deployment and an offline backup, then follow the enrollment and migration steps below. Do not initialize an existing data directory again. The full two-host concurrency test is still pending. Test with your workload before rollout.
 
